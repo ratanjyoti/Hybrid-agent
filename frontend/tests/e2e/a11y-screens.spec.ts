@@ -1,17 +1,23 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 
-import { createProjectApi, createSessionApi, QUICK_EDIT, uniqueName, useTheme, type Theme } from "./helpers";
+import { createPlanSessionApi, createProjectApi, createSessionApi, QUICK_EDIT, uniqueName, useTheme, type Theme } from "./helpers";
 
 /**
  * Axe on every main screen in light and dark (plan 7.9: zero serious or critical violations), and the screenshots at
  * 1440x900 and 390x844 kept in docs/screenshots (AGENTS.md).
  */
 let sessionId = "";
+let planDraftId = "";
+let planDoneId = "";
 
-test.beforeAll(async ({ request }) => {
+test.beforeAll(async ({ request }, info) => {
+  info.setTimeout(300_000);
   const projectId = await createProjectApi(request, uniqueName("e2e-screens"));
   sessionId = await createSessionApi(request, projectId, QUICK_EDIT);
+  const blank = await createProjectApi(request, uniqueName("e2e-plan-screens"), "blank");
+  planDraftId = await createPlanSessionApi(request, blank, false);
+  planDoneId = await createPlanSessionApi(request, blank, true);
 });
 
 type Screen = { name: string; open: (page: Page) => Promise<void>; signedOut?: boolean };
@@ -77,6 +83,26 @@ const SCREENS: Screen[] = [
       await expect(page.getByTestId("summary-card")).toBeVisible();
       await page.keyboard.press("Control+3");
       await expect(page.getByTestId("terminal")).toContainText("py_compile");
+    },
+  },
+  {
+    name: "session-plan",
+    open: async (page) => {
+      await page.goto(`/s/${planDraftId}`);
+      await expect(page.getByTestId("plan-card")).toHaveAttribute("data-status", "draft");
+    },
+  },
+  {
+    name: "session-tasks",
+    open: async (page) => {
+      await page.goto(`/s/${planDoneId}`);
+      await expect(page.getByTestId("summary-card")).toBeVisible();
+      await expect(page.getByTestId("verification-card").first()).toBeVisible();
+      await page.keyboard.press("Control+4");
+      const rows = page.getByRole("region", { name: "Workspace panel" }).getByTestId("task-row");
+      await expect(rows).toHaveCount(3);
+      await rows.first().getByRole("button").first().click();
+      await expect(page.getByTestId("task-detail")).toBeVisible();
     },
   },
   {

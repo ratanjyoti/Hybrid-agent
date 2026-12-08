@@ -12,7 +12,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, Header, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import and_, delete, or_, select
+from sqlalchemy import and_, delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent import slash
@@ -23,7 +23,7 @@ from app.api.projects import get_owned_project
 from app.core.errors import bad_request, conflict, not_found
 from app.core.logging import get_logger
 from app.core.redis import get_redis
-from app.db.models import Approval, Event, Job, Message, Project, Task
+from app.db.models import Approval, Event, Job, Message, Project, RoutingDecision, Task
 from app.db.models import Session as SessionRow
 from app.db.session import get_sessionmaker
 from app.events.transcript import reduce_events
@@ -136,22 +136,44 @@ class ResumeOut(BaseModel):
 
 
 class ApprovalDecision(BaseModel):
-    decision: Literal["allow", "deny"]
+    # allow / deny for commands; retry / skip / stop after a failed task (kind task_failed)
+    decision: Literal["allow", "deny", "retry", "skip", "stop"]
     scope: Literal["once", "session"] = "once"
 
 
 class TaskOut(BaseModel):
     id: str
+    key: str = ""
+    plan_id: str | None = None
+    risk_tags: list[str] = Field(default_factory=list)
+    hard: bool = False
+    rule_id: str | None = None
+    reason: str | None = None
     seq: int
     title: str
     type: str
     status: str
     attempts: int
     model_id: str | None
+    model_name: str | None = None
+    model_tier: str | None = None
     cost_usd: Decimal
     summary: str | None
     started_at: datetime | None
     ended_at: datetime | None
+
+
+def model_label(model_id: str | None) -> tuple[str | None, str | None]:
+    """Display name and tier of a registry model key (None when unknown)."""
+    if not model_id:
+        return None, None
+    from app.registry.registry import get_registry
+
+    try:
+        spec = get_registry().models.get(model_id)
+    except OSError:
+        spec = None
+    return (spec.display_name, spec.tier) if spec else (model_id, None)
 
 
 def to_out(
@@ -261,6 +283,13 @@ async def post_message(
         content["command"] = parsed.command
     if parsed.text != body.text.strip():
         content["raw"] = body.text
+    await db.execute(
+        update(Approval)
+        .where(
+            Approval.session_id == session.id, Approval.status == "pending", Approval.kind == "task_failed"
+        )
+        .values(status="expired", decided_at=datetime.now(UTC))
+    )
     message = Message(session_id=session.id, role="user", content=content)
     db.add(message)
     await db.flush()
@@ -407,16 +436,38 @@ async def delete_session(session_id: str, db: DB, user: CurrentUser) -> None:
 @router.get("/sessions/{session_id}/tasks", response_model=list[TaskOut])
 async def list_tasks(session_id: str, db: DB, user: CurrentUser) -> list[TaskOut]:
     session = await get_owned_session(db, user.id, session_id)
-    rows = (await db.execute(select(Task).where(Task.session_id == session.id).order_by(Task.seq))).scalars()
+    rows = (
+        (await db.execute(select(Task).where(Task.session_id == session.id).order_by(Task.seq)))
+        .scalars()
+        .all()
+    )
+    decisions: dict[str, RoutingDecision] = {}
+    if rows:
+        for d in (
+            await db.execute(
+                select(RoutingDecision)
+                .where(RoutingDecision.task_id.in_([t.id for t in rows]))
+                .order_by(RoutingDecision.created_at)
+            )
+        ).scalars():
+            decisions[d.task_id] = d  # the latest decision wins
     return [
         TaskOut(
             id=t.id,
+            key=t.key,
+            plan_id=t.plan_id,
+            risk_tags=list(t.risk_tags or []),
+            hard=t.hard,
+            rule_id=decisions[t.id].rule_id if t.id in decisions else None,
+            reason=decisions[t.id].reason if t.id in decisions else None,
             seq=t.seq,
             title=t.title,
             type=t.type,
             status=t.status,
             attempts=t.attempts,
             model_id=t.model_id,
+            model_name=model_label(t.model_id)[0],
+            model_tier=model_label(t.model_id)[1],
             cost_usd=t.cost_usd,
             summary=t.summary,
             started_at=t.started_at,
@@ -524,10 +575,18 @@ async def decide_approval(approval_id: str, body: ApprovalDecision, db: DB, user
     approval = await db.get(Approval, approval_id)
     if approval is None:
         raise not_found("Approval")
-    await get_owned_session(db, user.id, approval.session_id)
+    session = await get_owned_session(db, user.id, approval.session_id)
     if approval.status != "pending":
         raise conflict("approval_decided", f"This request was already {approval.status}")
-    approval.status = "allowed" if body.decision == "allow" else "denied"
+    job_id = None
+    if approval.kind == "task_failed":
+        from app.api.plans import decide_task_failure
+
+        approval.status, job_id = await decide_task_failure(db, session, approval, body.decision)
+    elif body.decision in {"allow", "deny"}:
+        approval.status = "allowed" if body.decision == "allow" else "denied"
+    else:
+        raise bad_request("invalid_decision", "Choose allow or deny")
     approval.scope = body.scope
     approval.decided_at = datetime.now(UTC)
     out = ApprovalOut(
@@ -550,6 +609,10 @@ async def decide_approval(approval_id: str, body: ApprovalDecision, db: DB, user
             "scope": out.scope,
         },
     )
+    if approval.kind == "task_failed":
+        status = "running" if job_id else "idle"
+        reason = "Continuing" if job_id else "Stopped after a failed task"
+        await EventWriter(session_id).emit("session.status", {"status": status, "reason": reason})
     return out
 
 

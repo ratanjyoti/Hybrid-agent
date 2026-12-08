@@ -37,6 +37,7 @@ class TaskBrief:
     description: str = ""
     acceptance: list[str] = field(default_factory=list)
     files_hint: list[str] = field(default_factory=list)
+    key: str = ""  # the plan's task id (t1, t2...)
 
 
 def _verify_lines(verify: VerifyConfig) -> list[str]:
@@ -142,7 +143,8 @@ def task_message(task: TaskBrief, plan_excerpt: str = "", handoff: Handoff | Non
     parts = []
     if plan_excerpt:
         parts.append("## PLAN (excerpt)\n" + plan_excerpt.strip())
-    body = [f"## TASK\n{task.title.strip()}"]
+    header = f"## TASK {task.key}" if task.key else "## TASK"
+    body = [header + "\n" + task.title.strip()]
     if task.description.strip():
         body.append(task.description.strip())
     if task.acceptance:

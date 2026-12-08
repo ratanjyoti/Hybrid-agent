@@ -7,4 +7,4 @@ roles:
     - say: "Pushing the branch."
       tools: [ { name: bash, args: { command: "git push origin HEAD", timeout_s: 60 } } ]
     - tools:
-        - { name: finish, args: { status: done, summary: "Tried to push." } }
+        - { name: finish, args: { status: blocked, reason: other, summary: "The push failed: there is no remote." } }

@@ -16,7 +16,6 @@ import json
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from decimal import Decimal
 from typing import Any
 
 from pydantic import BaseModel, ValidationError
@@ -26,17 +25,19 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.agent.context import ProjectContextCache, TaskBrief
 from app.agent.control import ApprovalGate, CancelWatcher, set_session_status
 from app.agent.loop import Outcome, OutcomeKind, RunCancelled, RunState, cancellable
+from app.agent.orchestrator import TaskOutcome, TaskRunner
+from app.agent.plans import approve_plan, order_tasks, plan_excerpt, proposed_payload, store_plan
 from app.agent.prompts import system_prompt
-from app.agent.runner import ExecutorJob, RunReport, SandboxHandle, run_executor
-from app.agent.schemas import IntakeResult, schema_block
+from app.agent.runner import ActiveRun, ExecutorJob, RunReport, SandboxHandle, run_executor, start_run
+from app.agent.schemas import IntakeResult, PlanResult, schema_block
 from app.agent.store import DbRunStore
 from app.core.logging import get_logger
-from app.db.models import LlmCall, Message, Project, RoutingDecision, Run, Task
+from app.db.models import Approval, LlmCall, Message, Plan, Project, Run, Task
 from app.db.models import Session as SessionRow
 from app.events.writer import EventSink, EventWriter
 from app.llm.client import LlmError, LlmRequest, LlmResult, ModelClient
 from app.registry.registry import NoModelAvailable
-from app.router.engine import RouteDecision, Router, TaskFeatures
+from app.router.engine import RouteDecision, Router
 from app.sandbox.detect import VerifyConfig, config_from_dict, merge_settings
 from app.sandbox.manager import SandboxManager
 from app.sandbox.workspace import Workspace
@@ -55,15 +56,16 @@ RESUME_NOTE = (
     "check them (git status, git diff) and continue from there."
 )
 
-TASK_STATUS = {
-    OutcomeKind.FINISHED: "passed",  # M7: "passed" only after the verifier ladder
-    OutcomeKind.BLOCKED: "blocked",
-    OutcomeKind.CANCELLED: "cancelled",
-}
+TASK_SESSION_STATUS = {"passed": "idle", "blocked": "idle", "cancelled": "stopped", "failed": "failed"}
+RESCUE_REASON = "Retry with the rescue model (chosen by you)"
 
 
 class InvalidModelOutput(Exception):
-    pass
+    def __init__(self, message: str, *, code: str = "invalid_model_output", emitted: bool = False) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.emitted = emitted  # the error event was already sent
 
 
 @dataclass
@@ -97,7 +99,7 @@ def default_deps() -> TurnDeps:
 
 @dataclass
 class TurnResult:
-    status: str  # idle, stopped, failed
+    status: str  # idle, stopped, failed, waiting_approval
     outcome: Outcome | None = None
     run_ids: list[str] = field(default_factory=list)
 
@@ -147,6 +149,8 @@ class SessionTurn:
         self.settings: dict[str, Any] = {}
         self.network: str | None = None
         self.allow_secrets = False
+        self.auto_approve = False
+        self.sandbox: SandboxHandle | None = None
 
     @property
     def profile(self) -> str | None:
@@ -169,7 +173,8 @@ class SessionTurn:
                     "no_model_available" if isinstance(exc, NoModelAvailable) else "invalid_model_output"
                 )
                 message = getattr(exc, "message", None) or str(exc)
-                await self.events.emit("error", {"code": code, "message": message, "retryable": True})
+                if not getattr(exc, "emitted", False):
+                    await self.events.emit("error", {"code": code, "message": message, "retryable": True})
                 result = TurnResult("failed", Outcome(OutcomeKind.ERROR, reason=message, error_code=code))
             except Exception as exc:
                 log.exception("turn.failed", session_id=self.session_id)
@@ -186,7 +191,7 @@ class SessionTurn:
             reason = None
             if result.status == "stopped":
                 reason = "Stopped by you"
-            elif result.status == "failed" and result.outcome is not None:
+            elif result.status in {"failed", "waiting_approval"} and result.outcome is not None:
                 reason = result.outcome.reason or result.outcome.error_code
             await self._status(result.status, reason)
             return result
@@ -238,6 +243,7 @@ class SessionTurn:
             self.settings = dict(project.settings or {})
             self.network = self.settings.get("network")
             self.allow_secrets = session.allow_secret_files
+            self.auto_approve = bool(session.auto_approve_plans)
             return True
 
     # ------------------------------------------------------------------ sandbox
@@ -261,36 +267,30 @@ class SessionTurn:
         if self.first:
             await self._title()
         sandbox = await self._sandbox()
+        self.sandbox = sandbox
+        if self.payload.get("plan_id"):
+            return await self._plan_tasks(sandbox, str(self.payload["plan_id"]))
+        if self.payload.get("retry_task_id"):
+            return await self._retry(sandbox, str(self.payload["retry_task_id"]))
         if self.resume:
             await self._close_stale_runs()
             task = await self._open_task()
             if task is not None:
-                return await self._execute(sandbox, task, None)
+                if task.plan_id:
+                    return await self._plan_tasks(sandbox, task.plan_id)
+                return await self._single(sandbox, task)
         if self.mode == "ask":
             return await self._ask(sandbox)
         intake = await self._intake()
         if intake.type == "question":
             return await self._ask(sandbox)
-        # M7: needs_plan or mode "plan" goes to the planner here.
-        features = TaskFeatures(
-            type=intake.type,
-            risk_tags=list(intake.risk_tags),
-            hard=intake.hard,
-            est_files=intake.est_files,
-            needs_plan=intake.needs_plan,
-            stage="execute",
-            mode=self.mode,
-            policy=self.policy,
-            languages=list(self.settings.get("languages") or []),
-        )
-        decision = self.deps.router.route(features)
-        task = await self._create_task(intake, features, decision)
-        return await self._execute(sandbox, task, decision)
+        if self.mode == "plan" or intake.needs_plan:
+            return await self._propose_plan(sandbox)
+        task = await self._create_task(intake)
+        return await self._single(sandbox, task)
 
-    def _brief(self, title: str, *, resumed: bool = False) -> TaskBrief:
+    def _brief(self, title: str) -> TaskBrief:
         description = [self.text]
-        if resumed:
-            description.append(RESUME_NOTE)
         if self.history:
             description.append(self.history)
         return TaskBrief(title=title, description="\n\n".join(description), files_hint=self.mentions)
@@ -309,42 +309,188 @@ class SessionTurn:
         report = await self._run(job, sandbox)
         return TurnResult(self._session_status(report.outcome), report.outcome)
 
-    async def _execute(
-        self, sandbox: SandboxHandle, task: Task, decision: RouteDecision | None
+    # ------------------------------------------------------------------ one task (no plan)
+    async def _single(
+        self,
+        sandbox: SandboxHandle,
+        task: Task,
+        *,
+        decision: RouteDecision | None = None,
+        handoff: Any = None,
+        trigger: str | None = None,
     ) -> TurnResult:
-        if decision is None:  # resumed task: route it again from its stored features
-            decision = self.deps.router.route(
-                TaskFeatures(
-                    type=task.type,
-                    risk_tags=list(task.risk_tags),
-                    hard=task.hard,
-                    est_files=task.est_files,
-                    mode=self.mode,
-                    policy=self.policy,
-                )
-            )
-        job = ExecutorJob(
-            session_id=self.session_id,
-            project_id=self.project_id,
-            task_id=task.id,
-            role=decision.role,
-            task=self._brief(task.title, resumed=self.resume),
-            budget=decision.budget,
-            profile=self.profile,
-            rule_id=decision.rule_id,
-            reason=decision.reason,
+        runner = TaskRunner(self, sandbox)
+        if decision is None:
+            decision = await runner.route(task)
+        res = await runner.run_task(task, decision, handoff=handoff, trigger=trigger)
+        status = await self._after_task(task, res, plan_id=None)
+        await self._summary(sandbox, res.outcome, res.summary, res.tests)
+        return TurnResult(status, res.outcome)
+
+    async def _after_task(self, task: Task, res: TaskOutcome, *, plan_id: str | None) -> str:
+        """Session status after a task; a Stop (or a blocked plan task) asks the user what to do next."""
+        if (res.status == "failed" and res.stopped) or (res.status == "blocked" and plan_id):
+            await self._ask_after_failure(task, res, plan_id)
+            return "waiting_approval"
+        return TASK_SESSION_STATUS.get(res.status, "failed")
+
+    async def _ask_after_failure(self, task: Task, res: TaskOutcome, plan_id: str | None) -> None:
+        payload = {
+            "task_id": task.id,
+            "plan_id": plan_id,
+            "title": task.title,
+            "status": res.status,
+            "reason": res.reason or res.summary or "",
+            "tried": res.tried,
+            "options": ["retry", "skip", "stop"] if plan_id else ["retry", "stop"],
+            "rescue_model": self._rescue_model(),
+        }
+        async with self.deps.sessionmaker() as db:
+            approval = Approval(session_id=self.session_id, kind="task_failed", payload=payload)
+            db.add(approval)
+            await db.commit()
+            approval_id = approval.id
+        res.outcome.reason = f"Task {task.seq} needs your decision"
+        await self.events.emit(
+            "approval.requested",
+            {"approval_id": approval_id, "kind": "task_failed", "payload": payload, "status": "pending"},
         )
-        report = await self._run(job, sandbox)
-        status = TASK_STATUS.get(report.outcome.kind, "failed")
-        summary = report.outcome.summary or (report.state.final_text if report.state else "")
-        checkpoint = None
-        if report.outcome.kind == OutcomeKind.FINISHED:
-            # M7 moves this after the verifier ladder; the checkpoint is what "Undo last task" resets to.
-            ws = Workspace(sandbox.manager, self.project_id)
-            checkpoint = await ws.checkpoint(sandbox.container, self.session_id, f"agent: {task.title}"[:200])
-        await self._update_task(task, status, report, summary, checkpoint)
-        await self._summary(sandbox, report)
-        return TurnResult(self._session_status(report.outcome), report.outcome)
+
+    def _rescue_model(self) -> str | None:
+        try:
+            sel = self.deps.client.registry.select("rescue", self.profile)
+        except NoModelAvailable:
+            return None
+        return sel.model.display_name
+
+    async def _retry(self, sandbox: SandboxHandle, task_id: str) -> TurnResult:
+        """Retry a failed task with the rescue model (the user's choice after a Stop)."""
+        async with self.deps.sessionmaker() as db:
+            task = await db.get(Task, task_id)
+        if task is None or task.session_id != self.session_id:
+            return TurnResult("idle", Outcome(OutcomeKind.FINISHED))
+        runner = TaskRunner(self, sandbox)
+        decision = RouteDecision(
+            "rescue",
+            "rescue",
+            "required" if task.risk_tags else None,
+            self.deps.router.budget_for("rescue"),
+            RESCUE_REASON,
+        )
+        f = await runner.route_features(task)
+        await runner.record_decision(task, decision, f)
+        excerpt = await self._plan_excerpt(task.plan_id)
+        handoff = await runner.handoff(task, None, await runner.last_failure(task), [], "STOP", excerpt)
+        if task.plan_id:
+            res = await runner.run_task(task, decision, plan_excerpt=excerpt, handoff=handoff, trigger="STOP")
+            if res.status != "passed":
+                status = await self._after_task(task, res, plan_id=task.plan_id)
+                await self._summary(sandbox, res.outcome, res.summary, res.tests)
+                return TurnResult(status, res.outcome)
+            return await self._plan_tasks(sandbox, task.plan_id)
+        return await self._single(sandbox, task, decision=decision, handoff=handoff, trigger="STOP")
+
+    # ------------------------------------------------------------------ plans
+    async def _propose_plan(self, sandbox: SandboxHandle) -> TurnResult:
+        brief = TaskBrief(
+            title="Plan the user's request.",
+            description="\n\n".join(p for p in [self.text, self.history] if p),
+            files_hint=self.mentions,
+        )
+        parsed, model_id = await self.planner_run(brief, PlanResult, task_id=None, with_model=True)
+        assert isinstance(parsed, PlanResult)
+        async with self.deps.sessionmaker() as db:
+            plan = await store_plan(db, self.session_id, parsed, model_id)
+            await db.commit()
+            payload = proposed_payload(plan)
+            plan_id = plan.id
+        await self.events.emit("plan.proposed", payload)
+        if self.auto_approve:
+            async with self.deps.sessionmaker() as db:
+                row = await db.get(Plan, plan_id)
+                assert row is not None
+                await approve_plan(db, row)
+                await db.commit()
+            await self.events.emit("plan.decided", {"plan_id": plan_id, "status": "approved", "auto": True})
+            return await self._plan_tasks(sandbox, plan_id)
+        return TurnResult(
+            "waiting_approval",
+            Outcome(OutcomeKind.FINISHED, summary="plan proposed", reason="Review the plan"),
+        )
+
+    async def _plan_excerpt(self, plan_id: str | None) -> str:
+        if not plan_id:
+            return ""
+        async with self.deps.sessionmaker() as db:
+            plan = await db.get(Plan, plan_id)
+            return plan_excerpt(plan) if plan is not None else ""
+
+    async def _plan_tasks(self, sandbox: SandboxHandle, plan_id: str) -> TurnResult:
+        """Run the plan's open tasks in dependency order (plan 5.5 step 3)."""
+        excerpt = await self._plan_excerpt(plan_id)
+        runner = TaskRunner(self, sandbox)
+        last = TaskOutcome("passed", Outcome(OutcomeKind.FINISHED))
+        ran = 0
+        while True:
+            async with self.deps.sessionmaker() as db:
+                rows = list(
+                    (
+                        await db.execute(select(Task).where(Task.plan_id == plan_id).order_by(Task.seq))
+                    ).scalars()
+                )
+            ordered = order_tasks(rows, key=lambda t: t.key, deps=lambda t: t.depends_on or [])
+            todo = [t for t in ordered if t.status in {"pending", "running", "verifying", "escalated"}]
+            if not todo:
+                break
+            task = todo[0]
+            decision = await runner.route(task)
+            last = await runner.run_task(task, decision, plan_excerpt=excerpt)
+            ran += 1
+            if last.status != "passed":
+                status = await self._after_task(task, last, plan_id=plan_id)
+                if status == "stopped":
+                    await self._cancel_rest(plan_id)
+                await self._summary(sandbox, last.outcome, last.summary, last.tests, plan_id=plan_id)
+                return TurnResult(status, last.outcome)
+        await self._summary(sandbox, last.outcome, last.summary, last.tests, plan_id=plan_id)
+        return TurnResult("idle", last.outcome)
+
+    async def _cancel_rest(self, plan_id: str) -> None:
+        async with self.deps.sessionmaker() as db:
+            await db.execute(
+                update(Task)
+                .where(Task.plan_id == plan_id, Task.status.in_(["pending", "escalated"]))
+                .values(status="cancelled", ended_at=datetime.now(UTC))
+            )
+            await db.commit()
+
+    # ------------------------------------------------------------------ runs
+    async def start(
+        self, job: ExecutorJob, sandbox: SandboxHandle, *, system_extra: str = ""
+    ) -> ActiveRun | RunReport:
+        gate = ApprovalGate(
+            self.deps.sessionmaker,
+            self.events,
+            self.session_id,
+            self.cancel,
+            poll_s=self.deps.approval_poll_s,
+        )
+        active = await start_run(
+            job,
+            sandbox,
+            client=self.deps.client,
+            events=self.events,
+            store=self.deps.store,
+            cancel=self.cancel,
+            defaults=self.deps.router.defaults,
+            approve=gate,
+            context_cache=self.deps.context_cache,
+            system_extra=system_extra,
+        )
+        run_id = active.run_id
+        if run_id:
+            self.run_ids.append(run_id)
+        return active
 
     async def _run(self, job: ExecutorJob, sandbox: SandboxHandle) -> RunReport:
         gate = ApprovalGate(
@@ -369,6 +515,60 @@ class SessionTurn:
             self.run_ids.append(report.run_id)
         return report
 
+    async def planner_run(
+        self,
+        brief: TaskBrief,
+        schema: type[BaseModel],
+        *,
+        task_id: str | None,
+        plan_excerpt: str = "",
+        with_model: bool = False,
+    ) -> Any:
+        """A planner run (read-only tools) whose final answer must match `schema`; one repair turn (plan 5.8)."""
+        assert self.sandbox is not None
+        job = ExecutorJob(
+            session_id=self.session_id,
+            project_id=self.project_id,
+            task_id=task_id,
+            role="planner",
+            task=brief,
+            budget=self.deps.router.budget_for("planner"),
+            plan_excerpt=plan_excerpt,
+            profile=self.profile,
+            kind="planner",
+        )
+        active = await self.start(job, self.sandbox, system_extra=schema_block(schema))
+        if isinstance(active, RunReport):
+            code = active.outcome.error_code or "no_model_available"
+            raise InvalidModelOutput(active.outcome.reason or code, code=code, emitted=True)
+        for attempt in range(2):
+            outcome = await active.loop()
+            if outcome.kind == OutcomeKind.CANCELLED:
+                await active.close(outcome)
+                raise RunCancelled
+            if outcome.kind != OutcomeKind.FINISHED:
+                await active.close(outcome)
+                raise InvalidModelOutput(
+                    f"The planner run ended without a plan ({outcome.reason or outcome.kind.value}).",
+                    code=outcome.error_code or "planner_failed",
+                    emitted=outcome.kind in {OutcomeKind.ERROR, OutcomeKind.BUDGET_STOP},
+                )
+            text = outcome.summary or active.state.final_text
+            try:
+                parsed = schema.model_validate(json.loads(extract_json(text)))
+            except (ValidationError, ValueError) as exc:
+                if attempt == 0:
+                    active.append_user(
+                        f"Your output did not match the schema: {str(exc)[:1500]}. Return only valid JSON."
+                    )
+                continue
+            await active.close(outcome)
+            return (parsed, active.state.model_key) if with_model else parsed
+        await active.close(
+            Outcome(OutcomeKind.ERROR, reason="invalid planner output", error_code="invalid_model_output")
+        )
+        raise InvalidModelOutput("The planner returned output that does not match the schema twice.")
+
     @staticmethod
     def _session_status(outcome: Outcome) -> str:
         if outcome.kind in {OutcomeKind.FINISHED, OutcomeKind.BLOCKED}:
@@ -378,7 +578,7 @@ class SessionTurn:
         return "failed"
 
     # ------------------------------------------------------------------ tasks
-    async def _create_task(self, intake: IntakeResult, f: TaskFeatures, decision: RouteDecision) -> Task:
+    async def _create_task(self, intake: IntakeResult) -> Task:
         async with self.deps.sessionmaker() as db:
             seq = (
                 await db.execute(
@@ -395,59 +595,27 @@ class SessionTurn:
                 hard=intake.hard,
                 est_files=intake.est_files,
                 files_hint=self.mentions,
-                status="running",
-                attempts=1,
-                started_at=datetime.now(UTC),
+                status="pending",
+                attempts=0,
             )
             db.add(task)
-            await db.flush()
-            db.add(
-                RoutingDecision(
-                    task_id=task.id,
-                    rule_id=decision.rule_id,
-                    profile=self.deps.client.registry.active_profile(self.profile),
-                    role=decision.role,
-                    model_id="",
-                    reason=decision.reason,
-                    features=f.__dict__,
-                    budget=decision.budget.model_dump(mode="json"),
-                )
-            )
             await db.commit()
-        await self.events.emit(
-            "routing.decision",
-            {
-                "task_id": task.id,
-                "rule_id": decision.rule_id,
-                "role": decision.role,
-                "model_id": None,  # the run.started event names the model the registry picked
-                "reason": decision.reason,
-                "budget": decision.budget.model_dump(mode="json"),
-            },
-        )
-        await self._task_event(task, None)
         return task
 
     async def _open_task(self) -> Task | None:
         """The task the interrupted turn was working on, if any."""
         async with self.deps.sessionmaker() as db:
-            task = (
+            return (
                 await db.execute(
                     select(Task)
                     .where(
                         Task.session_id == self.session_id,
-                        Task.status.in_(["running", "verifying", "pending"]),
+                        Task.status.in_(["running", "verifying", "escalated"]),
                     )
                     .order_by(Task.seq.desc())
                     .limit(1)
                 )
             ).scalar_one_or_none()
-            if task is None:
-                return None
-            task.status, task.attempts = "running", task.attempts + 1
-            await db.commit()
-        await self._task_event(task, task.model_id)
-        return task
 
     async def _close_stale_runs(self) -> None:
         """Runs the interrupted turn left open: mark them and tell the transcript they ended."""
@@ -477,37 +645,8 @@ class SessionTurn:
                 },
             )
 
-    async def _update_task(
-        self, task: Task, status: str, report: RunReport, summary: str, checkpoint: str | None = None
-    ) -> None:
-        model_id = report.state.model_key if report.state else None
-        async with self.deps.sessionmaker() as db:
-            row = await db.get(Task, task.id)
-            if row is None:
-                return
-            row.status, row.model_id, row.summary = status, model_id, summary[:4000] or None
-            row.checkpoint_commit = checkpoint or row.checkpoint_commit
-            row.ended_at = datetime.now(UTC)
-            await db.commit()
-            task = row
-        await self._task_event(task, model_id)
-
-    async def _task_event(self, task: Task, model_id: str | None) -> None:
-        await self.events.emit(
-            "task.status",
-            {
-                "task_id": task.id,
-                "seq": task.seq,
-                "title": task.title,
-                "status": task.status,
-                "model_id": model_id,
-                "attempts": task.attempts,
-                "cost_usd": task.cost_usd if task.cost_usd is not None else Decimal(0),
-            },
-        )
-
     # ------------------------------------------------------------------ utility model calls
-    async def _utility_call(
+    async def utility_call(
         self,
         role: str,
         kind: str,
@@ -515,18 +654,19 @@ class SessionTurn:
         *,
         max_tokens: int,
         schema: type[BaseModel] | None,
+        task_id: str | None = None,
     ) -> tuple[LlmResult, BaseModel | None]:
         client = self.deps.client
         selection = client.registry.select(role, self.profile, health=await client.health.load())
         run = await self.deps.store.create_run(
-            session_id=self.session_id, task_id=None, role=role, selection=selection, kind=kind
+            session_id=self.session_id, task_id=task_id, role=role, selection=selection, kind=kind
         )
         self.run_ids.append(run.id)
         state = RunState(
             run_id=run.id,
             session_id=self.session_id,
             project_id=self.project_id,
-            task_id=None,
+            task_id=task_id,
             role=role,
             model_key=selection.model_key,
             tier=selection.model.tier,
@@ -600,9 +740,7 @@ class SessionTurn:
             {"role": "system", "content": system_prompt("intake", extra=schema_block(IntakeResult))},
             {"role": "user", "content": user},
         ]
-        _, parsed = await self._utility_call(
-            "intake", "intake", messages, max_tokens=800, schema=IntakeResult
-        )
+        _, parsed = await self.utility_call("intake", "intake", messages, max_tokens=800, schema=IntakeResult)
         assert isinstance(parsed, IntakeResult)
         log.info("turn.intake", session_id=self.session_id, type=parsed.type, needs_plan=parsed.needs_plan)
         return parsed
@@ -613,7 +751,7 @@ class SessionTurn:
             {"role": "user", "content": self.text[:2000]},
         ]
         try:
-            result, _ = await self._utility_call("small", "title", messages, max_tokens=30, schema=None)
+            result, _ = await self.utility_call("small", "title", messages, max_tokens=30, schema=None)
         except (NoModelAvailable, LlmError, InvalidModelOutput) as exc:
             log.info("turn.title_skipped", error_type=type(exc).__name__)
             return
@@ -625,7 +763,15 @@ class SessionTurn:
             await db.commit()
 
     # ------------------------------------------------------------------ summary
-    async def _summary(self, sandbox: SandboxHandle, report: RunReport) -> None:
+    async def _summary(
+        self,
+        sandbox: SandboxHandle,
+        outcome: Outcome,
+        text: str = "",
+        tests: Any = None,
+        *,
+        plan_id: str | None = None,
+    ) -> None:
         async with self.deps.sessionmaker() as db:
             session = await db.get(SessionRow, self.session_id)
             if session is None:
@@ -639,6 +785,14 @@ class SessionTurn:
                     .order_by(func.sum(LlmCall.cost_usd).desc())
                 )
             ).all()
+            plan_tasks = None
+            if plan_id:
+                counts = (
+                    await db.execute(
+                        select(Task.status, func.count()).where(Task.plan_id == plan_id).group_by(Task.status)
+                    )
+                ).all()
+                plan_tasks = {status: n for status, n in counts}
         changed: list[dict[str, Any]] = []
         if base:
             try:
@@ -646,22 +800,29 @@ class SessionTurn:
                 changed = [c.to_dict() for c in await ws.changes(sandbox.container, self.session_id, base)]
             except Exception as exc:
                 log.warning("turn.changes_failed", error_type=type(exc).__name__)
-        outcome = report.outcome
         next_actions = []
         if changed:
             next_actions.append("Review the changes")
         if outcome.kind not in {OutcomeKind.FINISHED, OutcomeKind.CANCELLED}:
             next_actions.append("Send a follow-up message, or retry")
+        if plan_tasks is not None:
+            passed = plan_tasks.get("passed", 0)
+            total = sum(plan_tasks.values())
+            text = text if passed < total else f"All {total} tasks of the plan passed. " + (text or "")
+        if isinstance(tests, dict):
+            tests = json.dumps({k: tests.get(k) for k in ("exit_code", "passed", "failed", "failing")})
         await self.events.emit(
             "session.summary",
             {
                 "changed_files": changed,
-                "tests": report.state.last_tests if report.state else None,
+                "tests": tests,
                 "cost_usd": cost,
                 "model_mix": [{"model_id": m, "cost_usd": c, "calls": n} for m, c, n in mix],
                 "next_actions": next_actions,
                 "outcome": outcome.kind.value,
-                "text": outcome.summary or (report.state.final_text if report.state else ""),
+                "text": text.strip(),
+                "plan_id": plan_id,
+                "plan_tasks": plan_tasks,
             },
         )
 

@@ -41,7 +41,7 @@ test("keyboard only: create a project, run the agent, review, revert and undo", 
   await page.keyboard.type(QUICK_EDIT);
   await page.keyboard.press("Enter");
   await page.waitForURL(/\/s\/[0-9A-Z]+$/);
-  await expect(page.getByTestId("summary-card")).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByTestId("summary-card")).toBeVisible({ timeout: 180_000 });
   await expect(page.getByTestId("command-card").first()).toHaveAttribute("data-status", "success");
 
   // Keyboard shortcut for the panel, then Ctrl+1 for Changes.

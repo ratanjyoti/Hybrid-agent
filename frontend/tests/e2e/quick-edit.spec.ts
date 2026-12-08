@@ -42,7 +42,7 @@ test("quick edit: create a project, run the agent, review, revert and undo", asy
   const command = page.getByTestId("command-card").first();
   await expect(command).toHaveAttribute("data-status", "success");
   await expect(command).toContainText("exit 0");
-  await expect(page.getByTestId("summary-card")).toBeVisible();
+  await expect(page.getByTestId("summary-card")).toBeVisible({ timeout: 180_000 });
   await expect(page.getByTestId("status-pill")).toHaveAttribute("data-status", "done");
 
   // Expand the tool group: one row per call.

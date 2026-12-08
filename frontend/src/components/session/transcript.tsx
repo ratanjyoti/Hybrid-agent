@@ -4,7 +4,7 @@ import { ArrowDown, FilePen } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 
-import { toDisplay, type DisplayItem, type TranscriptState } from "@/lib/transcript/reducer";
+import { modelNames, toDisplay, type DisplayItem, type TranscriptState } from "@/lib/transcript/reducer";
 import { cn } from "@/lib/utils";
 
 import {
@@ -19,9 +19,12 @@ import {
   TodoList,
   ToolGroup,
   UserMessage,
+  VerificationCard,
 } from "./items";
+import { PlanCard } from "./plan-card";
 
 export interface TranscriptActions {
+  sessionId?: string;
   onRetry?: () => void;
   onMerge?: () => void;
   onUndo?: () => void;
@@ -43,11 +46,15 @@ function Row({ d, state, actions }: { d: DisplayItem; state: TranscriptState; ac
     }
     case "routing":
     case "escalation":
-      return <RoutingNote note={item} />;
+      return <RoutingNote note={item} names={modelNames(state)} />;
+    case "plan":
+      return actions.sessionId ? <PlanCard note={item} sessionId={actions.sessionId} /> : null;
+    case "verification":
+      return <VerificationCard note={item} />;
     case "error":
       return <ErrorCard note={item} onRetry={actions.onRetry} />;
     case "summary":
-      return <SummaryCard note={item} onMerge={actions.onMerge} onUndo={actions.onUndo} />;
+      return <SummaryCard note={item} onMerge={actions.onMerge} onUndo={actions.onUndo} names={modelNames(state)} />;
     case "approval":
       return <ApprovalCard note={item} />;
     case "todo":
@@ -63,7 +70,7 @@ function Row({ d, state, actions }: { d: DisplayItem; state: TranscriptState; ac
         </p>
       );
     default:
-      return null; // task, plan, verification: Tasks tab (plan cards arrive with M7)
+      return null;
   }
 }
 

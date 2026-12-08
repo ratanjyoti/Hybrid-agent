@@ -306,6 +306,20 @@ class Workspace:
         await self._git(c, f"commit -q -m {q(message)}", cwd=path)
         return await self._git(c, "rev-parse HEAD", cwd=path)
 
+    async def pending_diff(self, c: Container, session_id: str) -> str:
+        """The diff of the work since the last checkpoint (uncommitted and new files), for review and handoffs."""
+        path = worktree_path(session_id)
+        res = await self.m.sh(
+            c,
+            "git add -A -N . >/dev/null 2>&1; git diff HEAD --no-color --no-renames -- . "
+            "':(exclude).env' ':(exclude).env.*' ':(exclude)*.pem' ':(exclude)*.key'; "
+            "git reset -q >/dev/null 2>&1; true",
+            workdir=path,
+            check=False,
+            timeout_s=60,
+        )
+        return res.stdout
+
     async def list_files(self, c: Container, session_id: str, limit: int = 5000) -> tuple[list[str], bool]:
         """Tracked and untracked (not ignored) files of the worktree, for the @ file picker."""
         out = await self._git(

@@ -6,6 +6,8 @@ import {
   applyEvents,
   emptyTranscript,
   groupLabel,
+  modelNames,
+  type NoteItem,
   terminalCommands,
   toDisplay,
   toMarkdown,
@@ -152,6 +154,56 @@ describe("applyEvent", () => {
     expect(s.items[0]).toMatchObject({ id: "m1" });
     expect((s.items[0] as MessageItem).pending).toBeFalsy();
     expect(s.index["msg:m1"]).toBe(0);
+  });
+});
+
+describe("plans, tasks and checks (M7)", () => {
+  it("keeps one plan card and updates it when the plan is decided", () => {
+    seq = 0;
+    const st = applyEvents(emptyTranscript(), [
+      ev("plan.proposed", { plan_id: "p1", title: "Greeter", tasks: [{ id: "t1" }, { id: "t2" }] }),
+      ev("plan.decided", { plan_id: "p1", status: "approved" }),
+    ]);
+    const plans = st.items.filter((i) => i.kind === "plan") as NoteItem[];
+    expect(plans).toHaveLength(1);
+    expect(plans[0].data.status).toBe("approved");
+    expect(plans[0].data.title).toBe("Greeter");
+    expect(st.plan?.plan_id).toBe("p1");
+  });
+
+  it("tracks task status without adding transcript items", () => {
+    seq = 0;
+    const st = applyEvents(emptyTranscript(), [
+      ev("task.status", { task_id: "a", seq: 1, title: "Fix add", status: "running", plan_id: "p1" }),
+      ev("task.status", { task_id: "a", status: "passed" }),
+    ]);
+    expect(st.items).toHaveLength(0);
+    expect(st.tasks.a).toMatchObject({ title: "Fix add", status: "passed", plan_id: "p1" });
+  });
+
+  it("groups check stages into one card per round of checks", () => {
+    seq = 0;
+    const st = applyEvents(emptyTranscript(), [
+      ev("task.status", { task_id: "a", title: "Fix add", status: "verifying" }),
+      ev("verification.started", { task_id: "a", stage: "test" }),
+      ev("verification.completed", { task_id: "a", stage: "test", status: "failed" }),
+      ev("task.status", { task_id: "a", status: "running" }),
+      ev("task.status", { task_id: "a", status: "verifying" }),
+      ev("verification.started", { task_id: "a", stage: "test" }),
+      ev("verification.completed", { task_id: "a", stage: "test", status: "passed" }),
+      ev("verification.started", { task_id: "a", stage: "acceptance" }),
+      ev("verification.completed", { task_id: "a", stage: "acceptance", status: "passed" }),
+    ]);
+    const cards = st.items.filter((i) => i.kind === "verification") as NoteItem[];
+    expect(cards).toHaveLength(2);
+    expect((cards[0].data.stages as { status: string }[]).map((x) => x.status)).toEqual(["failed"]);
+    expect((cards[1].data.stages as { stage: string }[]).map((x) => x.stage)).toEqual(["test", "acceptance"]);
+    expect(cards[1].data.title).toBe("Fix add");
+  });
+
+  it("maps model ids to display names from runs", () => {
+    const st = applyEvents(emptyTranscript(), quickEditEvents());
+    expect(modelNames(st)).toEqual({ "fake-open": "Fake open" });
   });
 });
 

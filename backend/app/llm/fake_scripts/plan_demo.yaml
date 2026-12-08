@@ -1,0 +1,67 @@
+# Demo script (plan 14, M7 e2e): "[fake:plan_demo] build a greeter" on a Blank project.
+# Intake asks for a plan; the planner proposes 3 tasks; after approval each runs, passes its acceptance check and is committed.
+name: plan_demo
+roles:
+  small:
+    - say: "Build a greeter"
+  intake:
+    - json: { type: feature, needs_plan: true, risk_tags: [], est_files: 3, hard: false, summary: "A small greeter library with docs" }
+  planner:
+    - say: "Reading the project first."
+      tools: [ { name: list_dir, args: { path: "." } } ]
+    - json:
+        title: "Greeter library"
+        summary: "Three small steps: overview, module, usage docs."
+        spec_md: "Goal: a greet(name) function with a README and usage docs.\n\nAcceptance: greet('Ada') returns 'Hello, Ada!'."
+        plan_md: "1. Rewrite README.md.\n2. Add greet.py.\n3. Write docs/usage.md."
+        adrs:
+          - { title: "One module, no package", decision: "greet.py at the root", alternatives: [ "src/ layout" ], why: "One function does not need a package." }
+        tasks:
+          - id: t1
+            title: "Write the project overview"
+            description: "Write README.md."
+            type: feature
+            files_hint: [ "README.md" ]
+            acceptance: [ { kind: command, value: "grep -q Greeter README.md" } ]
+          - id: t2
+            title: "Add the greeting module"
+            description: "Write greet.py."
+            type: feature
+            files_hint: [ "greet.py" ]
+            depends_on: [ t1 ]
+            acceptance: [ { kind: command, value: "python3 -c \"from greet import greet; assert greet('Ada') == 'Hello, Ada!'\"" } ]
+          - id: t3
+            title: "Document usage"
+            description: "Write docs/usage.md."
+            type: docs
+            files_hint: [ "docs/usage.md" ]
+            depends_on: [ t2 ]
+            acceptance: [ { kind: command, value: "test -s docs/usage.md" } ]
+  open_executor@t1:
+    - say: "Reading the current README first."
+      tools: [ { name: read_file, args: { path: "README.md" } } ]
+    - say: "Writing README.md."
+      tools: [ { name: write_file, args: { path: "README.md", content: "# Greeter\n\nA tiny greeting library.\n" } } ]
+    - tools: [ { name: finish, args: { status: done, summary: "Wrote README.md." } } ]
+  small@t1:
+    - say: "Reading the current README first."
+      tools: [ { name: read_file, args: { path: "README.md" } } ]
+    - say: "Writing README.md."
+      tools: [ { name: write_file, args: { path: "README.md", content: "# Greeter\n\nA tiny greeting library.\n" } } ]
+    - tools: [ { name: finish, args: { status: done, summary: "Wrote README.md." } } ]
+  open_executor@t2:
+    - say: "Writing greet.py."
+      tools: [ { name: write_file, args: { path: "greet.py", content: "def greet(name: str) -> str:\n    return f\"Hello, {name}!\"\n" } } ]
+    - tools: [ { name: finish, args: { status: done, summary: "Wrote greet.py." } } ]
+  small@t2:
+    - say: "Writing greet.py."
+      tools: [ { name: write_file, args: { path: "greet.py", content: "def greet(name: str) -> str:\n    return f\"Hello, {name}!\"\n" } } ]
+    - tools: [ { name: finish, args: { status: done, summary: "Wrote greet.py." } } ]
+  open_executor@t3:
+    - say: "Writing docs/usage.md."
+      tools: [ { name: write_file, args: { path: "docs/usage.md", content: "# Usage\n\n```python\nfrom greet import greet\ngreet('Ada')  # 'Hello, Ada!'\n```\n" } } ]
+    - tools: [ { name: finish, args: { status: done, summary: "Wrote docs/usage.md." } } ]
+  small@t3:
+    - say: "Writing docs/usage.md."
+      tools: [ { name: write_file, args: { path: "docs/usage.md", content: "# Usage\n\n```python\nfrom greet import greet\ngreet('Ada')  # 'Hello, Ada!'\n```\n" } } ]
+    - tools: [ { name: finish, args: { status: done, summary: "Wrote docs/usage.md." } } ]

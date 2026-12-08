@@ -523,10 +523,94 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/sessions/{session_id}/plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Plan
+         * @description The latest plan of the session (any status), or null.
+         */
+        get: operations["get_plan_api_v1_sessions__session_id__plan_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/plans/{plan_id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Approve */
+        post: operations["approve_api_v1_plans__plan_id__approve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/plans/{plan_id}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reject
+         * @description Reject the plan. With feedback, the planner makes a new plan that takes it into account.
+         */
+        post: operations["reject_api_v1_plans__plan_id__reject_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sessions/{session_id}/tasks/{task_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Task Detail */
+        get: operations["task_detail_api_v1_sessions__session_id__tasks__task_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** Acceptance */
+        Acceptance: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "command" | "test";
+            /** Value */
+            value: string;
+        };
         /** Accepted */
         Accepted: {
             /** Message Id */
@@ -540,7 +624,7 @@ export interface components {
              * Decision
              * @enum {string}
              */
-            decision: "allow" | "deny";
+            decision: "allow" | "deny" | "retry" | "skip" | "stop";
             /**
              * Scope
              * @default once
@@ -568,6 +652,11 @@ export interface components {
              */
             created_at: string;
         };
+        /** ApproveIn */
+        ApproveIn: {
+            /** Edited Tasks */
+            edited_tasks?: components["schemas"]["EditedTask"][] | null;
+        };
         /** Body_upload_project_api_v1_projects_upload_post */
         Body_upload_project_api_v1_projects_upload_post: {
             /** Name */
@@ -587,6 +676,51 @@ export interface components {
             /** Files */
             files: components["schemas"]["FileChangeOut"][];
         };
+        /** DecidedOut */
+        DecidedOut: {
+            /** Plan Id */
+            plan_id: string;
+            /** Status */
+            status: string;
+            /** Job Id */
+            job_id?: string | null;
+        };
+        /** EditedTask */
+        EditedTask: {
+            /** Id */
+            id: string;
+            /** Title */
+            title: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /**
+             * Type
+             * @default feature
+             * @enum {string}
+             */
+            type: "feature" | "bugfix" | "refactor" | "devops" | "docs" | "test";
+            /** Files Hint */
+            files_hint?: string[];
+            /** Depends On */
+            depends_on?: string[];
+            /** Acceptance */
+            acceptance?: components["schemas"]["Acceptance"][];
+            /** Risk Tags */
+            risk_tags?: string[];
+            /**
+             * Hard
+             * @default false
+             */
+            hard: boolean;
+            /**
+             * Est Files
+             * @default 1
+             */
+            est_files: number;
+        };
         /** EmptySource */
         EmptySource: {
             /**
@@ -600,6 +734,22 @@ export interface components {
              * @enum {string}
              */
             template: "blank" | "nextjs" | "fastapi" | "pylib";
+        };
+        /** EscalationOut */
+        EscalationOut: {
+            /** Trigger */
+            trigger: string;
+            /** From Model */
+            from_model: string | null;
+            /** To Model */
+            to_model: string | null;
+            /** Reason */
+            reason: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
         };
         /** FileChangeOut */
         FileChangeOut: {
@@ -750,6 +900,40 @@ export interface components {
              */
             force: boolean;
         };
+        /** PlanOut */
+        PlanOut: {
+            /** Id */
+            id: string;
+            /** Status */
+            status: string;
+            /** Title */
+            title: string;
+            /** Summary */
+            summary: string;
+            /** Spec Md */
+            spec_md: string;
+            /** Plan Md */
+            plan_md: string;
+            /** Adrs */
+            adrs: {
+                [key: string]: unknown;
+            }[];
+            /** Tasks */
+            tasks: {
+                [key: string]: unknown;
+            }[];
+            /** Model Id */
+            model_id: string | null;
+            /** Feedback */
+            feedback: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Decided At */
+            decided_at: string | null;
+        };
         /** ProjectCreate */
         ProjectCreate: {
             /** Name */
@@ -805,6 +989,14 @@ export interface components {
             /** Network */
             network?: ("bridge" | "none") | null;
         };
+        /** RejectIn */
+        RejectIn: {
+            /**
+             * Feedback
+             * @default
+             */
+            feedback: string;
+        };
         /** ResumeOut */
         ResumeOut: {
             /** Job Id */
@@ -816,6 +1008,29 @@ export interface components {
             path: string;
             /** Reverted */
             reverted: boolean;
+        };
+        /** RunOut */
+        RunOut: {
+            /** Id */
+            id: string;
+            /** Role */
+            role: string;
+            /** Tier */
+            tier: string;
+            /** Model Id */
+            model_id: string;
+            /** Model Name */
+            model_name?: string | null;
+            /** Kind */
+            kind: string;
+            /** Status */
+            status: string;
+            /** Outcome */
+            outcome: string | null;
+            /** Steps */
+            steps: number;
+            /** Cost Usd */
+            cost_usd: string;
         };
         /** SessionCreated */
         SessionCreated: {
@@ -891,10 +1106,73 @@ export interface components {
             /** Status */
             status: string;
         };
+        /** TaskDetailOut */
+        TaskDetailOut: {
+            /** Id */
+            id: string;
+            /** Key */
+            key: string;
+            /** Plan Id */
+            plan_id: string | null;
+            /** Seq */
+            seq: number;
+            /** Title */
+            title: string;
+            /** Description */
+            description: string;
+            /** Type */
+            type: string;
+            /** Status */
+            status: string;
+            /** Acceptance */
+            acceptance: unknown[];
+            /** Risk Tags */
+            risk_tags: string[];
+            /** Hard */
+            hard: boolean;
+            /** Attempts */
+            attempts: number;
+            /** Model Id */
+            model_id: string | null;
+            /** Cost Usd */
+            cost_usd: string;
+            /** Summary */
+            summary: string | null;
+            /** Rule Id */
+            rule_id: string | null;
+            /** Role */
+            role: string | null;
+            /** Reason */
+            reason: string | null;
+            /** Verifications */
+            verifications: components["schemas"]["VerificationOut"][];
+            /** Escalations */
+            escalations: components["schemas"]["EscalationOut"][];
+            /** Runs */
+            runs: components["schemas"]["RunOut"][];
+        };
         /** TaskOut */
         TaskOut: {
             /** Id */
             id: string;
+            /**
+             * Key
+             * @default
+             */
+            key: string;
+            /** Plan Id */
+            plan_id?: string | null;
+            /** Risk Tags */
+            risk_tags?: string[];
+            /**
+             * Hard
+             * @default false
+             */
+            hard: boolean;
+            /** Rule Id */
+            rule_id?: string | null;
+            /** Reason */
+            reason?: string | null;
             /** Seq */
             seq: number;
             /** Title */
@@ -907,6 +1185,10 @@ export interface components {
             attempts: number;
             /** Model Id */
             model_id: string | null;
+            /** Model Name */
+            model_name?: string | null;
+            /** Model Tier */
+            model_tier?: string | null;
             /** Cost Usd */
             cost_usd: string;
             /** Summary */
@@ -999,6 +1281,28 @@ export interface components {
             input?: unknown;
             /** Context */
             ctx?: Record<string, never>;
+        };
+        /** VerificationOut */
+        VerificationOut: {
+            /** Stage */
+            stage: string;
+            /** Status */
+            status: string;
+            /** Command */
+            command: string;
+            /** Output Excerpt */
+            output_excerpt: string;
+            /** Failing Tests */
+            failing_tests: string[];
+            /** Duration Ms */
+            duration_ms: number;
+            /** Run Id */
+            run_id: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
         };
         /** VerifyCommands */
         VerifyCommands: {
@@ -2177,6 +2481,139 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TerminalStopOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_plan_api_v1_sessions__session_id__plan_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanOut"] | null;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    approve_api_v1_plans__plan_id__approve_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                plan_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApproveIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DecidedOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reject_api_v1_plans__plan_id__reject_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                plan_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RejectIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DecidedOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    task_detail_api_v1_sessions__session_id__tasks__task_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskDetailOut"];
                 };
             };
             /** @description Validation Error */

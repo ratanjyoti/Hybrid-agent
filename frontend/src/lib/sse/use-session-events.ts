@@ -77,6 +77,10 @@ export function useSessionEvents(sessionId: string) {
       qc.invalidateQueries({ queryKey: ["tree", sessionId] });
       qc.invalidateQueries({ queryKey: keys.tasks(sessionId) });
     }
+    if (types.has("plan.proposed") || types.has("plan.decided")) qc.invalidateQueries({ queryKey: keys.plan(sessionId) });
+    if (types.has("verification.completed") || types.has("escalation")) {
+      qc.invalidateQueries({ queryKey: keys.tasks(sessionId) });
+    }
     if (types.has("session.summary") || types.has("message.created") || types.has("session.status")) {
       qc.invalidateQueries({ queryKey: keys.session(sessionId) });
     }

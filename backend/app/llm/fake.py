@@ -86,6 +86,10 @@ def first_request(messages: list[dict[str, Any]]) -> str:
 
 
 TAG = re.compile(r"\[fake:([A-Za-z0-9_.-]+)\]")
+TASK_KEY = re.compile(
+    r"^## TASK (\S+)$", re.M
+)  # steps under `<role>@<task key>` apply to that plan task only
+REVIEW_APPROVE = {"verdict": "approve", "issues": []}
 
 
 class FakeModel:
@@ -131,12 +135,20 @@ class FakeModel:
         run_key: str = "",
     ) -> FakeResponse:
         script = self.pick(messages)
-        steps = script.roles.get(role) or script.roles.get("default") or []
+        task_key = TASK_KEY.search(first_request(messages))
+        steps = (
+            (script.roles.get(f"{role}@{task_key.group(1)}") if task_key else None)
+            or script.roles.get(role)
+            or script.roles.get("default")
+            or []
+        )
         step_no = sum(1 for m in messages if m.get("role") == "assistant")
         tool_names = {t.get("function", {}).get("name") for t in tools or []}
         step: dict[str, Any]
         if step_no < len(steps):
             step = steps[step_no]
+        elif role == "reviewer" and step_no == 0:
+            step = {"json": REVIEW_APPROVE}
         elif "finish" in tool_names:
             step = {"tools": [{"name": "finish", "args": {"status": "done", "summary": "Done."}}]}
         else:

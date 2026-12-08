@@ -76,6 +76,7 @@ class RunState:
     parse_errors: list[tuple[int, int]] = field(default_factory=list)  # (step, errors)
     last_tests: str | None = None
     final_text: str = ""
+    stream_text: bool = True  # False for planner runs: their JSON goes to the plan card, not the transcript
 
 
 class RunStore(Protocol):
@@ -201,7 +202,8 @@ async def executor_loop(state: RunState, deps: LoopDeps) -> Outcome:
             run_key=state.run_id,
         )
         try:
-            result = await cancellable(deps.client.complete(request, on_delta=deltas.add), deps.cancel)
+            on_delta = deltas.add if state.stream_text else None
+            result = await cancellable(deps.client.complete(request, on_delta=on_delta), deps.cancel)
         except RunCancelled:
             await deltas.flush()
             return Outcome(OutcomeKind.CANCELLED, reason="stopped by the user")
@@ -226,6 +228,7 @@ async def executor_loop(state: RunState, deps: LoopDeps) -> Outcome:
         text = result.text.strip()
         if text:
             state.final_text = text
+        if text and state.stream_text:
             await deps.store.add_assistant_message(state, message_id, text)
             await deps.events.emit(
                 "message.completed",

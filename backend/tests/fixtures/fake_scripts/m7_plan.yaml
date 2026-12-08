@@ -1,0 +1,48 @@
+# Scenario 5 (plan 14): intake says needs_plan; the planner proposes 3 tasks; after approval they run in order.
+name: m7_plan
+roles:
+  intake:
+    - json: { type: feature, needs_plan: true, risk_tags: [], est_files: 3, hard: false, summary: "Calculator improvements" }
+  planner:
+    - say: "Reading the project first."
+      tools: [ { name: list_dir, args: { path: "." } }, { name: read_file, args: { path: "calc.py" } } ]
+    - json:
+        title: "Calculator improvements"
+        spec_md: "Goal: a correct calculator with subtraction and usage docs.\n\nAcceptance: add(2, 3) == 5; sub(5, 3) == 2; docs/usage.md exists."
+        plan_md: "1. Fix add() in calc.py.\n2. Add sub(a, b) to calc.py.\n3. Write docs/usage.md."
+        adrs:
+          - { title: "Keep calc.py as one module", decision: "No package split", alternatives: [ "calc/ package" ], why: "Three functions do not need a package." }
+        tasks:
+          - id: t1
+            title: "Fix add()"
+            description: "add() subtracts. Make it return a + b."
+            type: bugfix
+            files_hint: [ "calc.py" ]
+            acceptance: [ { kind: command, value: "python -c \"from calc import add; assert add(2, 3) == 5\"" } ]
+          - id: t2
+            title: "Add sub()"
+            description: "Add sub(a, b) that returns a - b."
+            type: feature
+            depends_on: [ t1 ]
+            files_hint: [ "calc.py" ]
+            acceptance: [ { kind: command, value: "python -c \"from calc import sub; assert sub(5, 3) == 2\"" } ]
+          - id: t3
+            title: "Document usage"
+            description: "Write docs/usage.md with one example per function."
+            type: docs
+            depends_on: [ t2 ]
+            acceptance: [ { kind: command, value: "test -s docs/usage.md" } ]
+  open_executor@t1:
+    - tools: [ { name: read_file, args: { path: "calc.py" } } ]
+    - tools: [ { name: str_replace, args: { path: "calc.py", old_str: "return a - b", new_str: "return a + b" } } ]
+    - tools: [ { name: finish, args: { status: done, summary: "add() returns the sum." } } ]
+  open_executor@t2:
+    - tools: [ { name: read_file, args: { path: "calc.py" } } ]
+    - tools: [ { name: str_replace, args: { path: "calc.py", old_str: "def mul(a, b):", new_str: "def sub(a, b):\n    return a - b\n\n\ndef mul(a, b):" } } ]
+    - tools: [ { name: finish, args: { status: done, summary: "Added sub()." } } ]
+  small@t3:
+    - tools: [ { name: write_file, args: { path: "docs/usage.md", content: "# Usage\n\n- add(2, 3) == 5\n- sub(5, 3) == 2\n- mul(2, 3) == 6\n" } } ]
+    - tools: [ { name: finish, args: { status: done, summary: "Wrote docs/usage.md." } } ]
+  open_executor@t3:
+    - tools: [ { name: write_file, args: { path: "docs/usage.md", content: "# Usage\n\n- add(2, 3) == 5\n- sub(5, 3) == 2\n- mul(2, 3) == 6\n" } } ]
+    - tools: [ { name: finish, args: { status: done, summary: "Wrote docs/usage.md." } } ]

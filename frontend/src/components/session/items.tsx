@@ -23,7 +23,7 @@ import { useState, type KeyboardEvent, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { errorMessage } from "@/lib/api/client";
-import { useDecideApproval } from "@/lib/api/hooks";
+import { useDecideApproval, type ApprovalChoice } from "@/lib/api/hooks";
 import { duration, plural, usd } from "@/lib/format";
 import { useUi } from "@/lib/store/ui";
 import { groupLabel, type MessageItem, type NoteItem, type Payload, type RunItem, type ToolItem } from "@/lib/transcript/reducer";
@@ -291,18 +291,40 @@ export function CommandCard({ tool }: { tool: ToolItem }) {
   );
 }
 
+const TRIGGER_TEXT: Record<string, string> = {
+  E2: "the checks failed again with the same error",
+  E3: "the task conflicts with the plan",
+  E4: "the run was going in circles",
+  E5: "the run used up its budget",
+  E6: "the context grew too large",
+  E7: "the model sent broken tool calls",
+  E8: "the review found blocking issues",
+};
+
 /** Routing / escalation note (plan 7.5): a slim muted row with details on click. */
-export function RoutingNote({ note, run }: { note: NoteItem; run?: RunItem }) {
+export function RoutingNote({ note, names }: { note: NoteItem; names?: Record<string, string> }) {
   const [open, setOpen] = useState(false);
   const d = note.data;
   const escalation = note.kind === "escalation";
-  const model = run?.displayName ?? (d.to_model as string) ?? (d.model_id as string) ?? "";
-  const label = escalation
-    ? `Escalated to ${model || "a stronger model"}: ${String(d.reason ?? d.trigger ?? "")}`
-    : `Routed to ${model || String(d.role ?? "a model").replace(/_/g, " ")}${d.reason ? `: ${String(d.reason)}` : ""}`;
+  const name = (id: unknown) => (typeof id === "string" && id ? (names?.[id] ?? id) : "");
+  const action = String(d.action ?? "escalate");
+  const why = TRIGGER_TEXT[String(d.trigger)] ?? String(d.reason ?? "");
+  let label: string;
+  if (!escalation) {
+    label = `Chose the ${String(d.role ?? "default").replace(/_/g, " ")} role${d.reason ? ` (${String(d.reason)})` : ""}`;
+  } else if (action === "stop" || d.trigger === "STOP") {
+    label =
+      action === "rescue" ? `Retrying with ${name(d.to_model) || "the rescue model"}` : `Stopped this task: ${String(d.reason ?? "")}`;
+  } else if (action === "replan") {
+    label = `Replanning the task: ${why}`;
+  } else if (action === "switch") {
+    label = `Switched to ${name(d.to_model) || "another endpoint"}: ${why}`;
+  } else {
+    label = `Escalated to ${name(d.to_model) || "a stronger model"}: ${why}`;
+  }
   return (
-    <div className="text-small text-text-muted" data-testid="routing-note">
-      <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="flex max-w-full items-center gap-1.5 hover:text-text">
+    <div className="text-small text-text-muted" data-testid={escalation ? "escalation-note" : "routing-note"}>
+      <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="flex max-w-full items-center gap-1.5 text-left hover:text-text">
         <ArrowUpRight className={cn("size-3.5 shrink-0", escalation && "text-warning-text")} aria-hidden />
         <span className="truncate">{label}</span>
       </button>
@@ -322,9 +344,80 @@ export function RoutingNote({ note, run }: { note: NoteItem; run?: RunItem }) {
   );
 }
 
+const STAGE_LABEL: Record<string, string> = {
+  setup: "Setup",
+  build: "Build",
+  lint: "Lint",
+  typecheck: "Types",
+  test: "Tests",
+  acceptance: "Acceptance",
+  review: "Review",
+  none: "No checks",
+};
+const STAGE_ORDER = ["setup", "build", "lint", "typecheck", "test", "acceptance", "review", "none"];
+
+/** Verification card (plan 7.5): stage chips in order; the failed stage opens with failing tests and output. */
+export function VerificationCard({ note }: { note: NoteItem }) {
+  const stages = ((note.data.stages as Payload[]) ?? [])
+    .slice()
+    .sort((a, b) => STAGE_ORDER.indexOf(String(a.stage)) - STAGE_ORDER.indexOf(String(b.stage)));
+  const failed = stages.find((st) => st.status === "failed" || st.status === "error");
+  const running = stages.some((st) => st.status === "running");
+  const overall = failed ? "failed" : running ? "running" : "passed";
+  return (
+    <div className="space-y-2 rounded-xl border bg-surface px-4 py-3 text-small" data-testid="verification-card" data-status={overall}>
+      <p className="flex items-center gap-2 font-medium">
+        <ShieldAlert className="size-4 text-text-muted" aria-hidden />
+        Checks{note.data.title ? `: ${String(note.data.title)}` : ""}
+      </p>
+      <ul className="flex flex-wrap gap-1.5" aria-label="Check stages">
+        {stages.map((st) => {
+          const status = String(st.status);
+          const Icon = status === "running" ? Loader2 : status === "passed" ? CheckCircle2 : status === "skipped" ? CircleSlash : XCircle;
+          return (
+            <li
+              key={String(st.stage)}
+              className={cn(
+                "inline-flex h-6 items-center gap-1 rounded-full border px-2 text-caption",
+                status === "passed" && "text-success-text",
+                (status === "failed" || status === "error") && "border-danger/40 bg-danger-soft text-danger-text",
+                status === "running" && "text-info-text",
+                status === "skipped" && "text-text-muted",
+              )}
+              title={typeof st.command === "string" ? st.command : undefined}
+            >
+              <Icon className={cn("size-3.5", status === "running" && "animate-spin")} aria-hidden />
+              {STAGE_LABEL[String(st.stage)] ?? String(st.stage)}
+              <span className="sr-only">: {status}</span>
+              {status !== "running" && typeof st.duration_ms === "number" && st.duration_ms > 0 && (
+                <span className="text-text-muted tabular-nums">{duration(st.duration_ms)}</span>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      {stages.some((st) => st.stage === "none") && (
+        <p className="text-text-muted">No automatic checks are configured. Add .agent/agent.yaml to define them.</p>
+      )}
+      {failed && (
+        <div className="space-y-1">
+          {Array.isArray(failed.failing_tests) && failed.failing_tests.length > 0 && (
+            <p>
+              Failing: <span className="font-mono text-code">{(failed.failing_tests as string[]).slice(0, 8).join(", ")}</span>
+            </p>
+          )}
+          {typeof failed.excerpt === "string" && failed.excerpt && (
+            <pre className="max-h-48 overflow-auto rounded-lg bg-background p-2 font-mono text-code whitespace-pre-wrap">{failed.excerpt}</pre>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 const ERROR_HELP: Record<string, string> = {
   no_model_available: "Add a model key in .env, or use demo mode (LLM_MODE=fake).",
-  budget_exceeded: "Raise the budget in .env or start a new session.",
+  budget_reached: "Raise the budget named above in .env (then restart the stack), or start a new session.",
   sandbox_unavailable: "Check that Docker is running, then send the message again.",
   internal: "Send the message again. If it keeps failing, check the worker logs.",
 };
@@ -355,20 +448,40 @@ export function ErrorCard({ note, onRetry }: { note: NoteItem; onRetry?: () => v
 }
 
 /** Summary card (plan 7.5): files, tests, cost and model mix, actions. */
-export function SummaryCard({ note, onMerge, onUndo }: { note: NoteItem; onMerge?: () => void; onUndo?: () => void }) {
+export function SummaryCard({
+  note,
+  onMerge,
+  onUndo,
+  names,
+}: {
+  note: NoteItem;
+  onMerge?: () => void;
+  onUndo?: () => void;
+  names?: Record<string, string>;
+}) {
   const openTab = useUi((s) => s.openTab);
   const d = note.data;
   const files = (d.changed_files as { path: string; status: string; additions: number; deletions: number }[]) ?? [];
   const mix = (d.model_mix as { model_id: string; cost_usd: string; calls: number }[]) ?? [];
   const outcome = String(d.outcome ?? "");
-  const ok = outcome === "finished";
+  const planTasks = (d.plan_tasks as Record<string, number> | null) ?? null;
+  const total = planTasks ? Object.values(planTasks).reduce((n, v) => n + v, 0) : 0;
+  const passed = planTasks?.passed ?? 0;
+  const ok = outcome === "finished" && (!planTasks || passed === total);
+  const title = ok
+    ? "Done"
+    : outcome === "cancelled"
+      ? "Stopped"
+      : planTasks
+        ? `${passed} of ${total} tasks passed`
+        : "Finished with problems";
   const add = files.reduce((n, f) => n + (f.additions ?? 0), 0);
   const del = files.reduce((n, f) => n + (f.deletions ?? 0), 0);
   return (
     <div className="space-y-3 rounded-xl border bg-surface p-4" data-testid="summary-card">
       <div className="flex items-center gap-2">
         {ok ? <CheckCircle2 className="size-4 text-success-text" aria-hidden /> : <AlertTriangle className="size-4 text-warning-text" aria-hidden />}
-        <span className="font-medium">{ok ? "Done" : outcome === "cancelled" ? "Stopped" : "Finished with problems"}</span>
+        <span className="font-medium">{title}</span>
         <span className="ml-auto text-caption text-text-muted tabular-nums">{usd(d.cost_usd as string)}</span>
       </div>
       {typeof d.text === "string" && d.text && <p className="text-body">{d.text}</p>}
@@ -393,7 +506,7 @@ export function SummaryCard({ note, onMerge, onUndo }: { note: NoteItem; onMerge
         )}
         {mix.length > 0 && (
           <li className="text-caption text-text-muted">
-            Models: {mix.map((m) => `${m.model_id} (${plural(m.calls, "call")})`).join(", ")}
+            Models: {mix.map((m) => `${names?.[m.model_id] ?? m.model_id} (${plural(m.calls, "call")})`).join(", ")}
           </li>
         )}
       </ul>
@@ -420,6 +533,75 @@ export function SummaryCard({ note, onMerge, onUndo }: { note: NoteItem; onMerge
 
 /** Approval card (plan 7.5): Allow once / Allow for this session / Deny; keys a / s / d when focused. */
 export function ApprovalCard({ note }: { note: NoteItem }) {
+  if (note.data.kind === "task_failed") return <TaskFailedCard note={note} />;
+  return <CommandApproval note={note} />;
+}
+
+const DECIDED_TEXT: Record<string, string> = {
+  retry: "Retrying with the rescue model.",
+  skip: "Skipped this task.",
+  stop: "Stopped.",
+};
+
+/** Stop (plan 5.4): what was tried, then Retry with the rescue model / Skip / Stop. */
+function TaskFailedCard({ note }: { note: NoteItem }) {
+  const decide = useDecideApproval();
+  const [error, setError] = useState<string | null>(null);
+  const d = note.data;
+  const payload = (d.payload ?? {}) as Payload;
+  const status = String(d.status ?? "pending");
+  const pending = status === "pending";
+  const options = (payload.options as string[]) ?? ["retry", "stop"];
+  const tried = (payload.tried as string[]) ?? [];
+  const rescue = payload.rescue_model ? String(payload.rescue_model) : null;
+  const act = async (decision: ApprovalChoice) => {
+    setError(null);
+    try {
+      await decide.mutateAsync({ id: note.id!, decision, scope: "once" });
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  };
+  return (
+    <div
+      role="group"
+      aria-label="A task needs your decision"
+      className={cn("space-y-2 rounded-xl border px-4 py-3 text-small", pending ? "border-warning/50 bg-warning-soft" : "bg-surface text-text-muted")}
+      data-testid="task-failed-card"
+    >
+      <p className="flex items-start gap-2 font-medium">
+        <AlertTriangle className={cn("mt-0.5 size-4 shrink-0", pending && "text-warning-text")} aria-hidden />
+        <span>
+          {payload.status === "blocked" ? "The agent is blocked on" : "The agent could not finish"}: {String(payload.title ?? "this task")}
+        </span>
+      </p>
+      {typeof payload.reason === "string" && payload.reason && <p>{payload.reason}</p>}
+      {tried.length > 0 && <p className="text-text-muted">Tried: {tried.join(", then ")}.</p>}
+      {pending ? (
+        <div className="flex flex-wrap gap-2">
+          {options.includes("retry") && (
+            <Button size="sm" onClick={() => act("retry")} disabled={decide.isPending || !rescue}>
+              {rescue ? `Retry with ${rescue}` : "No rescue model available"}
+            </Button>
+          )}
+          {options.includes("skip") && (
+            <Button size="sm" variant="outline" onClick={() => act("skip")} disabled={decide.isPending}>
+              Skip this task
+            </Button>
+          )}
+          <Button size="sm" variant="ghost" onClick={() => act("stop")} disabled={decide.isPending}>
+            Stop
+          </Button>
+        </div>
+      ) : (
+        <p>{status === "expired" ? "Expired." : (DECIDED_TEXT[String(payload.decision)] ?? status)}</p>
+      )}
+      {error && <p className="text-danger-text">{error}</p>}
+    </div>
+  );
+}
+
+function CommandApproval({ note }: { note: NoteItem }) {
   const decide = useDecideApproval();
   const [error, setError] = useState<string | null>(null);
   const d = note.data;

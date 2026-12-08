@@ -1,0 +1,14 @@
+# Scenario 2 (plan 14): the tests fail, the verifier output goes back to the same run (E1), the second try passes.
+name: m7_reflect
+roles:
+  intake:
+    - json: { type: bugfix, needs_plan: false, risk_tags: [], est_files: 1, hard: false, summary: "Fix the calculator" }
+  open_executor:
+    - tools: [ { name: read_file, args: { path: "calc.py" } } ]
+    - say: "Tidying mul() first."
+      tools: [ { name: str_replace, args: { path: "calc.py", old_str: "return a * b", new_str: "return b * a" } } ]
+    - tools: [ { name: finish, args: { status: done, summary: "Done, I think." } } ]
+    # step 3 follows the verifier's feedback message
+    - say: "The test for add() fails: add() subtracts. Fixing it."
+      tools: [ { name: str_replace, args: { path: "calc.py", old_str: "return a - b", new_str: "return a + b" } } ]
+    - tools: [ { name: finish, args: { status: done, summary: "Fixed add()." } } ]

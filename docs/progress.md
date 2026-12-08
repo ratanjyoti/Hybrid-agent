@@ -3,8 +3,8 @@
 Source of truth: `project_development_plan.md`. This log says where the build stands so any agent can continue.
 
 ## Current state (2026-12-08)
-- **M0 to M6 done** (acceptance checks passed, see log). **Current milestone: M7 Planner, tasks, verifier, router,
-  escalation, review.**
+- **M0 to M7 done** (acceptance checks passed, see log). **Current milestone: M8 Cost, usage, models and routing
+  UI.**
 - M3 live smoke tests are written but not run: no provider API key is set in `.env` yet (see open questions).
 - Docker Desktop's engine crashed during the first `docker compose build` (drive C: had ~3.5 GB free; Docker's data
   disk lived on C:). **Resolved 2026-12-08: Docker's data disk now lives on E:** (owner's choice), see below.
@@ -17,7 +17,7 @@ Source of truth: `project_development_plan.md`. This log says where the build st
 - [x] M4 Agent loop and tools
 - [x] M5 Session flow and streaming
 - [x] M6 Frontend core
-- [ ] M7 Planner, tasks, verifier, router, escalation, review
+- [x] M7 Planner, tasks, verifier, router, escalation, review
 - [ ] M8 Cost, usage, models and routing UI
 - [ ] M9 Evaluation harness v1
 - [ ] M10 Hardening and docs
@@ -128,6 +128,14 @@ Source of truth: `project_development_plan.md`. This log says where the build st
   container to `proxy:80` and logs in with `ADMIN_EMAIL`/`ADMIN_PASSWORD` from `.env`. Screenshots go to
   `SCREENSHOT_DIR` (`/screenshots` = `docs/screenshots`; use `-e SCREENSHOT_DIR=test-results/shots` for scratch runs).
 - The e2e tests create `e2e-*` projects and leave them; they are harmless demo data.
+- Orchestrator (M7, ADR 0007): `app/agent/orchestrator.py::TaskRunner.run_task` is the per-task loop (route, run,
+  verify, review, reflect, escalate, switch, replan, stop). Plans: `app/agent/plans.py`, API `app/api/plans.py`.
+  Plan tasks run inside `run_session_turn` (`plan_id` / `retry_task_id` in the payload). A stopped task becomes a
+  `task_failed` approval (retry / skip / stop).
+- The verifier runs the project's `setup` once per sandbox start. On the FastAPI template that is
+  `pip install -e ".[dev]"` (network, about 45 s), so the first task of a session is slow; e2e waits up to 180 s.
+- FakeModel scripts can answer per planned task with `<role>@<task key>`; `write_file` on an existing file needs a
+  `read_file` first (tool rule), so demo scripts must read before they overwrite.
 
 ## Log
 ### 2026-12-08: M0 started
@@ -418,3 +426,34 @@ Acceptance (commands and results):
   (status text tokens mixed 25 % toward step 12), Monaco aria labels and dark diff backgrounds, hydration mismatch on
   Home, command palette crash, Monaco model dispose error, phone panel sheet only 3/4 wide (Tasks tab cut off), composer
   placeholder clipped on phones, skip link target not focusable.
+
+### 2026-12-08: M7 Planner, tasks, verifier, router, escalation, review
+- Backend: verifier ladder (`app/agent/verifier.py`: setup once per sandbox start, build, lint, typecheck, test,
+  acceptance; `Verification` rows, `verification.*` events), error signatures (`signature.py`), escalation triggers
+  E1-E7 and bounds (`escalation.py`), review gate with seeded sampling (`review.py`), handoffs (`handoff.py`), plans
+  (`plans.py`: clean, topological order, store, approve with edits), the per-task loop (`orchestrator.py::TaskRunner`),
+  plan dispatch, retry and the `task_failed` approval in `session_turn.py`; API `GET /sessions/{id}/plan`,
+  `POST /plans/{id}/approve|reject`, `GET /sessions/{id}/tasks/{task_id}`; tasks list adds key, plan, routing rule
+  and reason, model display name and tier.
+- Frontend: plan card (Spec / Plan / Decisions, tasks, edit titles, order and acceptance, Approve and build, Reject with
+  feedback), verification card per round of checks, routing and escalation notes with model names, task-failed card
+  (retry with the rescue model / skip / stop), progress strip ("Task N of M"), Tasks tab rewrite (plan title, model
+  chip with tier, attempts, cost; expand for routing reason, acceptance checks, checks run, escalations, model runs);
+  the summary card says "N of M tasks passed" for an unfinished plan and shows model display names.
+- Demo script `app/llm/fake_scripts/plan_demo.yaml` (Blank project). ADR 0007.
+
+Acceptance (commands and results):
+- Backend: `ruff check` and `ruff format` clean, `mypy` no issues in 78 files, `pytest -q` **252 passed, 12 deselected
+  (live)** in 303 s. Includes FakeModel scenarios 2 (reflect), 3 (escalate), 5 (plan of 3 tasks), 6 (replan) and 7
+  (budget stop), plan reject, stop then retry with the rescue model, with DB rows for routing decisions and
+  escalations; 37 unit tests cover every routing rule and every escalation trigger.
+- Frontend: `tsc --noEmit`, `eslint .` clean; `vitest run` **28 passed** (adds plan, task, verification-round and
+  model-name reducer tests).
+- Playwright on the production build: **47 passed** (7.7 min), including `plan-build.spec.ts` (plan card, edit,
+  approve, three verified tasks, Tasks tab with models and costs, task detail) and axe with zero serious or critical
+  violations on the new `session-plan` and `session-tasks` screens in light and dark; screenshots at 1440x900 and
+  390x844 in both themes in `docs/screenshots/`.
+- Found and fixed while testing: the first demo run showed the full E2 path (reflect, escalate to frontier, stop,
+  task-failed card) because the script overwrote README.md without reading it; the e2e waits were too short for the
+  FastAPI template's `pip install` setup (about 45 s); the summary card said "Done" for a plan with a stopped task;
+  routing notes read "Routed to the small" and summary listed raw model ids.

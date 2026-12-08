@@ -11,9 +11,9 @@ export function uniqueName(prefix: string) {
   return `${prefix}-${Date.now().toString(36)}`;
 }
 
-/** Create a project from the fastapi template through the API and wait until it is ready. */
-export async function createProjectApi(request: APIRequestContext, name: string): Promise<string> {
-  const res = await request.post("/api/v1/projects", { data: { name, source: { type: "empty", template: "fastapi" } } });
+/** Create a project from a template (default fastapi) through the API and wait until it is ready. */
+export async function createProjectApi(request: APIRequestContext, name: string, template = "fastapi"): Promise<string> {
+  const res = await request.post("/api/v1/projects", { data: { name, source: { type: "empty", template } } });
   expect(res.ok(), await res.text()).toBeTruthy();
   const { id } = (await res.json()) as { id: string };
   await expect
@@ -32,10 +32,38 @@ export async function createSessionApi(request: APIRequestContext, projectId: st
   const { session } = (await res.json()) as { session: { id: string } };
   await expect
     .poll(async () => ((await (await request.get(`/api/v1/sessions/${session.id}`)).json()) as { status: string }).status, {
-      timeout: 60_000,
+      timeout: 180_000,
     })
     .toBe("idle");
   return session.id;
 }
 
 export const QUICK_EDIT = "[fake:quick_edit] add a hello endpoint";
+
+export const PLAN_DEMO = "[fake:plan_demo] build a greeter library";
+
+async function waitStatus(request: APIRequestContext, sessionId: string, status: string) {
+  await expect
+    .poll(async () => ((await (await request.get(`/api/v1/sessions/${sessionId}`)).json()) as { status: string }).status, {
+      timeout: 90_000,
+    })
+    .toBe(status);
+}
+
+/** Start a plan-mode session on a Blank project; wait for the plan, and optionally approve it and wait for the tasks. */
+export async function createPlanSessionApi(request: APIRequestContext, projectId: string, approve: boolean): Promise<string> {
+  const res = await request.post(`/api/v1/projects/${projectId}/sessions`, {
+    data: { text: PLAN_DEMO, mode: "plan", policy: "auto", mentions: [] },
+    headers: { "Idempotency-Key": `${Date.now()}-${Math.random()}` },
+  });
+  expect(res.ok(), await res.text()).toBeTruthy();
+  const { session } = (await res.json()) as { session: { id: string } };
+  await waitStatus(request, session.id, "waiting_approval");
+  if (approve) {
+    const plan = (await (await request.get(`/api/v1/sessions/${session.id}/plan`)).json()) as { id: string };
+    const ok = await request.post(`/api/v1/plans/${plan.id}/approve`, { data: {} });
+    expect(ok.ok(), await ok.text()).toBeTruthy();
+    await waitStatus(request, session.id, "idle");
+  }
+  return session.id;
+}

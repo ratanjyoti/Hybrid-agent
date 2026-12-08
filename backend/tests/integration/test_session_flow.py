@@ -45,7 +45,7 @@ from app.llm.client import ModelClient
 from app.llm.fake import FakeModel
 from app.registry.registry import Registry
 from app.registry.schema import load_registry_file
-from app.router.engine import get_router
+from app.router.engine import Router, get_router
 from app.sandbox.manager import SandboxManager, session_container_name
 from app.sandbox.session_ops import OPS
 from app.sandbox.workspace import Workspace
@@ -72,6 +72,13 @@ FILES = {
 
 
 # ---------------------------------------------------------------------- fixtures
+def quiet_router(**defaults: object) -> Router:
+    """The project's routing.yaml without review sampling (so a run reviews only when a rule or tag says so)."""
+    base = get_router()
+    update = {"review_sample_rate": 0.0, **defaults}
+    return Router(base.routing.model_copy(update={"defaults": base.defaults.model_copy(update=update)}))
+
+
 def fake_deps() -> TurnDeps:
     registry = Registry(
         file=load_registry_file(BACKEND / "config" / "models.yaml"),
@@ -80,7 +87,7 @@ def fake_deps() -> TurnDeps:
     )
     return TurnDeps(
         client=ModelClient(registry, fake=FakeModel(SCRIPTS)),
-        router=get_router(),
+        router=quiet_router(),
         manager=SandboxManager(),
         sessionmaker=get_sessionmaker(),
         redis=get_redis(),

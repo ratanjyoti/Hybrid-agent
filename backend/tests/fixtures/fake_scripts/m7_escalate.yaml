@@ -1,0 +1,14 @@
+# Scenario 3 (plan 14): the same failure twice -> E2, a new run on the frontier executor with a handoff.
+name: m7_escalate
+roles:
+  intake:
+    - json: { type: bugfix, needs_plan: false, risk_tags: [], est_files: 1, hard: false, summary: "Fix the calculator" }
+  open_executor:
+    - tools: [ { name: read_file, args: { path: "calc.py" } } ]
+    - tools: [ { name: finish, args: { status: done, summary: "Looks fine to me." } } ]
+    - tools: [ { name: finish, args: { status: done, summary: "Still looks fine." } } ]
+  frontier_executor:
+    - tools: [ { name: read_file, args: { path: "calc.py" } } ]
+    - say: "add() subtracts; that is the failing test."
+      tools: [ { name: str_replace, args: { path: "calc.py", old_str: "return a - b", new_str: "return a + b" } } ]
+    - tools: [ { name: finish, args: { status: done, summary: "Fixed add() after the escalation." } } ]

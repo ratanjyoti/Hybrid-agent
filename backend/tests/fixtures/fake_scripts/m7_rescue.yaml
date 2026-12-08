@@ -1,0 +1,15 @@
+# Stop (plan 5.4): the open and the frontier executor both fail; the user retries with the rescue model.
+name: m7_rescue
+roles:
+  intake:
+    - json: { type: bugfix, needs_plan: false, risk_tags: [], est_files: 1, hard: false, summary: "Fix the calculator" }
+  open_executor:
+    - tools: [ { name: finish, args: { status: done, summary: "No change needed." } } ]
+    - tools: [ { name: finish, args: { status: done, summary: "No change needed." } } ]
+  frontier_executor:
+    - tools: [ { name: finish, args: { status: done, summary: "No change needed." } } ]
+    - tools: [ { name: finish, args: { status: done, summary: "No change needed." } } ]
+  rescue:
+    - tools: [ { name: read_file, args: { path: "calc.py" } } ]
+    - tools: [ { name: str_replace, args: { path: "calc.py", old_str: "return a - b", new_str: "return a + b" } } ]
+    - tools: [ { name: finish, args: { status: done, summary: "Fixed add() with the rescue model." } } ]

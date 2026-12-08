@@ -96,6 +96,12 @@ export interface TranscriptState {
   routing: Record<string, Payload>;
   /** The current step, for the status line ("Running tests..."). */
   activity: string | null;
+  /** Task rows from task.status, by task id (progress strip). */
+  tasks: Record<string, Payload>;
+  /** The latest plan (plan.proposed / plan.decided). */
+  plan: Payload | null;
+  /** The open verification round per task (one card per round of checks). */
+  verifyRound: Record<string, string>;
 }
 
 export const emptyTranscript = (): TranscriptState => ({
@@ -108,6 +114,9 @@ export const emptyTranscript = (): TranscriptState => ({
   runs: {},
   routing: {},
   activity: null,
+  tasks: {},
+  plan: null,
+  verifyRound: {},
 });
 
 const str = (v: unknown, d = ""): string => (typeof v === "string" ? v : v == null ? d : String(v));
@@ -343,20 +352,40 @@ export function applyEvent(prev: TranscriptState, ev: SessionEvent): TranscriptS
       const key = `plan:${str(p.plan_id)}`;
       const item = touch<NoteItem>(key) ?? put<NoteItem>(s, { kind: "plan", key, seq: ev.seq, id: str(p.plan_id), data: {} });
       item.data = { ...item.data, ...p, status: ev.type === "plan.proposed" ? "draft" : p.status };
+      s.plan = item.data;
       break;
     }
     case "task.status": {
-      const key = `task:${str(p.task_id)}`;
-      const item = touch<NoteItem>(key) ?? put<NoteItem>(s, { kind: "task", key, seq: ev.seq, id: str(p.task_id), data: {} });
-      item.data = { ...item.data, ...p };
+      const id = str(p.task_id);
+      s.tasks = { ...s.tasks, [id]: { ...(s.tasks[id] ?? {}), ...p } };
+      if (p.status !== "verifying" && s.verifyRound[id]) {
+        const rounds = { ...s.verifyRound };
+        delete rounds[id];
+        s.verifyRound = rounds;
+      }
+      if (p.status === "running" && p.title) s.activity = `Working on: ${str(p.title)}`;
       break;
     }
     case "verification.started":
     case "verification.completed": {
-      const key = `verify:${str(p.task_id)}:${str(p.stage)}`;
-      const item = touch<NoteItem>(key) ?? put<NoteItem>(s, { kind: "verification", key, seq: ev.seq, data: {} });
-      item.data = { ...item.data, ...p };
-      if (ev.type === "verification.started") s.activity = `Verifying (${str(p.stage)})`;
+      const taskId = str(p.task_id);
+      let key = s.verifyRound[taskId];
+      if (!key) {
+        key = `verify:${taskId}:${ev.seq}`;
+        s.verifyRound = { ...s.verifyRound, [taskId]: key };
+      }
+      const item = touch<NoteItem>(key) ?? put<NoteItem>(s, { kind: "verification", key, seq: ev.seq, id: taskId, data: { stages: [] } });
+      const stages = ((item.data.stages as Payload[]) ?? []).slice();
+      const at = stages.findIndex((st) => st.stage === p.stage);
+      if (at >= 0) stages[at] = { ...stages[at], ...p };
+      else stages.push({ ...p });
+      item.data = { ...item.data, task_id: taskId, title: s.tasks[taskId]?.title ?? item.data.title, stages };
+      if (ev.type === "verification.started") s.activity = `Checking (${str(p.stage)})`;
+      else if (p.status === "failed" || p.status === "error") {
+        const rounds = { ...s.verifyRound };
+        delete rounds[taskId];
+        s.verifyRound = rounds;
+      }
       break;
     }
     case "cost.updated":
@@ -406,6 +435,19 @@ export function dropPending(state: TranscriptState): TranscriptState {
   const index: Record<string, number> = {};
   items.forEach((i, n) => (index[i.key] = n));
   return { ...state, items, index };
+}
+
+/** Model id -> display name and tier, from the runs seen so far. */
+export function modelNames(state: TranscriptState): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const r of Object.values(state.runs)) if (r.modelId) out[r.modelId] = r.displayName || r.modelId;
+  return out;
+}
+
+export function modelTiers(state: TranscriptState): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const r of Object.values(state.runs)) if (r.modelId) out[r.modelId] = r.tier;
+  return out;
 }
 
 // ------------------------------------------------------------------ display grouping

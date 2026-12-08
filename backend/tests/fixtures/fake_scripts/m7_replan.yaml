@@ -1,0 +1,23 @@
+# Scenario 6 (plan 14): finish(blocked, plan_conflict) -> E3: the planner rewrites the task, the router routes it again.
+name: m7_replan
+roles:
+  intake:
+    - json: { type: bugfix, needs_plan: false, risk_tags: [], est_files: 1, hard: false, summary: "Fix the calculator" }
+  open_executor:
+    - tools:
+        - { name: finish, args: { status: blocked, reason: plan_conflict, summary: "The task says keep add() as is, but the test expects a sum." } }
+  planner:
+    - json:
+        id: t1
+        title: "Make add() return the sum"
+        description: "The test is right: add() must return a + b. Change calc.py."
+        type: bugfix
+        files_hint: [ "calc.py" ]
+        acceptance: [ { kind: command, value: "python -c \"from calc import add; assert add(2, 3) == 5\"" } ]
+        risk_tags: []
+        hard: true
+        est_files: 1
+  frontier_executor:
+    - tools: [ { name: read_file, args: { path: "calc.py" } } ]
+    - tools: [ { name: str_replace, args: { path: "calc.py", old_str: "return a - b", new_str: "return a + b" } } ]
+    - tools: [ { name: finish, args: { status: done, summary: "add() returns the sum." } } ]

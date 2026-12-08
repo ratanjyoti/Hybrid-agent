@@ -28,6 +28,8 @@ export const keys = {
   search: (q: string) => ["sessions", "search", q] as const,
   session: (id: string) => ["session", id] as const,
   tasks: (id: string) => ["tasks", id] as const,
+  task: (id: string, taskId: string) => ["tasks", id, taskId] as const,
+  plan: (id: string) => ["plan", id] as const,
   changes: (id: string) => ["changes", id] as const,
   changeFile: (id: string, path: string) => ["changes", id, "file", path] as const,
   tree: (id: string, path: string) => ["tree", id, path] as const,
@@ -265,9 +267,11 @@ export function useResumeSession(id: string) {
   });
 }
 
+export type ApprovalChoice = "allow" | "deny" | "retry" | "skip" | "stop";
+
 export function useDecideApproval() {
   return useMutation({
-    mutationFn: (v: { id: string; decision: "allow" | "deny"; scope: "once" | "session" }) =>
+    mutationFn: (v: { id: string; decision: ApprovalChoice; scope: "once" | "session" }) =>
       unwrap(
         api.POST("/api/v1/approvals/{approval_id}", {
           params: { path: { approval_id: v.id } },
@@ -282,6 +286,64 @@ export function useTasks(id: string, enabled = true) {
     queryKey: keys.tasks(id),
     queryFn: () => unwrap(api.GET("/api/v1/sessions/{session_id}/tasks", { params: { path: { session_id: id } } })),
     enabled: Boolean(id) && enabled,
+  });
+}
+
+export function useTaskDetail(id: string, taskId: string, enabled = true) {
+  return useQuery({
+    queryKey: keys.task(id, taskId),
+    queryFn: () =>
+      unwrap(
+        api.GET("/api/v1/sessions/{session_id}/tasks/{task_id}", {
+          params: { path: { session_id: id, task_id: taskId } },
+        }),
+      ),
+    enabled: Boolean(id && taskId) && enabled,
+  });
+}
+
+// ------------------------------------------------------------------ plans
+export function usePlan(id: string, enabled = true) {
+  return useQuery({
+    queryKey: keys.plan(id),
+    queryFn: () => unwrap(api.GET("/api/v1/sessions/{session_id}/plan", { params: { path: { session_id: id } } })),
+    enabled: Boolean(id) && enabled,
+  });
+}
+
+export type EditedTask = Schemas["EditedTask"];
+
+export function useApprovePlan(sessionId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (v: { planId: string; tasks?: EditedTask[] }) =>
+      unwrap(
+        api.POST("/api/v1/plans/{plan_id}/approve", {
+          params: { path: { plan_id: v.planId } },
+          body: { edited_tasks: v.tasks ?? null },
+        }),
+      ),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: keys.plan(sessionId) });
+      void qc.invalidateQueries({ queryKey: keys.session(sessionId) });
+    },
+  });
+}
+
+export function useRejectPlan(sessionId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (v: { planId: string; feedback: string }) =>
+      unwrap(
+        api.POST("/api/v1/plans/{plan_id}/reject", {
+          params: { path: { plan_id: v.planId } },
+          body: { feedback: v.feedback },
+        }),
+      ),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: keys.plan(sessionId) });
+      void qc.invalidateQueries({ queryKey: keys.session(sessionId) });
+    },
   });
 }
 

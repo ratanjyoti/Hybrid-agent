@@ -22,6 +22,7 @@ import { useWorkspaceActions, WorkspaceActionsProvider } from "./actions";
 import { Composer, type ComposerHandle, type ComposerSubmit } from "./composer";
 import { SessionHeader } from "./header";
 import { Banner } from "./items";
+import { ProgressStrip } from "./progress-strip";
 import { RightPanel } from "./right-panel";
 import { Transcript } from "./transcript";
 
@@ -175,6 +176,7 @@ function Conversation({ sessionId, live }: { sessionId: string; live: Live }) {
               onRetry: lastUser && lastUser.kind === "message" ? () => void post({ text: lastUser.text, mode: (mode ?? s?.mode ?? "build") as Mode, policy: (policy ?? s?.policy ?? "auto") as Policy, mentions: [] }).catch(() => undefined) : undefined,
               onMerge: actions.merge,
               onUndo: actions.undo,
+              sessionId,
             }}
             footer={
               status === "interrupted" ? (
@@ -189,6 +191,7 @@ function Conversation({ sessionId, live }: { sessionId: string; live: Live }) {
           />
         )}
         <div className="mx-auto w-full max-w-[var(--reading-width)] shrink-0 px-3 pb-3 min-[900px]:px-6 min-[900px]:pb-4">
+          <ProgressStrip state={live.state} />
           <Composer
             ref={composer}
             sessionId={sessionId}
