@@ -78,7 +78,28 @@ def db_available() -> bool:
     return _db_state["ok"]
 
 
+def docker_available() -> bool:
+    if "docker" not in _db_state:
+        try:
+            import docker
+
+            client = docker.from_env(timeout=10)
+            client.ping()
+            client.images.get(os.environ.get("SANDBOX_IMAGE", "coding-agent-sandbox:latest"))
+            _db_state["docker"] = True
+        except Exception:
+            _db_state["docker"] = False
+    return _db_state["docker"]
+
+
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    needs_docker = [i for i in items if i.get_closest_marker("docker")]
+    if needs_docker and not docker_available():
+        skip = pytest.mark.skip(
+            reason="Docker socket or sandbox image not available (run in the worker service)"
+        )
+        for item in needs_docker:
+            item.add_marker(skip)
     needs_db = [i for i in items if i.get_closest_marker("integration")]
     if not needs_db:
         return

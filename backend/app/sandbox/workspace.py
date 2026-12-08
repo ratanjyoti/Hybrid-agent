@@ -1,0 +1,408 @@
+"""Workspace and git operations on a project volume (plan section 6).
+
+Layout inside the volume (mounted at /workspace):
+- /workspace/repo                       the main checkout (default branch)
+- /workspace/.worktrees/<session_id>    one worktree per session, on branch agent/<short_id>
+- /workspace/.import                    scratch space for uploads (removed after import)
+
+Every operation is a command inside a sandbox container; the worker never touches user files directly.
+"""
+
+from __future__ import annotations
+
+import json
+import posixpath
+import shlex
+from dataclasses import dataclass
+from typing import Any, Literal
+
+from docker.models.containers import Container
+
+from app.core.ids import short_id
+from app.core.logging import get_logger, redact_text
+from app.sandbox.detect import RepoSnapshot, VerifyConfig, detect
+from app.sandbox.manager import (
+    LABEL_KIND,
+    LABEL_PROJECT,
+    REPO,
+    WORKSPACE,
+    SandboxError,
+    SandboxManager,
+    import_container_name,
+    volume_name,
+    worktree_path,
+)
+from app.sandbox.templates import TEMPLATES
+
+log = get_logger(__name__)
+
+IMPORT_DIR = "/workspace/.import"
+CLONE_TIMEOUT_S = 900
+MAX_DIFF_BYTES = 1024 * 1024
+
+ChangeStatus = Literal["added", "modified", "deleted"]
+
+
+@dataclass
+class ImportResult:
+    default_branch: str
+    head: str
+    verify: VerifyConfig
+    file_count: int
+
+
+@dataclass
+class WorktreeInfo:
+    path: str
+    branch: str
+    base_commit: str
+
+
+@dataclass
+class FileChange:
+    path: str
+    status: ChangeStatus
+    additions: int
+    deletions: int
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "path": self.path,
+            "status": self.status,
+            "additions": self.additions,
+            "deletions": self.deletions,
+        }
+
+
+class MergeConflict(SandboxError):
+    def __init__(self, files: list[str]) -> None:
+        super().__init__("merge_conflict", "The merge has conflicts; nothing was changed")
+        self.files = files
+
+
+def branch_name(session_id: str) -> str:
+    return f"agent/{short_id(session_id)}"
+
+
+def q(value: str) -> str:
+    return shlex.quote(value)
+
+
+class Workspace:
+    """Git and file operations for one project volume."""
+
+    def __init__(self, manager: SandboxManager, project_id: str) -> None:
+        self.m = manager
+        self.project_id = project_id
+        self.volume = volume_name(project_id)
+
+    # ------------------------------------------------------------------ helpers
+    async def _import_container(self, network: str | None = None) -> Container:
+        await self.m.ensure_volume(self.project_id)
+        return await self.m.ensure_container(
+            import_container_name(self.project_id),
+            volume=self.volume,
+            workdir=WORKSPACE,
+            labels={LABEL_PROJECT: self.project_id, LABEL_KIND: "import"},
+            network=network,
+        )
+
+    async def _git(
+        self, c: Container, args: str, *, cwd: str = REPO, check: bool = True, timeout_s: float = 120
+    ) -> str:
+        res = await self.m.sh(c, f"git {args}", workdir=cwd, check=check, timeout_s=timeout_s)
+        return res.stdout.strip()
+
+    async def _snapshot_verify(self, c: Container, root: str = REPO) -> tuple[VerifyConfig, int]:
+        snap = await self.m.fileops(c, {"op": "snapshot", "root": root})
+        if not snap.get("ok"):
+            raise SandboxError(str(snap.get("error", "snapshot_failed")), str(snap.get("message", "")))
+        cfg = detect(
+            RepoSnapshot(
+                root_files=set(snap.get("root_files") or []),
+                has_tests_dir=bool(snap.get("has_tests_dir")),
+                has_test_files=bool(snap.get("has_test_files")),
+                package_json=snap.get("package_json"),
+                pyproject=snap.get("pyproject"),
+                agent_yaml=snap.get("agent_yaml"),
+            )
+        )
+        return cfg, int(snap.get("file_count") or 0)
+
+    async def _finish_import(self, c: Container) -> ImportResult:
+        branch = await self._git(c, "symbolic-ref --short HEAD", check=False) or "main"
+        head = await self._git(c, "rev-parse HEAD")
+        cfg, count = await self._snapshot_verify(c)
+        return ImportResult(default_branch=branch, head=head, verify=cfg, file_count=count)
+
+    async def _reset_repo_dir(self, c: Container) -> None:
+        await self.m.sh(c, f"rm -rf {REPO} {IMPORT_DIR} && mkdir -p {IMPORT_DIR}", workdir=WORKSPACE)
+
+    async def close_import_container(self) -> None:
+        await self.m.remove_container(import_container_name(self.project_id))
+
+    # ------------------------------------------------------------------ imports
+    async def import_git(self, url: str, token: str | None = None, branch: str | None = None) -> ImportResult:
+        """Clone over https. A token is handed to git once through GIT_ASKPASS, never stored or logged."""
+        c = await self._import_container(network="bridge")
+        try:
+            await self._reset_repo_dir(c)
+            env = {"GIT_TERMINAL_PROMPT": "0"}
+            if token:
+                env |= {"GIT_ASKPASS": "/opt/agent-tools/askpass.sh", "CA_GIT_TOKEN": token}
+            branch_arg = f"--branch {q(branch)} " if branch else ""
+            res = await self.m.exec(
+                c,
+                ["bash", "-c", f"git clone --no-tags {branch_arg}-- {q(url)} {REPO} 2>&1"],
+                workdir=WORKSPACE,
+                env=env,
+                timeout_s=CLONE_TIMEOUT_S,
+            )
+            if res.exit_code != 0:
+                msg = redact_text(res.stdout.strip()[-1500:])
+                if token:
+                    msg = msg.replace(token, "***")
+                lowered = msg.lower()
+                if "could not read username" in lowered or "authentication failed" in lowered:
+                    msg = (
+                        "The repository was not found, or it is private and needs an access token. "
+                        "Check the URL, or add a token with read access."
+                    )
+                elif "could not resolve host" in lowered:
+                    msg = "The git host could not be reached. Check the URL and the network."
+                raise SandboxError("clone_failed", msg or "git clone failed")
+            return await self._finish_import(c)
+        finally:
+            await self.close_import_container()
+
+    async def import_zip(self, host_zip_path: str) -> ImportResult:
+        """Copy the uploaded zip into the volume, unpack it safely inside the sandbox, then commit it."""
+        c = await self._import_container(network="none")
+        try:
+            await self._reset_repo_dir(c)
+            await self.m.put_file_streamed(c, IMPORT_DIR, "upload.zip", host_zip_path)
+            res = await self.m.exec(
+                c,
+                ["python3", "/opt/agent-tools/safeunzip.py", f"{IMPORT_DIR}/upload.zip", REPO],
+                workdir=WORKSPACE,
+                timeout_s=600,
+            )
+            if res.exit_code != 0:
+                try:
+                    msg = str(json.loads(res.stdout).get("message"))
+                except (ValueError, AttributeError):
+                    msg = (res.stderr or res.stdout)[-1000:]
+                raise SandboxError("unzip_failed", msg or "Could not unpack the zip")
+            await self._init_and_commit(c, "Initial import from zip")
+            await self.m.sh(c, f"rm -rf {IMPORT_DIR}", workdir=WORKSPACE, check=False)
+            return await self._finish_import(c)
+        finally:
+            await self.close_import_container()
+
+    async def import_template(self, template: str = "blank") -> ImportResult:
+        files = TEMPLATES.get(template) or TEMPLATES["blank"]
+        c = await self._import_container(network="none")
+        try:
+            await self._reset_repo_dir(c)
+            await self.m.sh(c, f"mkdir -p {REPO}", workdir=WORKSPACE)
+            await self.m.put_files(c, REPO, {k: v.encode("utf-8") for k, v in files.items()})
+            await self._init_and_commit(c, f"Start from the {template} template")
+            return await self._finish_import(c)
+        finally:
+            await self.close_import_container()
+
+    async def _init_and_commit(self, c: Container, message: str) -> None:
+        await self.m.sh(
+            c,
+            f"git init -q -b main . && git add -A && git commit -q --allow-empty -m {q(message)}",
+            workdir=REPO,
+        )
+
+    # ------------------------------------------------------------------ worktrees
+    async def create_worktree(
+        self, c: Container, session_id: str, base_ref: str | None = None
+    ) -> WorktreeInfo:
+        """`git worktree add` for the session, on a new branch agent/<short_id> from the default branch."""
+        path = worktree_path(session_id)
+        branch = branch_name(session_id)
+        existing = await self.m.sh(
+            c, f"test -d {q(path)}/.git || test -f {q(path)}/.git", workdir=WORKSPACE, check=False
+        )
+        if existing.exit_code == 0:
+            base = await self._git(c, f"merge-base {q(branch)} HEAD", cwd=REPO, check=False)
+            if not base:
+                base = await self._git(c, "rev-parse HEAD", cwd=path)
+            return WorktreeInfo(path=path, branch=branch, base_commit=base)
+        ref = base_ref or "HEAD"
+        await self.m.sh(c, "mkdir -p /workspace/.worktrees", workdir=WORKSPACE)
+        await self._git(c, f"worktree add -q -b {q(branch)} {q(path)} {q(ref)}")
+        base = await self._git(c, "rev-parse HEAD", cwd=path)
+        return WorktreeInfo(path=path, branch=branch, base_commit=base)
+
+    async def remove_worktree(self, c: Container, session_id: str) -> None:
+        path = worktree_path(session_id)
+        await self._git(c, f"worktree remove --force {q(path)}", check=False)
+        await self._git(c, f"branch -D {q(branch_name(session_id))}", check=False)
+        await self.m.sh(c, f"rm -rf {q(path)}; git -C {REPO} worktree prune", workdir=WORKSPACE, check=False)
+
+    # ------------------------------------------------------------------ checkpoints
+    async def checkpoint(self, c: Container, session_id: str, message: str) -> str | None:
+        """Commit everything in the worktree. Returns the new commit, or None when nothing changed."""
+        path = worktree_path(session_id)
+        await self._git(c, "add -A", cwd=path)
+        status = await self._git(c, "status --porcelain", cwd=path)
+        if not status:
+            return None
+        await self._git(c, f"commit -q -m {q(message)}", cwd=path)
+        return await self._git(c, "rev-parse HEAD", cwd=path)
+
+    async def head(self, c: Container, session_id: str) -> str:
+        return await self._git(c, "rev-parse HEAD", cwd=worktree_path(session_id))
+
+    async def undo(self, c: Container, session_id: str, to_commit: str) -> None:
+        """Reset the session branch to a previous checkpoint (the branch belongs to the session)."""
+        path = worktree_path(session_id)
+        await self._git(c, f"reset -q --hard {q(to_commit)}", cwd=path)
+        await self._git(c, "clean -fdq", cwd=path)
+
+    async def revert_file(self, c: Container, session_id: str, base_commit: str, rel_path: str) -> None:
+        """Restore one file to its state at the session base (delete it if it did not exist then)."""
+        path = worktree_path(session_id)
+        rel = _safe_rel(rel_path)
+        exists = await self.m.sh(
+            c, f"git cat-file -e {q(base_commit + ':' + rel)}", workdir=path, check=False
+        )
+        if exists.exit_code == 0:
+            await self._git(c, f"checkout {q(base_commit)} -- {q(rel)}", cwd=path)
+        else:
+            await self._git(c, f"rm -q -f --cached --ignore-unmatch -- {q(rel)}", cwd=path, check=False)
+            await self.m.sh(c, f"rm -f -- {q(rel)}", workdir=path)
+
+    async def changes(self, c: Container, session_id: str, base_commit: str) -> list[FileChange]:
+        """Changed files vs the session base, including uncommitted and untracked files."""
+        path = worktree_path(session_id)
+        numstat = await self._git(c, f"diff --numstat --no-renames {q(base_commit)} --", cwd=path)
+        names = await self._git(c, f"diff --name-status --no-renames {q(base_commit)} --", cwd=path)
+        untracked = await self.m.sh(
+            c,
+            "git ls-files --others --exclude-standard -z | head -z -n 2000 | "
+            'while IFS= read -r -d \'\' f; do printf \'%s\t%s\n\' "$(wc -l < "$f")" "$f"; done',
+            workdir=path,
+            check=False,
+        )
+        stats: dict[str, tuple[int, int]] = {}
+        for line in numstat.splitlines():
+            parts = line.split("\t")
+            if len(parts) >= 3:
+                adds = int(parts[0]) if parts[0].isdigit() else 0
+                dels = int(parts[1]) if parts[1].isdigit() else 0
+                stats[parts[-1]] = (adds, dels)
+        result: list[FileChange] = []
+        for line in names.splitlines():
+            parts = line.split("\t")
+            if len(parts) < 2:
+                continue
+            code = parts[0][:1]
+            p = parts[-1]
+            status: ChangeStatus = "added" if code == "A" else "deleted" if code == "D" else "modified"
+            adds, dels = stats.get(p, (0, 0))
+            result.append(FileChange(p, status, adds, dels))
+        seen = {f.path for f in result}
+        for line in untracked.stdout.splitlines():
+            raw_count, _, p = line.partition("\t")
+            count = raw_count.strip()
+            if p and p not in seen and count.isdigit():
+                result.append(FileChange(p, "added", int(count), 0))
+        return sorted(result, key=lambda f: f.path)
+
+    async def file_versions(
+        self, c: Container, session_id: str, base_commit: str, rel_path: str
+    ) -> dict[str, Any]:
+        """Original (at base) and modified (worktree) text of one file, max 1 MB each."""
+        path = worktree_path(session_id)
+        rel = _safe_rel(rel_path)
+        orig = await self.m.sh(
+            c, f"git cat-file -s {q(base_commit + ':' + rel)} 2>/dev/null", workdir=path, check=False
+        )
+        original: str | None = None
+        too_large = False
+        if orig.exit_code == 0:
+            if int(orig.stdout.strip() or 0) > MAX_DIFF_BYTES:
+                too_large = True
+            else:
+                original = (await self._git(c, f"show {q(base_commit + ':' + rel)}", cwd=path)) + "\n"
+        modified = await self.m.fileops(
+            c, {"op": "read_raw", "root": path, "path": rel, "allow_secrets": True}
+        )
+        mod_text: str | None = None
+        if modified.get("ok"):
+            if modified.get("too_large") or modified.get("binary"):
+                too_large = too_large or bool(modified.get("too_large"))
+            else:
+                mod_text = modified.get("content")
+        return {
+            "path": rel,
+            "original": original,
+            "modified": mod_text,
+            "too_large": too_large,
+            "language": _language(rel),
+        }
+
+    # ------------------------------------------------------------------ merge
+    async def merge(
+        self, c: Container, session_id: str, default_branch: str, message: str | None = None
+    ) -> str:
+        """Merge agent/<short> into the default branch in /workspace/repo. A conflict aborts and raises."""
+        branch = branch_name(session_id)
+        await self._git(c, f"checkout -q {q(default_branch)}")
+        res = await self.m.sh(
+            c,
+            f"git merge --no-ff -m {q(message or f'Merge {branch}')} {q(branch)}",
+            workdir=REPO,
+            check=False,
+        )
+        if res.exit_code != 0:
+            conflicted = await self._git(c, "diff --name-only --diff-filter=U", check=False)
+            await self._git(c, "merge --abort", check=False)
+            files = [f for f in conflicted.splitlines() if f]
+            if files:
+                raise MergeConflict(files)
+            raise SandboxError("merge_failed", (res.stderr or res.stdout).strip()[-1000:])
+        return await self._git(c, "rev-parse HEAD")
+
+
+def _safe_rel(rel_path: str) -> str:
+    rel = posixpath.normpath(rel_path.replace("\\", "/")).lstrip("/")
+    if rel.startswith("..") or rel in {"", "."} or rel.split("/", 1)[0] == ".git":
+        raise SandboxError("path_outside", f"Path is outside the project: {rel_path}")
+    return rel
+
+
+_LANGS = {
+    ".py": "python",
+    ".ts": "typescript",
+    ".tsx": "typescript",
+    ".js": "javascript",
+    ".jsx": "javascript",
+    ".mjs": "javascript",
+    ".cjs": "javascript",
+    ".json": "json",
+    ".md": "markdown",
+    ".css": "css",
+    ".scss": "scss",
+    ".html": "html",
+    ".yml": "yaml",
+    ".yaml": "yaml",
+    ".toml": "toml",
+    ".sh": "shell",
+    ".go": "go",
+    ".rs": "rust",
+    ".java": "java",
+    ".rb": "ruby",
+    ".sql": "sql",
+    ".txt": "plaintext",
+}
+
+
+def _language(path: str) -> str:
+    return _LANGS.get(posixpath.splitext(path)[1].lower(), "plaintext")

@@ -3,14 +3,14 @@
 Source of truth: `project_development_plan.md`. This log says where the build stands so any agent can continue.
 
 ## Current state (2026-12-08)
-- **M0 and M1 done** (acceptance checks passed, see log). **Current milestone: M2 Sandbox and workspaces.**
+- **M0, M1 and M2 done** (acceptance checks passed, see log). **Current milestone: M3 LLM layer and registry.**
 - Docker Desktop's engine crashed during the first `docker compose build` (drive C: had ~3.5 GB free; Docker's data
   disk lived on C:). **Resolved 2026-12-08: Docker's data disk now lives on E:** (owner's choice), see below.
 
 ## Milestone checklist
 - [x] M0 Bootstrap
 - [x] M1 Data, auth, projects API
-- [ ] M2 Sandbox and workspaces
+- [x] M2 Sandbox and workspaces
 - [ ] M3 LLM layer and registry
 - [ ] M4 Agent loop and tools
 - [ ] M5 Session flow and streaming
@@ -67,6 +67,14 @@ Source of truth: `project_development_plan.md`. This log says where the build st
 | @types/node | raised from the scaffold's `^20` to `^26` (matches the Node 26 runtime; vitest 5 needs >= 22) |
 
 ## Notes for the next agent
+- Sandbox (M2): only the worker talks to Docker (`app/sandbox/manager.py`). Session containers keep `/workspace` as
+  their workdir and every exec passes the worktree as its own workdir: Docker would create a missing workdir as root,
+  and the worktree only exists after `git worktree add`. Commands run as `bash -lc` in their own process group
+  (`set -m` wrapper writes the group id to `/tmp/ca-exec-<key>.pid`); `kill()` sends TERM then KILL to the group.
+- The API has no Docker socket (plan 4.1). The file, tree, diff and terminal endpoints (M5/M6) must reach the
+  sandbox through the worker (planned: a small Redis request/reply channel, with an ADR).
+- Backend tests run in the **worker** service (`scripts/dev.sh test`): it has the Docker socket the `docker` tests
+  need. In the api service those tests are skipped, not failed.
 - Next.js 16.5 differs from older versions (see `frontend/AGENTS.md` and the docs in
   `node_modules/next/dist/docs/`). `cacheComponents` and `partialPrefetching` are on. All app data is loaded in the
   browser (TanStack Query), so pages are client components; route params come from `useParams()`.
@@ -127,3 +135,50 @@ Running checks against the source without rebuilding (used during development):
 Notes:
 - M0 and M1 are one commit: M1's code was written while Docker was down, before M0's checks could run.
 - ruff: E501 (line length) is left to the formatter; long strings are allowed.
+
+### 2026-12-08: M2 Sandbox and workspaces
+Spike (plan section 6), on Windows 11 + Docker Desktop 4.75.0 (WSL2), run from the worker container through
+`/var/run/docker.sock`:
+- the worker creates sandbox containers with a named-volume mount (`ca_ws_<project>` at `/workspace`): works
+- two sandboxes mount the same project volume at the same time and see each other's writes under `/workspace`: works
+- inside the sandbox: uid 1000 (`agent`), `CapEff` 0, no sudo, `/tmp` tmpfs, `no-new-privileges`, pids limit 512
+- macOS and Linux hosts were not available on this machine: not tested (open item for the owner, low risk: same
+  Docker API and Linux containers).
+
+Built:
+- `sandbox/Dockerfile` (python:3.15-slim + Node 26 LTS from `node:26-slim`, git, ripgrep, universal-ctags, jq,
+  build-essential, uv, corepack; user `agent` uid 1000; 993 MB) and `sandbox/agent-tools/`: `fileops.py` (path
+  safety via realpath, symlink escapes rejected, CRLF and BOM kept, read-before-edit sha256, secret files refused,
+  `snapshot` for detection), `repomap.py` (ctags), `testreport.py` (JUnit XML), `safeunzip.py` (zip-slip safe,
+  skips `.git`/`node_modules`/venvs, size cap, strips a single top folder), `askpass.sh` (one-time token).
+- `app/sandbox/manager.py`: volumes, containers (limits from env, `cap_drop ALL`, `no-new-privileges`, `init`),
+  exec, exec with stdin (hijacked socket) for fileops, streaming exec with process-group kill and timeout, idle stop
+  (worker loop every 60 s), janitor at worker start (removes import containers and session containers whose session
+  is gone).
+- `app/sandbox/workspace.py`: imports (git over https with GIT_ASKPASS, zip, templates blank/pylib/fastapi/nextjs),
+  worktree per session on `agent/<short_id>`, checkpoint commits (`Coding Agent <agent@local>`), undo (reset --hard +
+  clean), revert one file, changes vs base (tracked + untracked, additions/deletions), original/modified file
+  versions, merge `--no-ff` with conflict abort (`MergeConflict` with the file list).
+- `app/sandbox/detect.py` (plan 5.10: agent.yaml > detection; settings override), `policy.py` (plan 12),
+  `output.py` (first 2,000 + last 8,000 characters with the omitted marker).
+- Real `import_project` (deterministic failures mark the project `failed` with a readable reason and are not retried;
+  transient errors retry and keep the uploaded zip) and `delete_project_volume` handlers.
+
+Acceptance (commands and results):
+- `docker compose --profile build build sandbox` -> built.
+- `docker compose run --rm --no-deps -v <backend>:/app worker sh -c "ruff check . && mypy && pytest -q"` ->
+  All checks passed; mypy: no issues in 34 files; **99 passed in 45 s** (14 `docker` tests included).
+- `docker` tests (`tests/integration/test_sandbox.py`): public repo import (octocat/Hello-World), bad URL fails with
+  `clone_failed`, zip import (junk skipped, top folder stripped, one commit), template import, session worktree,
+  `bash` streaming (chunks arrive over time, exit code 3 kept, stderr separate), timeout kills the command,
+  **kill stops `sleep 100 & sleep 100` in 1.97 s for the whole test (both processes gone)**, CRLF file stays CRLF after
+  `str_replace` and a stale hash is refused, path escapes (`../`, absolute, symlink to `/etc/passwd`, write outside)
+  rejected, two sessions isolated (separate containers, branches and files, both running on one volume),
+  checkpoint/changes/undo/revert/merge, merge conflict returns `["README.md"]` and leaves main unchanged, worktree
+  removal and janitor, the import job handler marks a project `ready` with detected commands.
+- Policy unit tests: 46 cases (allow, deny, ask) pass.
+- Live stack (rebuilt image, through the proxy): created a `fastapi` template project -> `ready`, python detected,
+  test command found; public git project -> `ready` (branch `master`); bad git URL -> `failed` with a readable
+  message; deleting all three removed their volumes; no sandbox containers left (`docker ps -a --filter
+  label=ca.kind` empty).
+

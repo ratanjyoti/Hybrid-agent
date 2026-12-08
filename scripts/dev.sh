@@ -41,8 +41,9 @@ case "${1:-help}" in
   down) $DC down ;;
   logs) $DC logs -f api worker ;;
   ps) $DC ps ;;
-  test) $DC run --rm --no-deps api pytest -q "${@:2}" ;;
-  test-all) $DC run --rm api pytest -q -m "not live" "${@:2}" ;;
+  # Tests run in the worker service: it has the Docker socket the sandbox tests (marker `docker`) need.
+  test) $DC run --rm --no-deps worker pytest -q "${@:2}" ;;
+  test-all) $DC run --rm worker pytest -q -m "not live" "${@:2}" ;;
   lint)
     $DC run --rm --no-deps api sh -c "ruff check . && ruff format --check . && mypy"
     $DC_DEV run --rm --no-deps web sh -c "npm run lint && npm run typecheck && npm test"

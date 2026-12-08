@@ -116,6 +116,26 @@ async def _janitor(stop: asyncio.Event) -> None:
             await asyncio.wait_for(stop.wait(), timeout=JANITOR_EVERY_S)
 
 
+IDLE_CHECK_EVERY_S = 60.0
+
+
+async def _idle_sandboxes(stop: asyncio.Event) -> None:
+    """Stop session sandboxes unused for SANDBOX_IDLE_MINUTES; they restart on the next command."""
+    from app.sandbox.manager import get_manager
+
+    while not stop.is_set():
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(stop.wait(), timeout=IDLE_CHECK_EVERY_S)
+        if stop.is_set():
+            break
+        try:
+            stopped = await get_manager().stop_idle()
+            if stopped:
+                log.info("sandbox.idle_stopped", count=len(stopped))
+        except Exception as exc:
+            log.warning("sandbox.idle_stop_failed", error_type=type(exc).__name__)
+
+
 async def main() -> None:
     settings = get_settings()
     configure_logging(settings.LOG_LEVEL)
@@ -133,6 +153,7 @@ async def main() -> None:
     ]
     tasks.append(asyncio.create_task(_janitor(stop)))
     tasks.append(asyncio.create_task(_liveness(stop)))
+    tasks.append(asyncio.create_task(_idle_sandboxes(stop)))
     await stop.wait()
     log.info("worker.stopping")
     for t in tasks:

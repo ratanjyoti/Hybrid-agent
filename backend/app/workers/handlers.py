@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 
-from app.core.logging import get_logger
+from app.core.logging import get_logger, redact_text
+from app.core.redis import get_redis, import_token_key
 from app.db.models import Project
 from app.db.session import get_sessionmaker
 from app.jobs.queue import ClaimedJob
+from app.sandbox.manager import SandboxError, get_manager
+from app.sandbox.workspace import ImportResult, Workspace
 
 log = get_logger(__name__)
 
@@ -28,16 +34,95 @@ def handler(kind: str) -> Callable[[Handler], Handler]:
     return register
 
 
-@handler("import_project")
-async def import_project_stub(job: ClaimedJob) -> None:
-    """Replaced by the sandbox import in M2."""
+async def _set_project(project_id: str, **fields: object) -> None:
     async with get_sessionmaker()() as db:
-        project = await db.get(Project, job.payload["project_id"])
-        if project is not None:
-            project.status = "ready"
-            await db.commit()
+        project = await db.get(Project, project_id)
+        if project is None:
+            return
+        for k, v in fields.items():
+            setattr(project, k, v)
+        await db.commit()
+
+
+async def _remove_upload(zip_path: object) -> None:
+    if zip_path:
+        with contextlib.suppress(OSError):
+            await asyncio.to_thread(Path(str(zip_path)).unlink, missing_ok=True)
+
+
+@handler("import_project")
+async def import_project(job: ClaimedJob) -> None:
+    """Create the project volume and fill /workspace/repo from git, a zip or a template (plan section 6)."""
+    pid = str(job.payload["project_id"])
+    async with get_sessionmaker()() as db:
+        project = await db.get(Project, pid)
+        if project is None:
+            log.info("import.project_gone", project_id=pid)
+            return
+        source = str(job.payload.get("source") or project.source_type)
+        repo_url = project.repo_url
+        template = str(job.payload.get("template") or (project.settings or {}).get("template") or "blank")
+    token: str | None = None
+    if job.payload.get("has_token"):
+        # One use only: GETDEL removes it whether or not the clone succeeds.
+        raw = await get_redis().getdel(import_token_key(pid))
+        token = raw.decode() if isinstance(raw, bytes) else raw
+    ws = Workspace(get_manager(), pid)
+    zip_path = job.payload.get("zip_path")
+    try:
+        result: ImportResult
+        if source == "git":
+            if not repo_url:
+                raise SandboxError("no_url", "The project has no repository URL")
+            result = await ws.import_git(repo_url, token=token)
+        elif source == "zip":
+            if not zip_path or not await asyncio.to_thread(Path(str(zip_path)).exists):
+                raise SandboxError("upload_missing", "The uploaded zip is gone; upload it again")
+            result = await ws.import_zip(str(zip_path))
+        else:
+            result = await ws.import_template(template)
+    except SandboxError as exc:
+        # Deterministic failure (bad URL, bad zip, auth): no retry, show the reason.
+        message = redact_text(exc.message)
+        if token:
+            message = message.replace(token, "***")
+        log.warning("import.failed", project_id=pid, code=exc.code)
+        await _set_project(pid, status="failed", error=f"{exc.code}: {message}"[:2000])
+        await _remove_upload(zip_path)
+        return
+    except Exception as exc:
+        # Transient (Docker or network trouble): the queue retries with backoff; keep the zip for the retry.
+        if job.attempts >= job.max_attempts:
+            await _set_project(pid, status="failed", error=f"Import failed: {type(exc).__name__}")
+            await _remove_upload(zip_path)
+        raise
+    await _remove_upload(zip_path)
+
+    async with get_sessionmaker()() as db:
+        project = await db.get(Project, pid)
+        if project is None:  # deleted while importing
+            await get_manager().remove_volume(ws.volume)
+            return
+        settings = dict(project.settings or {})
+        settings["verify_detected"] = result.verify.to_dict()
+        settings["languages"] = result.verify.languages
+        settings["file_count"] = result.file_count
+        settings["imported_head"] = result.head
+        if source == "empty":
+            settings["template"] = template
+        project.settings = settings
+        project.default_branch = result.default_branch
+        project.status = "ready"
+        project.error = None
+        await db.commit()
+    log.info("import.done", project_id=pid, source=source, files=result.file_count)
 
 
 @handler("delete_project_volume")
-async def delete_project_volume_stub(job: ClaimedJob) -> None:
-    log.info("project.volume_delete_skipped", volume=job.payload.get("volume"))
+async def delete_project_volume(job: ClaimedJob) -> None:
+    volume = str(job.payload.get("volume") or "")
+    if not volume.startswith("ca_ws_"):
+        log.warning("project.volume_delete_refused", volume=volume)
+        return
+    removed = await get_manager().remove_volume(volume)
+    log.info("project.volume_deleted", volume=volume, removed=removed)

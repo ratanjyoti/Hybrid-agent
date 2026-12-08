@@ -1,0 +1,564 @@
+"""SandboxManager: per-session containers on a project volume (plan section 6).
+
+Only the worker uses this module (it has the Docker socket). The Docker SDK is synchronous, so every call runs in a
+thread. Commands run as `bash -lc` inside a fresh process group so `kill()` stops the whole tree.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import codecs
+import contextlib
+import io
+import json
+import shlex
+import socket
+import tarfile
+import tempfile
+import threading
+import time
+from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import dataclass, field
+from typing import Any
+
+import docker
+import docker.errors
+from docker.models.containers import Container
+from docker.utils.socket import frames_iter
+
+from app.core.ids import new_id, short_id
+from app.core.logging import get_logger
+from app.core.settings import Settings, get_settings
+
+log = get_logger(__name__)
+
+WORKSPACE = "/workspace"
+REPO = "/workspace/repo"
+WORKTREES = "/workspace/.worktrees"
+FILEOPS = "/opt/agent-tools/fileops.py"
+LABEL_PROJECT = "ca.project"
+LABEL_SESSION = "ca.session"
+LABEL_KIND = "ca.kind"
+AGENT_USER = "1000:1000"
+GIT_ENV = {
+    "GIT_AUTHOR_NAME": "Coding Agent",
+    "GIT_AUTHOR_EMAIL": "agent@local",
+    "GIT_COMMITTER_NAME": "Coding Agent",
+    "GIT_COMMITTER_EMAIL": "agent@local",
+    "GIT_TERMINAL_PROMPT": "0",
+}
+
+# Runs the command in its own process group (set -m) and records the group id so kill() can stop it.
+_GROUP_WRAPPER = (
+    'set -m; bash -lc "$1" & pid=$!; printf "%s" "$pid" > "$2"; wait "$pid"; rc=$?; rm -f "$2"; exit "$rc"'
+)
+
+OnOutput = Callable[[str, str], Awaitable[None]]  # (stream: "stdout"|"stderr", text)
+
+
+class SandboxError(Exception):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+@dataclass
+class ExecResult:
+    exit_code: int
+    stdout: str
+    stderr: str = ""
+    timed_out: bool = False
+    killed: bool = False
+    duration_ms: int = 0
+
+    @property
+    def output(self) -> str:
+        return self.stdout + (("\n" + self.stderr) if self.stderr else "")
+
+
+@dataclass
+class RunningExec:
+    container: Container
+    exec_key: str
+    pidfile: str
+    killed: bool = False
+    done: asyncio.Event = field(default_factory=asyncio.Event)
+
+
+def volume_name(project_id: str) -> str:
+    return f"ca_ws_{project_id.lower()}"
+
+
+def session_container_name(session_id: str) -> str:
+    return f"ca-sbx-{short_id(session_id)}"
+
+
+def import_container_name(project_id: str) -> str:
+    return f"ca-imp-{project_id.lower()}"
+
+
+def worktree_path(session_id: str) -> str:
+    return f"{WORKTREES}/{session_id}"
+
+
+class SandboxManager:
+    def __init__(self, settings: Settings | None = None, client: docker.DockerClient | None = None) -> None:
+        self.settings = settings or get_settings()
+        self._client = client
+        self._running: dict[str, RunningExec] = {}
+        self._last_used: dict[str, float] = {}
+        self._lock = asyncio.Lock()
+
+    # ------------------------------------------------------------------ docker plumbing
+    @property
+    def client(self) -> docker.DockerClient:
+        if self._client is None:
+            self._client = docker.from_env(timeout=120)
+        return self._client
+
+    async def _run(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        return await asyncio.to_thread(fn, *args, **kwargs)
+
+    async def ping(self) -> bool:
+        try:
+            return bool(await self._run(self.client.ping))
+        except Exception:
+            return False
+
+    # ------------------------------------------------------------------ volumes
+    async def ensure_volume(self, project_id: str) -> str:
+        name = volume_name(project_id)
+
+        def _ensure() -> None:
+            try:
+                self.client.volumes.get(name)
+            except docker.errors.NotFound:
+                self.client.volumes.create(name=name, labels={LABEL_PROJECT: project_id})
+
+        await self._run(_ensure)
+        return name
+
+    async def remove_volume(self, name: str) -> bool:
+        def _remove() -> bool:
+            for c in self.client.containers.list(all=True, filters={"volume": name}):
+                with contextlib.suppress(docker.errors.NotFound):
+                    c.remove(force=True)
+            try:
+                self.client.volumes.get(name).remove(force=True)
+                return True
+            except docker.errors.NotFound:
+                return False
+
+        return bool(await self._run(_remove))
+
+    # ------------------------------------------------------------------ containers
+    def _create_kwargs(
+        self, *, name: str, volume: str, workdir: str, labels: dict[str, str], network: str | None
+    ) -> dict[str, Any]:
+        s = self.settings
+        return {
+            "image": s.SANDBOX_IMAGE,
+            "name": name,
+            "command": ["sleep", "infinity"],
+            "detach": True,
+            "labels": {**labels, LABEL_KIND: labels.get(LABEL_KIND, "session")},
+            "volumes": {volume: {"bind": WORKSPACE, "mode": "rw"}},
+            "working_dir": workdir,
+            "user": AGENT_USER,
+            "environment": {"HOME": "/home/agent", **GIT_ENV},
+            "nano_cpus": int(float(s.SANDBOX_CPUS) * 1_000_000_000),
+            "mem_limit": s.SANDBOX_MEMORY,
+            "pids_limit": 512,
+            "cap_drop": ["ALL"],
+            "security_opt": ["no-new-privileges"],
+            "privileged": False,
+            "network_mode": network or s.SANDBOX_NETWORK,
+            "tmpfs": {"/tmp": "rw,exec,nosuid,nodev,size=1g"},  # noqa: S108  (inside the sandbox)
+            "init": True,
+        }
+
+    async def ensure_container(
+        self,
+        name: str,
+        *,
+        volume: str,
+        workdir: str = WORKSPACE,
+        labels: dict[str, str] | None = None,
+        network: str | None = None,
+    ) -> Container:
+        """Return a running container with this name, creating or starting it as needed."""
+        kwargs = self._create_kwargs(
+            name=name, volume=volume, workdir=workdir, labels=labels or {}, network=network
+        )
+
+        def _ensure() -> Container:
+            try:
+                c = self.client.containers.get(name)
+            except docker.errors.NotFound:
+                try:
+                    return self.client.containers.run(**kwargs)
+                except docker.errors.APIError as exc:  # created by a racing caller
+                    if getattr(exc, "status_code", None) != 409:
+                        raise
+                    c = self.client.containers.get(name)
+            if c.status != "running":
+                c.start()
+                c.reload()
+            return c
+
+        async with self._lock:
+            container = await self._run(_ensure)
+        self._last_used[name] = time.monotonic()
+        return container
+
+    async def ensure_session_container(
+        self, project_id: str, session_id: str, *, network: str | None = None
+    ) -> Container:
+        # The workdir stays /workspace: Docker would create a missing workdir as root, and the worktree does not exist
+        # until create_worktree() runs. Every exec passes the worktree as its own workdir.
+        return await self.ensure_container(
+            session_container_name(session_id),
+            volume=volume_name(project_id),
+            workdir=WORKSPACE,
+            labels={LABEL_PROJECT: project_id, LABEL_SESSION: session_id, LABEL_KIND: "session"},
+            network=network,
+        )
+
+    async def get_container(self, name: str) -> Container | None:
+        def _get() -> Container | None:
+            try:
+                return self.client.containers.get(name)
+            except docker.errors.NotFound:
+                return None
+
+        return await self._run(_get)
+
+    async def remove_container(self, name: str) -> None:
+        def _remove() -> None:
+            with contextlib.suppress(docker.errors.NotFound):
+                self.client.containers.get(name).remove(force=True)
+
+        await self._run(_remove)
+        self._last_used.pop(name, None)
+
+    async def stop_idle(self, idle_minutes: int | None = None) -> list[str]:
+        """Stop session containers unused for SANDBOX_IDLE_MINUTES (they restart on demand)."""
+        limit = 60 * (idle_minutes if idle_minutes is not None else self.settings.SANDBOX_IDLE_MINUTES)
+        now = time.monotonic()
+        busy = {r.container.name for r in self._running.values()}
+        stale = [n for n, t in self._last_used.items() if now - t > limit and n not in busy]
+
+        def _stop(names: Iterable[str]) -> list[str]:
+            stopped = []
+            for n in names:
+                try:
+                    c = self.client.containers.get(n)
+                    if c.status == "running":
+                        c.stop(timeout=5)
+                        stopped.append(n)
+                except docker.errors.NotFound:
+                    pass
+            return stopped
+
+        stopped: list[str] = await self._run(_stop, stale)
+        for n in stale:
+            self._last_used.pop(n, None)
+        return stopped
+
+    async def janitor(self, keep_sessions: set[str] | None = None) -> list[str]:
+        """Remove sandbox containers whose session no longer exists, and every leftover import container."""
+        keep = keep_sessions or set()
+
+        def _sweep() -> list[str]:
+            removed = []
+            for c in self.client.containers.list(all=True, filters={"label": LABEL_KIND}):
+                kind = c.labels.get(LABEL_KIND)
+                sid = c.labels.get(LABEL_SESSION)
+                if kind == "import" or (kind == "session" and sid not in keep):
+                    with contextlib.suppress(docker.errors.NotFound):
+                        c.remove(force=True)
+                        removed.append(c.name)
+            return removed
+
+        removed: list[str] = await self._run(_sweep)
+        if removed:
+            log.info("sandbox.janitor_removed", count=len(removed))
+        return removed
+
+    # ------------------------------------------------------------------ exec
+    async def exec(
+        self,
+        container: Container,
+        cmd: list[str],
+        *,
+        workdir: str | None = None,
+        env: dict[str, str] | None = None,
+        stdin: bytes | None = None,
+        timeout_s: float = 300,
+    ) -> ExecResult:
+        """Run a command to completion (no process group). For short internal commands and tools."""
+        started = time.monotonic()
+        self._last_used[container.name] = started
+
+        def _exec() -> ExecResult:
+            api = self.client.api
+            created = api.exec_create(
+                container.id,
+                cmd,
+                stdin=stdin is not None,
+                stdout=True,
+                stderr=True,
+                workdir=workdir,
+                environment=env,
+                user=AGENT_USER,
+            )
+            exec_id = created["Id"]
+            out = bytearray()
+            err = bytearray()
+            if stdin is not None:
+                sock = api.exec_start(exec_id, socket=True)
+                raw = getattr(sock, "_sock", sock)
+                try:
+                    raw.settimeout(timeout_s)
+                    raw.sendall(stdin)
+                    with contextlib.suppress(OSError):
+                        raw.shutdown(socket.SHUT_WR)
+                    for stream, data in frames_iter(sock, tty=False):
+                        (out if stream == 1 else err).extend(data)
+                finally:
+                    # Close the socket, then the HTTP response that owns it (else its finalizer warns).
+                    response = getattr(sock, "_response", None)
+                    with contextlib.suppress(Exception):
+                        sock.close()
+                    if response is not None:
+                        with contextlib.suppress(Exception):
+                            response.close()
+            else:
+                stdout, stderr = api.exec_start(exec_id, demux=True)
+                out.extend(stdout or b"")
+                err.extend(stderr or b"")
+            code = api.exec_inspect(exec_id).get("ExitCode")
+            return ExecResult(
+                exit_code=int(code if code is not None else -1),
+                stdout=out.decode("utf-8", "replace"),
+                stderr=err.decode("utf-8", "replace"),
+                duration_ms=int((time.monotonic() - started) * 1000),
+            )
+
+        try:
+            return await asyncio.wait_for(self._run(_exec), timeout=timeout_s + 5)
+        except TimeoutError as exc:
+            raise SandboxError("timeout", f"Command timed out after {timeout_s:.0f} s") from exc
+
+    async def sh(
+        self,
+        container: Container,
+        script: str,
+        *,
+        workdir: str | None = None,
+        env: dict[str, str] | None = None,
+        timeout_s: float = 300,
+        check: bool = True,
+    ) -> ExecResult:
+        """Run a short `bash -c` script; raise SandboxError on a non-zero exit when check is set."""
+        res = await self.exec(
+            container, ["bash", "-c", script], workdir=workdir, env=env, timeout_s=timeout_s
+        )
+        if check and res.exit_code != 0:
+            raise SandboxError(
+                "command_failed", (res.stderr or res.stdout).strip()[-2000:] or "command failed"
+            )
+        return res
+
+    async def exec_stream(
+        self,
+        container: Container,
+        command: str,
+        *,
+        workdir: str | None = None,
+        env: dict[str, str] | None = None,
+        timeout_s: float = 120,
+        on_output: OnOutput | None = None,
+        exec_key: str | None = None,
+    ) -> ExecResult:
+        """Run `bash -lc command` in its own process group, streaming output. Kill with kill(exec_key)."""
+        key = exec_key or new_id()
+        pidfile = f"/tmp/ca-exec-{key}.pid"  # noqa: S108  (tmpfs inside the sandbox)
+        running = RunningExec(container=container, exec_key=key, pidfile=pidfile)
+        self._running[key] = running
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue[tuple[str, str] | None] = asyncio.Queue()
+        out_parts: list[str] = []
+        err_parts: list[str] = []
+        started = time.monotonic()
+        self._last_used[container.name] = started
+        exec_holder: dict[str, str] = {}
+
+        def _pump() -> None:
+            api = self.client.api
+            try:
+                created = api.exec_create(
+                    container.id,
+                    ["bash", "-c", _GROUP_WRAPPER, "ca-exec", command, pidfile],
+                    stdout=True,
+                    stderr=True,
+                    workdir=workdir,
+                    environment=env,
+                    user=AGENT_USER,
+                )
+                exec_holder["id"] = created["Id"]
+                decoders = {
+                    "stdout": _Utf8Stream(),
+                    "stderr": _Utf8Stream(),
+                }
+                for stdout, stderr in api.exec_start(created["Id"], stream=True, demux=True):
+                    for name, chunk in (("stdout", stdout), ("stderr", stderr)):
+                        if chunk:
+                            text = decoders[name].feed(chunk)
+                            if text:
+                                loop.call_soon_threadsafe(queue.put_nowait, (name, text))
+                for name, dec in decoders.items():
+                    tail = dec.flush()
+                    if tail:
+                        loop.call_soon_threadsafe(queue.put_nowait, (name, tail))
+            except Exception as exc:
+                loop.call_soon_threadsafe(queue.put_nowait, ("stderr", f"\n[sandbox error: {exc}]\n"))
+            finally:
+                loop.call_soon_threadsafe(queue.put_nowait, None)
+
+        thread = threading.Thread(target=_pump, name=f"exec-{key}", daemon=True)
+        thread.start()
+        timed_out = False
+        deadline = started + timeout_s
+        try:
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    if timed_out:  # killed 5 s ago and the stream is still open: give up on it
+                        break
+                    timed_out = True
+                    await self.kill(key)
+                    deadline = time.monotonic() + 5.0
+                    continue
+                try:
+                    item = await asyncio.wait_for(queue.get(), timeout=remaining)
+                except TimeoutError:
+                    continue
+                if item is None:
+                    break
+                stream, text = item
+                (out_parts if stream == "stdout" else err_parts).append(text)
+                if on_output is not None:
+                    await on_output(stream, text)
+        except asyncio.CancelledError:
+            await self.kill(key)
+            raise
+        finally:
+            self._running.pop(key, None)
+            running.done.set()
+
+        code: int = -1
+        if "id" in exec_holder:
+            with contextlib.suppress(Exception):
+                info = await self._run(self.client.api.exec_inspect, exec_holder["id"])
+                if info.get("ExitCode") is not None:
+                    code = int(info["ExitCode"])
+        self._last_used[container.name] = time.monotonic()
+        return ExecResult(
+            exit_code=code,
+            stdout="".join(out_parts),
+            stderr="".join(err_parts),
+            timed_out=timed_out,
+            killed=running.killed,
+            duration_ms=int((time.monotonic() - started) * 1000),
+        )
+
+    async def kill(self, exec_key: str, grace_s: float = 1.0) -> bool:
+        """TERM the command's process group, then KILL after `grace_s`."""
+        running = self._running.get(exec_key)
+        if running is None:
+            return False
+        running.killed = True
+        script = (
+            f"p=$(cat {shlex.quote(running.pidfile)} 2>/dev/null) || exit 0; "
+            f'kill -TERM -- -"$p" 2>/dev/null; '
+            f'for i in $(seq 1 {max(int(grace_s * 10), 1)}); do kill -0 -- -"$p" 2>/dev/null || exit 0; sleep 0.1; done; '
+            f'kill -KILL -- -"$p" 2>/dev/null; exit 0'
+        )
+        with contextlib.suppress(Exception):
+            await self.exec(running.container, ["bash", "-c", script], timeout_s=grace_s + 10)
+        return True
+
+    def running_keys(self) -> list[str]:
+        return list(self._running)
+
+    # ------------------------------------------------------------------ files
+    async def fileops(
+        self, container: Container, request: dict[str, Any], *, timeout_s: float = 60
+    ) -> dict[str, Any]:
+        """Call /opt/agent-tools/fileops.py with JSON on stdin; returns its JSON reply."""
+        payload = json.dumps(request).encode("utf-8")
+        res = await self.exec(container, ["python3", FILEOPS], stdin=payload, timeout_s=timeout_s)
+        try:
+            reply: dict[str, Any] = json.loads(res.stdout or "{}")
+        except json.JSONDecodeError as exc:
+            raise SandboxError("fileops_failed", (res.stderr or res.stdout)[-1000:] or "no output") from exc
+        return reply
+
+    async def put_files(self, container: Container, dest_dir: str, files: dict[str, bytes]) -> None:
+        """Copy files into the container (tar via the Docker API), owned by the agent user."""
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as tar:
+            for rel, data in files.items():
+                info = tarfile.TarInfo(name=rel)
+                info.size = len(data)
+                info.mode = 0o644
+                info.uid = info.gid = 1000
+                info.mtime = int(time.time())
+                tar.addfile(info, io.BytesIO(data))
+        buf.seek(0)
+        ok = await self._run(container.put_archive, dest_dir, buf.getvalue())
+        if not ok:
+            raise SandboxError("copy_failed", f"Could not copy files to {dest_dir}")
+
+    async def put_file_streamed(self, container: Container, dest_dir: str, name: str, src_path: str) -> None:
+        """Copy one large host file (e.g. an uploaded zip) into the container without loading it in memory."""
+
+        def _put() -> bool:
+            with tempfile.TemporaryFile() as tmp:
+                with tarfile.open(fileobj=tmp, mode="w") as tar:
+                    info = tar.gettarinfo(src_path, arcname=name)
+                    info.uid = info.gid = 1000
+                    info.uname = info.gname = ""
+                    info.mode = 0o644
+                    with open(src_path, "rb") as fh:
+                        tar.addfile(info, fh)
+                tmp.seek(0)
+                return bool(container.put_archive(dest_dir, tmp))
+
+        if not await self._run(_put):
+            raise SandboxError("copy_failed", f"Could not copy {name} to {dest_dir}")
+
+
+class _Utf8Stream:
+    """Incremental UTF-8 decoder that never splits a multi-byte character across chunks."""
+
+    def __init__(self) -> None:
+        self._dec = codecs.getincrementaldecoder("utf-8")("replace")
+
+    def feed(self, data: bytes) -> str:
+        return self._dec.decode(data)
+
+    def flush(self) -> str:
+        return self._dec.decode(b"", final=True)
+
+
+_manager: SandboxManager | None = None
+
+
+def get_manager() -> SandboxManager:
+    global _manager
+    if _manager is None:
+        _manager = SandboxManager()
+    return _manager

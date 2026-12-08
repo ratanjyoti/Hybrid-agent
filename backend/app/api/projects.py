@@ -15,17 +15,13 @@ from app.api.deps import DB, CurrentUser, SettingsDep
 from app.api.pagination import PageParams, decode_cursor, encode_cursor, parse_dt
 from app.core.errors import AppError, bad_request, not_found
 from app.core.ids import new_id
-from app.core.redis import get_redis
+from app.core.redis import get_redis, import_token_key
 from app.db.models import Project
 from app.jobs.queue import enqueue
 
 router = APIRouter(prefix="/projects", tags=["projects"])
 
 TEMPLATES = ("blank", "nextjs", "fastapi", "pylib")
-
-
-def import_token_key(project_id: str) -> str:
-    return f"import_token:{project_id}"
 
 
 _GIT_URL = re.compile(r"^https://[A-Za-z0-9._~\-]+(:\d+)?/[A-Za-z0-9._~\-/]+?(\.git)?/?$")
@@ -148,7 +144,7 @@ async def create_project(body: ProjectCreate, db: DB, user: CurrentUser) -> Proj
         repo_url=body.source.url if isinstance(body.source, GitSource) else None,
         volume_name=f"ca_ws_{pid.lower()}",
         status="importing",
-        settings={},
+        settings={"template": body.source.template} if isinstance(body.source, EmptySource) else {},
     )
     db.add(project)
     await db.flush()

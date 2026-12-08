@@ -1,0 +1,337 @@
+"""M2 acceptance: sandbox and workspaces against the real Docker engine (marker `docker`).
+
+Run in the worker service, which has the Docker socket:
+  docker compose run --rm --no-deps worker pytest -m docker
+"""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import time
+import zipfile
+from collections.abc import AsyncIterator
+from pathlib import Path
+
+import pytest
+
+from app.core.ids import new_id
+from app.jobs.queue import ClaimedJob
+from app.sandbox.manager import SandboxManager, session_container_name, worktree_path
+from app.sandbox.workspace import MergeConflict, Workspace
+
+pytestmark = [pytest.mark.docker]
+
+PUBLIC_REPO = "https://github.com/octocat/Hello-World.git"
+
+
+@pytest.fixture
+async def manager() -> SandboxManager:
+    return SandboxManager()
+
+
+@pytest.fixture
+async def project(manager: SandboxManager) -> AsyncIterator[Workspace]:
+    ws = Workspace(manager, new_id())
+    yield ws
+    await manager.remove_volume(ws.volume)
+
+
+def _zip_bytes() -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("proj/README.md", "# Demo\n")
+        zf.writestr("proj/app/crlf.py", "def a():\r\n    return 1\r\n\r\ndef b():\r\n    return 2\r\n")
+        zf.writestr("proj/tests/test_app.py", "def test_ok():\n    assert True\n")
+        zf.writestr("proj/requirements.txt", "pytest\n")
+        zf.writestr("proj/node_modules/left-pad/index.js", "module.exports = 1\n")
+        zf.writestr("proj/.git/config", "[core]\n")
+    return buf.getvalue()
+
+
+async def _zip_project(project: Workspace, tmp_path: Path) -> None:
+    path = tmp_path / "upload.zip"
+    path.write_bytes(_zip_bytes())
+    result = await project.import_zip(str(path))
+    assert result.default_branch == "main"
+    assert result.verify.source == "detected"
+    assert result.verify.test and result.verify.test[0].startswith("pytest")
+
+
+async def _session(manager: SandboxManager, project: Workspace) -> tuple[str, object, str]:
+    sid = new_id()
+    c = await manager.ensure_session_container(project.project_id, sid)
+    info = await project.create_worktree(c, sid)
+    return sid, c, info.base_commit
+
+
+async def test_import_public_git_repo(manager: SandboxManager, project: Workspace) -> None:
+    result = await project.import_git(PUBLIC_REPO)
+    assert len(result.head) == 40
+    assert result.default_branch
+    assert result.file_count >= 1
+    # The temporary import container is gone; the volume holds the clone.
+    assert await manager.get_container(f"ca-imp-{project.project_id.lower()}") is None
+
+
+async def test_import_bad_git_url_fails_cleanly(project: Workspace) -> None:
+    from app.sandbox.manager import SandboxError
+
+    with pytest.raises(SandboxError) as exc:
+        await project.import_git("https://github.com/octocat/this-repo-does-not-exist-ca.git")
+    assert exc.value.code == "clone_failed"
+
+
+async def test_import_zip_skips_junk_and_strips_top_folder(
+    manager: SandboxManager, project: Workspace, tmp_path: Path
+) -> None:
+    await _zip_project(project, tmp_path)
+    sid, c, _ = await _session(manager, project)
+    listing = await manager.fileops(c, {"op": "list_dir", "root": worktree_path(sid), "depth": 3})
+    paths = {e["path"] for e in listing["entries"]}
+    assert {"README.md", "app/crlf.py", "tests/test_app.py"} <= paths
+    assert not any(p.startswith(("node_modules", "proj/")) for p in paths)
+    log = await manager.sh(c, "git log --oneline | wc -l", workdir=worktree_path(sid))
+    assert log.stdout.strip() == "1"
+
+
+async def test_template_import(project: Workspace) -> None:
+    result = await project.import_template("pylib")
+    assert result.verify.setup == ['pip install -e ".[dev]"']
+    assert result.verify.lint == ["ruff check ."]
+    assert result.verify.test
+
+
+async def test_crlf_survives_str_replace(manager: SandboxManager, project: Workspace, tmp_path: Path) -> None:
+    await _zip_project(project, tmp_path)
+    sid, c, _ = await _session(manager, project)
+    root = worktree_path(sid)
+    read = await manager.fileops(c, {"op": "read", "root": root, "path": "app/crlf.py"})
+    assert read["ok"], read
+    edit = await manager.fileops(
+        c,
+        {
+            "op": "str_replace",
+            "root": root,
+            "path": "app/crlf.py",
+            "old_str": "return 2",
+            "new_str": "return 3",
+            "expected_sha256": read["sha256"],
+        },
+    )
+    assert edit["ok"], edit
+    raw = await manager.exec(
+        c, ["python3", "-c", "import sys;print(open('app/crlf.py','rb').read())"], workdir=root
+    )
+    assert raw.stdout.strip() == repr(b"def a():\r\n    return 1\r\n\r\ndef b():\r\n    return 3\r\n")
+    # Editing again with the stale hash is refused (unchanged-since-read).
+    stale = await manager.fileops(
+        c,
+        {
+            "op": "str_replace",
+            "root": root,
+            "path": "app/crlf.py",
+            "old_str": "return 1",
+            "new_str": "return 0",
+            "expected_sha256": read["sha256"],
+        },
+    )
+    assert stale["ok"] is False and stale["error"] in {"stale", "changed_since_read"}
+
+
+async def test_path_escape_is_rejected(manager: SandboxManager, project: Workspace) -> None:
+    await project.import_template("blank")
+    sid, c, _ = await _session(manager, project)
+    root = worktree_path(sid)
+    for path in ("../../repo/README.md", "/etc/passwd", "../other/x"):
+        res = await manager.fileops(c, {"op": "read", "root": root, "path": path})
+        assert res["ok"] is False and res["error"] == "path_outside", (path, res)
+    await manager.sh(c, "ln -s /etc/passwd leak", workdir=root)
+    res = await manager.fileops(c, {"op": "read", "root": root, "path": "leak"})
+    assert res["ok"] is False and res["error"] == "path_outside"
+    res = await manager.fileops(c, {"op": "write", "root": root, "path": "../escape.txt", "content": "x"})
+    assert res["ok"] is False and res["error"] == "path_outside"
+
+
+async def test_bash_streams_output(manager: SandboxManager, project: Workspace) -> None:
+    await project.import_template("blank")
+    sid, c, _ = await _session(manager, project)
+    chunks: list[tuple[float, str, str]] = []
+
+    async def on_output(stream: str, text: str) -> None:
+        chunks.append((time.monotonic(), stream, text))
+
+    res = await manager.exec_stream(
+        c,
+        "for i in 1 2 3; do echo line$i; sleep 0.3; done; echo oops >&2; pwd; exit 3",
+        workdir=worktree_path(sid),
+        on_output=on_output,
+        timeout_s=30,
+    )
+    assert res.exit_code == 3
+    assert "line1" in res.stdout and "line3" in res.stdout
+    assert worktree_path(sid) in res.stdout
+    assert "oops" in res.stderr
+    stdout_chunks = [ch for ch in chunks if ch[1] == "stdout"]
+    assert len(stdout_chunks) >= 2, chunks  # streamed, not delivered at the end
+    assert stdout_chunks[-1][0] - stdout_chunks[0][0] > 0.4
+
+
+async def test_timeout_kills_command(manager: SandboxManager, project: Workspace) -> None:
+    await project.import_template("blank")
+    sid, c, _ = await _session(manager, project)
+    started = time.monotonic()
+    res = await manager.exec_stream(c, "echo start; sleep 60", workdir=worktree_path(sid), timeout_s=1)
+    assert res.timed_out
+    assert time.monotonic() - started < 5
+    assert "start" in res.stdout
+
+
+async def test_kill_stops_sleep_within_2s(manager: SandboxManager, project: Workspace) -> None:
+    await project.import_template("blank")
+    sid, c, _ = await _session(manager, project)
+    key = new_id()
+    task = asyncio.create_task(
+        manager.exec_stream(
+            c, "sleep 100 & sleep 100; wait", workdir=worktree_path(sid), exec_key=key, timeout_s=300
+        )
+    )
+    for _ in range(50):
+        probe = await manager.sh(c, "pgrep -fx 'sleep 100' | wc -l", check=False)
+        if probe.stdout.strip() == "2":
+            break
+        await asyncio.sleep(0.1)
+    started = time.monotonic()
+    assert await manager.kill(key)
+    res = await asyncio.wait_for(task, timeout=5)
+    elapsed = time.monotonic() - started
+    assert elapsed < 2.0, elapsed
+    assert res.killed
+    left = await manager.sh(c, "pgrep -fx 'sleep 100' | wc -l", check=False)
+    assert left.stdout.strip() == "0"  # the whole process group is gone, including the background sleep
+
+
+async def test_two_sessions_are_isolated(manager: SandboxManager, project: Workspace, tmp_path: Path) -> None:
+    await _zip_project(project, tmp_path)
+    s1, c1, _ = await _session(manager, project)
+    s2, c2, _ = await _session(manager, project)
+    assert c1.name == session_container_name(s1) and c2.name == session_container_name(s2)  # type: ignore[attr-defined]
+    w = await manager.fileops(
+        c1, {"op": "write", "root": worktree_path(s1), "path": "only_s1.txt", "content": "1\n"}
+    )
+    assert w["ok"], w
+    other = await manager.fileops(c2, {"op": "stat", "root": worktree_path(s2), "path": "only_s1.txt"})
+    assert other["ok"] and other["exists"] is False
+    b1 = await manager.sh(c1, "git branch --show-current", workdir=worktree_path(s1))
+    b2 = await manager.sh(c2, "git branch --show-current", workdir=worktree_path(s2))
+    assert b1.stdout.strip() != b2.stdout.strip()
+    assert b1.stdout.strip().startswith("agent/")
+    # Both containers are running at once on the same project volume.
+    for c in (c1, c2):
+        c.reload()  # type: ignore[attr-defined]
+        assert c.status == "running"  # type: ignore[attr-defined]
+
+
+async def test_checkpoint_changes_undo_revert_merge(
+    manager: SandboxManager, project: Workspace, tmp_path: Path
+) -> None:
+    await _zip_project(project, tmp_path)
+    sid, c, base = await _session(manager, project)
+    root = worktree_path(sid)
+    await manager.sh(c, "printf 'hello\\n' > new.txt && printf '# Demo\\nmore\\n' > README.md", workdir=root)
+    changes = {ch.path: ch for ch in await project.changes(c, sid, base)}  # type: ignore[arg-type]
+    assert changes["new.txt"].status == "added" and changes["new.txt"].additions == 1
+    assert changes["README.md"].status == "modified" and changes["README.md"].additions == 1
+    first = await project.checkpoint(c, sid, "agent(task-1): add new.txt")  # type: ignore[arg-type]
+    assert first
+    assert await project.checkpoint(c, sid, "nothing") is None  # type: ignore[arg-type]
+    await manager.sh(c, "rm new.txt && echo extra > extra.txt", workdir=root)
+    second = await project.checkpoint(c, sid, "agent(task-2): more")  # type: ignore[arg-type]
+    assert second and second != first
+    versions = await project.file_versions(c, sid, base, "README.md")  # type: ignore[arg-type]
+    assert versions["original"] == "# Demo\n" and versions["modified"] == "# Demo\nmore\n"
+
+    await project.undo(c, sid, first)  # type: ignore[arg-type]
+    state = await manager.sh(c, "ls; git rev-parse HEAD", workdir=root)
+    assert "new.txt" in state.stdout and "extra.txt" not in state.stdout and first in state.stdout
+
+    await project.revert_file(c, sid, base, "README.md")  # type: ignore[arg-type]
+    await project.revert_file(c, sid, base, "new.txt")  # type: ignore[arg-type]
+    paths = {ch.path for ch in await project.changes(c, sid, base)}  # type: ignore[arg-type]
+    assert paths == set()
+
+    await manager.sh(c, "echo merged > merged.txt", workdir=root)
+    await project.checkpoint(c, sid, "agent(task-3): merged file")  # type: ignore[arg-type]
+    merged = await project.merge(c, sid, "main")  # type: ignore[arg-type]
+    assert len(merged) == 40
+    check = await manager.sh(c, "cat merged.txt && git log -1 --pretty=%P | wc -w", workdir="/workspace/repo")
+    assert check.stdout.split() == ["merged", "2"]
+
+
+async def test_merge_conflict_returns_files_and_leaves_main_clean(
+    manager: SandboxManager, project: Workspace, tmp_path: Path
+) -> None:
+    await _zip_project(project, tmp_path)
+    sid, c, _ = await _session(manager, project)
+    await manager.sh(c, "echo session > README.md", workdir=worktree_path(sid))
+    await project.checkpoint(c, sid, "session edit")  # type: ignore[arg-type]
+    await manager.sh(c, "echo main > README.md && git commit -qam 'main edit'", workdir="/workspace/repo")
+    head_before = (await manager.sh(c, "git rev-parse HEAD", workdir="/workspace/repo")).stdout.strip()
+    with pytest.raises(MergeConflict) as exc:
+        await project.merge(c, sid, "main")  # type: ignore[arg-type]
+    assert exc.value.files == ["README.md"]
+    after = await manager.sh(c, "git rev-parse HEAD; git status --porcelain", workdir="/workspace/repo")
+    assert after.stdout.strip() == head_before
+
+
+async def test_remove_worktree_and_janitor(manager: SandboxManager, project: Workspace) -> None:
+    await project.import_template("blank")
+    sid, c, _ = await _session(manager, project)
+    await project.remove_worktree(c, sid)  # type: ignore[arg-type]
+    gone = await manager.sh(c, f"test -e {worktree_path(sid)}; echo $?", check=False)
+    assert gone.stdout.strip() == "1"
+    removed = await manager.janitor(keep_sessions=set())
+    assert session_container_name(sid) in removed
+
+
+@pytest.mark.integration
+async def test_import_job_handler_marks_project_ready(
+    db: object, admin: object, manager: SandboxManager
+) -> None:
+    from app.db.models import Project
+    from app.db.session import get_sessionmaker
+    from app.workers.handlers import import_project
+
+    pid = new_id()
+    async with get_sessionmaker()() as s:
+        s.add(
+            Project(
+                id=pid,
+                owner_id=admin.id,
+                name="tpl",
+                source_type="empty",  # type: ignore[attr-defined]
+                volume_name=f"ca_ws_{pid.lower()}",
+                status="importing",
+                settings={"template": "fastapi"},
+            )
+        )
+        await s.commit()
+    try:
+        await import_project(
+            ClaimedJob(
+                id=new_id(),
+                kind="import_project",
+                attempts=1,
+                max_attempts=3,
+                session_id=None,
+                payload={"project_id": pid, "source": "empty"},
+            )
+        )
+        async with get_sessionmaker()() as s:
+            p = await s.get(Project, pid)
+            assert p is not None and p.status == "ready", p and p.error
+            assert p.default_branch == "main"
+            assert p.settings["verify_detected"]["test"]
+            assert p.settings["template"] == "fastapi"
+    finally:
+        await manager.remove_volume(f"ca_ws_{pid.lower()}")

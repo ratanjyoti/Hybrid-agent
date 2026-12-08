@@ -41,8 +41,9 @@ switch ($Command) {
     "down" { docker compose down }
     "logs" { docker compose logs -f api worker }
     "ps" { docker compose ps }
-    "test" { docker compose run --rm --no-deps api pytest -q @Rest }
-    "test-all" { docker compose run --rm api pytest -q -m "not live" @Rest }
+    # Tests run in the worker service: it has the Docker socket the sandbox tests (marker docker) need.
+    "test" { docker compose run --rm --no-deps worker pytest -q @Rest }
+    "test-all" { docker compose run --rm worker pytest -q -m "not live" @Rest }
     "lint" {
         docker compose run --rm --no-deps api sh -c "ruff check . && ruff format --check . && mypy"
         docker compose @dcDev run --rm --no-deps web sh -c "npm run lint && npm run typecheck && npm test"
