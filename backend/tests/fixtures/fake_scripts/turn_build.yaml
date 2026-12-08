@@ -1,0 +1,18 @@
+# M5: a build turn end to end (intake -> one executor task -> summary).
+name: turn_build
+roles:
+  small:
+    - say: "Fix the calculator"
+  intake:
+    - json: { type: bugfix, needs_plan: false, risk_tags: [], est_files: 1, hard: false, summary: "Fix add() in calc.py" }
+  open_executor:
+    - say: "Looking at calc.py first."
+      tools:
+        - { name: read_file, args: { path: "calc.py" } }
+    - say: "add() subtracts. Fixing it."
+      tools:
+        - { name: str_replace, args: { path: "calc.py", old_str: "return a - b", new_str: "return a + b" } }
+    - tools:
+        - { name: run_tests, args: {} }
+    - tools:
+        - { name: finish, args: { status: done, summary: "Fixed add() in calc.py; the tests pass." } }

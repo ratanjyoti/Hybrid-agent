@@ -94,6 +94,13 @@ class EmittedEvent:
     payload: dict[str, Any]
 
 
+@dataclass(frozen=True)
+class StagedEvent:
+    seq: int
+    type: str
+    payload: Any
+
+
 class EventSink(Protocol):
     async def emit(self, event_type: str, payload: dict[str, Any]) -> int: ...
 
@@ -129,31 +136,40 @@ class EventWriter:
             self._redis = get_redis()
         return self._redis
 
-    async def emit(self, event_type: str, payload: dict[str, Any]) -> int:
+    async def stage(self, db: AsyncSession, event_type: str, payload: dict[str, Any]) -> StagedEvent:
+        """Add the event to the caller's transaction (commit, then `publish`). Used when the event must commit
+        together with other rows, such as the user message and its job."""
         check_contract(event_type, payload)
         data = jsonable(payload)
+        seq = (
+            await db.execute(
+                update(SessionRow)
+                .where(SessionRow.id == self.session_id)
+                .values(last_seq=SessionRow.last_seq + 1)
+                .returning(SessionRow.last_seq)
+            )
+        ).scalar_one()
+        db.add(Event(session_id=self.session_id, seq=seq, type=event_type, payload=data))
+        return StagedEvent(int(seq), event_type, data)
+
+    async def publish(self, event: StagedEvent) -> None:
+        try:
+            await self.redis.publish(
+                channel(self.session_id),
+                json.dumps(
+                    {"seq": event.seq, "type": event.type, "payload": event.payload}, separators=(",", ":")
+                ),
+            )
+        except Exception as exc:  # the table is the source of truth; SSE replays from it
+            log.warning("events.publish_failed", session_id=self.session_id, error_type=type(exc).__name__)
+
+    async def emit(self, event_type: str, payload: dict[str, Any]) -> int:
         async with self._lock:
             async with self.sessionmaker() as db:
-                seq = (
-                    await db.execute(
-                        update(SessionRow)
-                        .where(SessionRow.id == self.session_id)
-                        .values(last_seq=SessionRow.last_seq + 1)
-                        .returning(SessionRow.last_seq)
-                    )
-                ).scalar_one()
-                db.add(Event(session_id=self.session_id, seq=seq, type=event_type, payload=data))
+                staged = await self.stage(db, event_type, payload)
                 await db.commit()
-            try:
-                await self.redis.publish(
-                    channel(self.session_id),
-                    json.dumps({"seq": seq, "type": event_type, "payload": data}, separators=(",", ":")),
-                )
-            except Exception as exc:  # the table is the source of truth; SSE replays from it
-                log.warning(
-                    "events.publish_failed", session_id=self.session_id, error_type=type(exc).__name__
-                )
-        return int(seq)
+            await self.publish(staged)
+        return staged.seq
 
 
 class MemoryEventSink:

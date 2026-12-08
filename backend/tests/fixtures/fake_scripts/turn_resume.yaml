@@ -1,0 +1,14 @@
+# M5: a run that is interrupted during the first command, then resumed.
+name: turn_resume
+roles:
+  intake:
+    - json: { type: bugfix, needs_plan: false, risk_tags: [], est_files: 1, hard: false, summary: "Fix add() after a restart" }
+  open_executor:
+    - say: "Preparing."
+      tools: [ { name: bash, args: { command: "sleep 3; echo prepared", timeout_s: 60 } } ]
+    - tools:
+        - { name: read_file, args: { path: "calc.py" } }
+    - tools:
+        - { name: str_replace, args: { path: "calc.py", old_str: "return a - b", new_str: "return a + b" } }
+    - tools:
+        - { name: finish, args: { status: done, summary: "Fixed add()." } }

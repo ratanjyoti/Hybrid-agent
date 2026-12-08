@@ -1,0 +1,12 @@
+# M5: an ask turn (read-only tools, a text answer ends the run).
+name: turn_ask
+roles:
+  small:
+    - say: "What calc does"
+  intake:
+    - json: { type: question, needs_plan: false, risk_tags: [], est_files: 0, hard: false, summary: "Explain calc.py" }
+  ask:
+    - say: "Let me read the code."
+      tools:
+        - { name: read_file, args: { path: "calc.py" } }
+    - say: "calc.py defines add() and mul() (calc.py:1, calc.py:5)."

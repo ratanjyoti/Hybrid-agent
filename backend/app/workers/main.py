@@ -103,13 +103,27 @@ async def _liveness(stop: asyncio.Event) -> None:
             await asyncio.wait_for(stop.wait(), timeout=LIVENESS_EVERY_S)
 
 
+async def announce_interrupted(rows: list[tuple[str, str | None]]) -> None:
+    """Tell open browsers that these sessions were interrupted (the janitor already set their status)."""
+    from app.events.writer import EventWriter
+
+    for session_id in {sid for _, sid in rows if sid}:
+        try:
+            await EventWriter(session_id).emit(
+                "session.status", {"status": "interrupted", "reason": queue.INTERRUPTED_REASON}
+            )
+        except Exception as exc:
+            log.warning("worker.announce_failed", session_id=session_id, error_type=type(exc).__name__)
+
+
 async def _janitor(stop: asyncio.Event) -> None:
     while not stop.is_set():
         try:
             async with get_sessionmaker()() as db:
-                stale = await queue.janitor(db)
+                stale = await queue.interrupt_stale(db)
             if stale:
-                log.warning("janitor.interrupted_jobs", job_ids=stale)
+                log.warning("janitor.interrupted_jobs", job_ids=[j for j, _ in stale])
+                await announce_interrupted(stale)
         except Exception as exc:
             log.warning("janitor.error", error_type=type(exc).__name__)
         with contextlib.suppress(TimeoutError):
@@ -147,6 +161,13 @@ async def main() -> None:
     from app.workers.startup import on_worker_start
 
     await on_worker_start()
+    # Jobs this host was running before a restart or crash cannot still be running: interrupt them now instead of
+    # waiting for the janitor (the container hostname survives `docker compose restart`).
+    async with get_sessionmaker()() as db:
+        leftover = await queue.interrupt_worker(db, f"{socket.gethostname()}:")
+    if leftover:
+        log.warning("worker.interrupted_leftover_jobs", job_ids=[j for j, _ in leftover])
+        await announce_interrupted(leftover)
     log.info("worker.start", worker_id=worker_id, concurrency=settings.WORKER_CONCURRENCY)
     tasks: list[asyncio.Task[Any]] = [
         asyncio.create_task(_slot(worker_id, stop)) for _ in range(settings.WORKER_CONCURRENCY)
@@ -159,6 +180,14 @@ async def main() -> None:
     for t in tasks:
         t.cancel()
     await asyncio.gather(*tasks, return_exceptions=True)
+    try:
+        async with get_sessionmaker()() as db:
+            stopped = await queue.interrupt_worker(db, worker_id)
+        if stopped:
+            log.warning("worker.interrupted_jobs", job_ids=[j for j, _ in stopped])
+            await announce_interrupted(stopped)
+    except Exception as exc:
+        log.warning("worker.interrupt_failed", error_type=type(exc).__name__)
     log.info("worker.stop")
 
 

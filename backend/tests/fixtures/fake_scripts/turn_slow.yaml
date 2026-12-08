@@ -1,0 +1,8 @@
+# M5: a long command, for the stop check.
+name: turn_slow
+roles:
+  intake:
+    - json: { type: bugfix, needs_plan: false, risk_tags: [], est_files: 1, hard: false, summary: "Slow task" }
+  open_executor:
+    - say: "Running the long command."
+      tools: [ { name: bash, args: { command: "sleep 100; echo never", timeout_s: 300 } } ]

@@ -238,7 +238,7 @@ async def executor_loop(state: RunState, deps: LoopDeps) -> Outcome:
             )
 
         if not result.tool_calls:
-            if state.nudged or not state.tools:
+            if state.nudged or not any(t["function"]["name"] == "finish" for t in state.tools):
                 return Outcome(OutcomeKind.FINISHED, summary=text)
             state.nudged = True
             state.messages.append({"role": "user", "content": NUDGE})

@@ -1,0 +1,6 @@
+# M5: intake output that never matches the schema (one repair call, then invalid_model_output).
+name: turn_badjson
+roles:
+  intake:
+    - say: "I think this is a bug fix."
+    - say: "{\"type\": \"not-a-type\"}"

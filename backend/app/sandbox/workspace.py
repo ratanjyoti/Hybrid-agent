@@ -245,6 +245,14 @@ class Workspace:
         await self._git(c, f"branch -D {q(branch_name(session_id))}", check=False)
         await self.m.sh(c, f"rm -rf {q(path)}; git -C {REPO} worktree prune", workdir=WORKSPACE, check=False)
 
+    async def drop_session(self, session_id: str) -> None:
+        """Remove a deleted session's worktree and branch, from a short-lived maintenance container."""
+        c = await self._import_container(network="none")
+        try:
+            await self.remove_worktree(c, session_id)
+        finally:
+            await self.close_import_container()
+
     # ------------------------------------------------------------------ checkpoints
     async def checkpoint(self, c: Container, session_id: str, message: str) -> str | None:
         """Commit everything in the worktree. Returns the new commit, or None when nothing changed."""

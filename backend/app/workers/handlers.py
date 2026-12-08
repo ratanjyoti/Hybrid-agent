@@ -126,3 +126,29 @@ async def delete_project_volume(job: ClaimedJob) -> None:
         return
     removed = await get_manager().remove_volume(volume)
     log.info("project.volume_deleted", volume=volume, removed=removed)
+
+
+@handler("run_session_turn")
+async def session_turn(job: ClaimedJob) -> None:
+    from app.agent import session_turn as turns
+
+    result = await turns.run_session_turn(job.payload)
+    if result.status == "stopped":
+        raise JobCancelled
+
+
+@handler("cleanup_session")
+async def cleanup_session(job: ClaimedJob) -> None:
+    """Remove a deleted session's sandbox container, worktree and branch."""
+    from app.sandbox.manager import session_container_name
+
+    session_id = str(job.payload["session_id"])
+    project_id = str(job.payload["project_id"])
+    manager = get_manager()
+    await manager.remove_container(session_container_name(session_id))
+    async with get_sessionmaker()() as db:
+        project = await db.get(Project, project_id)
+    if project is None or project.status != "ready":
+        return
+    await Workspace(manager, project_id).drop_session(session_id)
+    log.info("session.cleaned", session_id=session_id)

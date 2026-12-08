@@ -1,0 +1,10 @@
+# M5: a command the policy marks "ask" (git push) waits for the user's approval.
+name: turn_approval
+roles:
+  intake:
+    - json: { type: devops, needs_plan: false, risk_tags: [], est_files: 0, hard: false, summary: "Push the branch" }
+  open_executor:
+    - say: "Pushing the branch."
+      tools: [ { name: bash, args: { command: "git push origin HEAD", timeout_s: 60 } } ]
+    - tools:
+        - { name: finish, args: { status: done, summary: "Tried to push." } }

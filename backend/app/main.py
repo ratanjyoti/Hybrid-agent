@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import APIRouter, FastAPI
 
-from app.api import auth, health, projects
+from app.api import auth, health, projects, sessions
 from app.api.middleware import RequestContextMiddleware
 from app.core.bootstrap import ensure_admin
 from app.core.errors import install_error_handlers
@@ -38,6 +38,7 @@ def build_api_router() -> APIRouter:
     api.include_router(health.router)
     api.include_router(auth.router)
     api.include_router(projects.router)
+    api.include_router(sessions.router)
     return api
 
 

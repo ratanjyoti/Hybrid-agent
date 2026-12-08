@@ -152,14 +152,15 @@ async def cancel_session_jobs(db: AsyncSession, session_id: str) -> int:
     return int(getattr(result, "rowcount", 0) or 0)
 
 
-async def janitor(db: AsyncSession, now: datetime | None = None) -> list[str]:
-    """Mark running jobs without a heartbeat for STALE_AFTER as interrupted; their sessions become interrupted."""
-    cutoff = (now or datetime.now(UTC)) - STALE_AFTER
+INTERRUPTED_REASON = "The agent was interrupted (server restart)"
+
+
+async def _interrupt(db: AsyncSession, *conditions: Any, reason: str) -> list[tuple[str, str | None]]:
     rows = (
         await db.execute(
             update(Job)
-            .where(Job.status == "running", Job.heartbeat_at < cutoff)
-            .values(status="interrupted", finished_at=datetime.now(UTC), last_error="no heartbeat")
+            .where(Job.status == "running", *conditions)
+            .values(status="interrupted", finished_at=datetime.now(UTC), last_error=reason)
             .returning(Job.id, Job.session_id)
         )
     ).all()
@@ -168,7 +169,22 @@ async def janitor(db: AsyncSession, now: datetime | None = None) -> list[str]:
         await db.execute(
             update(Session)
             .where(Session.id.in_(session_ids), Session.status.in_(["running", "waiting_approval"]))
-            .values(status="interrupted", status_reason="The agent was interrupted (server restart)")
+            .values(status="interrupted", status_reason=INTERRUPTED_REASON)
         )
     await db.commit()
-    return [r.id for r in rows]
+    return [(r.id, r.session_id) for r in rows]
+
+
+async def interrupt_stale(db: AsyncSession, now: datetime | None = None) -> list[tuple[str, str | None]]:
+    """Mark running jobs without a heartbeat for STALE_AFTER as interrupted; their sessions become interrupted."""
+    cutoff = (now or datetime.now(UTC)) - STALE_AFTER
+    return await _interrupt(db, Job.heartbeat_at < cutoff, reason="no heartbeat")
+
+
+async def interrupt_worker(db: AsyncSession, worker_prefix: str) -> list[tuple[str, str | None]]:
+    """Mark the running jobs of a worker (`host:` prefix at start-up, `host:pid` at shutdown) as interrupted."""
+    return await _interrupt(db, Job.locked_by.startswith(worker_prefix), reason="worker restarted")
+
+
+async def janitor(db: AsyncSession, now: datetime | None = None) -> list[str]:
+    return [job_id for job_id, _ in await interrupt_stale(db, now)]

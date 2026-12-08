@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import json
 import random
+import secrets
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -241,7 +242,9 @@ def parse_tool_calls(raw_calls: list[Any] | None) -> list[ToolCall]:
         fn = c.get("function") if isinstance(c, dict) else getattr(c, "function", None)
         name = (fn.get("name") if isinstance(fn, dict) else getattr(fn, "name", None)) or ""
         arguments = (fn.get("arguments") if isinstance(fn, dict) else getattr(fn, "arguments", None)) or ""
-        cid = (c.get("id") if isinstance(c, dict) else getattr(c, "id", None)) or f"call_{i}"
+        cid = (
+            c.get("id") if isinstance(c, dict) else getattr(c, "id", None)
+        ) or f"call_{secrets.token_hex(6)}_{i}"
         args: dict[str, Any] | None = None
         error: str | None = None
         try:
@@ -411,7 +414,7 @@ class ModelClient:
         n = sum(1 for m in req.messages if m.get("role") == "assistant")
         raw_calls = [
             {
-                "id": f"call_{n}_{i}",
+                "id": f"call_{req.run_key[-6:].lower() or 'fake'}_{n}_{i}",  # unique per run, like real IDs
                 "type": "function",
                 "function": {"name": c.name, "arguments": c.arguments},
             }

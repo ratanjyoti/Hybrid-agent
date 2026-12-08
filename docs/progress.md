@@ -3,7 +3,7 @@
 Source of truth: `project_development_plan.md`. This log says where the build stands so any agent can continue.
 
 ## Current state (2026-12-08)
-- **M0 to M4 done** (acceptance checks passed, see log). **Current milestone: M5 Session flow and streaming.**
+- **M0 to M5 done** (acceptance checks passed, see log). **Current milestone: M6 Frontend core.**
 - M3 live smoke tests are written but not run: no provider API key is set in `.env` yet (see open questions).
 - Docker Desktop's engine crashed during the first `docker compose build` (drive C: had ~3.5 GB free; Docker's data
   disk lived on C:). **Resolved 2026-12-08: Docker's data disk now lives on E:** (owner's choice), see below.
@@ -14,7 +14,7 @@ Source of truth: `project_development_plan.md`. This log says where the build st
 - [x] M2 Sandbox and workspaces
 - [x] M3 LLM layer and registry (live smoke tests open until a key is set)
 - [x] M4 Agent loop and tools
-- [ ] M5 Session flow and streaming
+- [x] M5 Session flow and streaming
 - [ ] M6 Frontend core
 - [ ] M7 Planner, tasks, verifier, router, escalation, review
 - [ ] M8 Cost, usage, models and routing UI
@@ -98,6 +98,12 @@ Source of truth: `project_development_plan.md`. This log says where the build st
   `app/events/writer.py` (`EventWriter`: per-session seq from `sessions.last_seq`, stored then published on Redis
   `session:<id>`; payloads are checked against `EVENT_FIELDS`). The tool runtime takes an `approve` hook for policy
   "ask" commands (refused until M5 connects it) and a `cancel` event (the stop button kills the process group).
+- Sessions (M5): `app/api/sessions.py` (CRUD, messages, stop, resume, SSE, transcript, approvals) and
+  `app/agent/session_turn.py` (job `run_session_turn`: sandbox + worktree, title, intake, ask run or one task,
+  summary). `app/agent/control.py` holds the stop flag (`cancel:<session_id>`) and the approval gate. The planner path
+  goes where `_turn()` says "M7". ADR 0004 lists the decisions (resume semantics, busy rule, SSE details).
+- Demo scripts with a `match` must not anchor with `^`: the intake prompt starts with a project header, so the user's
+  text is not at the start of the request.
 - Test scenarios use `[fake:<name>]` in the task text and scripts from `backend/tests/fixtures/fake_scripts/`. The
   sandbox image has no pytest: scenario projects use `python -m unittest` via `.agent/agent.yaml`.
 - Docker Compose reads `KEY=   # comment` as the value `# comment`. Keep comments for empty values on their own line;
@@ -314,3 +320,45 @@ Acceptance (commands and results):
   budget stop with `budget_reached`, stop before and during a call, no model, context -> compaction -> E6, loop),
   loop detector, test-output parsing, coalescing, contract checks, layout, compaction, schemas.
 - No sandbox containers or `ca_ws_` volumes left after the run.
+
+### 2026-12-08: M5 Session flow and streaming
+Built:
+- `app/api/sessions.py`: `GET/POST /projects/{id}/sessions` (create with the first message), `GET /sessions?query=`
+  (title search, `ILIKE` with escaping, trigram index), `GET/PATCH/DELETE /sessions/{id}`, `POST /sessions/{id}/messages`
+  (202, `Idempotency-Key`, `/plan /build /ask` and `@file` mentions parsed, 409 `session_busy`),
+  `GET /sessions/{id}/messages` (paged), `/transcript?after_seq=` (events reduced to UI items, `app/events/transcript.py`),
+  `/tasks`, `POST /sessions/{id}/stop`, `/resume`, `POST /approvals/{id}`, and `GET /sessions/{id}/events` (SSE:
+  replay from the table, then the Redis channel, gap fill, `Last-Event-ID` or `?after=`, 15 s heartbeat).
+- `app/agent/session_turn.py`: the `run_session_turn` job (see notes); `app/agent/control.py` (stop, approvals);
+  `app/agent/slash.py`; job `cleanup_session` removes a deleted session's container, worktree and branch.
+- Worker: running jobs are marked `interrupted` at shutdown and at start-up, with a `session.status` event (also after
+  the janitor). `EventWriter.stage()` lets `message.created` commit with the message and its job.
+- ADR 0004 records the decisions.
+
+Acceptance (commands and results):
+- `docker compose run --rm -v <backend>:/app worker sh -c "ruff check . && mypy && pytest -q --cov=app"` -> All checks
+  passed; mypy: no issues in 67 files; **202 passed, 12 deselected (live) in 167 s**; total coverage **90 %**.
+- `tests/integration/test_session_flow.py` (real uvicorn server for SSE, in-process worker loop with the real
+  `run_job` and handlers, real sandbox, FakeModel):
+  - post a message -> the stream delivers `message.created`, `session.status`, `routing.decision`, `task.status`,
+    `run.started`, deltas, tool events, `file.changed`, `run.completed`, `session.summary`, `session.status idle`;
+    disconnect after the first `tool.started`, reconnect with `Last-Event-ID` -> ids gap-free from 1 and identical to
+    the stored events; a heartbeat arrives on an idle stream; follow-up message in ask mode answers from the same
+    worktree; the transcript ends with the assistant answer.
+  - stop during `sleep 100` -> `session.status stopped` **in under 2 s** (asserted), task `cancelled`, job
+    `cancelled`, `tool.completed` status `cancelled`; the next message runs normally.
+  - worker dies mid-run (job task killed) -> janitor marks the job and the session `interrupted` and emits the event;
+    `POST /resume` -> the same task finishes (attempts 2), runs: `interrupted` then `finished`, `calc.py` fixed; a
+    second resume is refused (409 `not_resumable`).
+  - `git push` (policy "ask") -> `approval.requested`, session `waiting_approval`, `pending_approvals` in the
+    session detail; allow for the session -> the command runs; statuses running -> waiting_approval -> running ->
+    idle; the same command in the next turn runs without asking. Stop while waiting -> approval `expired`.
+  - intake output that never matches the schema -> one repair call, then error `invalid_model_output`, session failed.
+  - endpoints: project not ready 409, bad `@mention` 422, idempotent message (same key -> same message and job),
+    paging, busy 409, stop of a queued turn, empty `/plan` 400, rename, policy change, search (and `100%_` matches
+    nothing), delete -> 404 and the sandbox container removed by `cleanup_session`.
+- Manual check on the running stack (fake mode, a temporary demo script): a turn running `sleep 15`;
+  `docker compose restart worker` -> the session was `interrupted` 3 s later (worker log: `worker.interrupted_jobs`);
+  `POST /resume` -> 202, the task passed on attempt 2, `finished-sleep` in the output. The stream through the Caddy
+  proxy (`flush_interval -1`) delivered replayed events in 0.02 s with `X-Accel-Buffering: no`. Test data, the demo
+  script and the session containers were removed afterwards.
