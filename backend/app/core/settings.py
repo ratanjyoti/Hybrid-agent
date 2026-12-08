@@ -8,7 +8,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
@@ -25,6 +25,16 @@ PROVIDER_KEY_ENVS = (
     "FIREWORKS_API_KEY",
     "DEEPSEEK_API_KEY",
 )
+
+
+def env_value(value: str | None) -> str:
+    """An env value without a stray inline comment.
+
+    Docker Compose reads `KEY=   # comment` (an empty value followed by a comment) as the value "# comment".
+    Such a value means "not set". Other values are returned unchanged.
+    """
+    v = value or ""
+    return "" if v.strip().startswith("#") else v
 
 
 class Settings(BaseSettings):
@@ -72,6 +82,13 @@ class Settings(BaseSettings):
     SANDBOX_IDLE_MINUTES: int = 30
     MAX_UPLOAD_MB: int = 200
     UPLOAD_DIR: Path = Path("/data/uploads")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_inline_comments(cls, data: object) -> object:
+        if isinstance(data, dict):
+            return {k: env_value(v) if isinstance(v, str) else v for k, v in data.items()}
+        return data
 
     @field_validator("LOG_LEVEL")
     @classmethod

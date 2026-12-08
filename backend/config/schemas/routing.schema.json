@@ -1,0 +1,400 @@
+{
+  "$defs": {
+    "Budget": {
+      "additionalProperties": false,
+      "properties": {
+        "max_attempts": {
+          "exclusiveMinimum": 0,
+          "title": "Max Attempts",
+          "type": "integer"
+        },
+        "max_steps": {
+          "exclusiveMinimum": 0,
+          "title": "Max Steps",
+          "type": "integer"
+        },
+        "max_usd": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "Max Usd"
+        }
+      },
+      "required": [
+        "max_steps",
+        "max_attempts",
+        "max_usd"
+      ],
+      "title": "Budget",
+      "type": "object"
+    },
+    "RoutingDefaults": {
+      "additionalProperties": false,
+      "properties": {
+        "compaction_at": {
+          "exclusiveMaximum": 1,
+          "exclusiveMinimum": 0,
+          "title": "Compaction At",
+          "type": "number"
+        },
+        "escalate_context_at": {
+          "exclusiveMaximum": 1,
+          "exclusiveMinimum": 0,
+          "title": "Escalate Context At",
+          "type": "number"
+        },
+        "frontier_budget": {
+          "$ref": "#/$defs/Budget"
+        },
+        "loop_repeat_threshold": {
+          "exclusiveMinimum": 1,
+          "title": "Loop Repeat Threshold",
+          "type": "integer"
+        },
+        "no_progress_steps": {
+          "exclusiveMinimum": 0,
+          "title": "No Progress Steps",
+          "type": "integer"
+        },
+        "open_budget": {
+          "$ref": "#/$defs/Budget"
+        },
+        "review_diff_lines_over": {
+          "exclusiveMinimum": 0,
+          "title": "Review Diff Lines Over",
+          "type": "integer"
+        },
+        "review_sample_rate": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Review Sample Rate",
+          "type": "number"
+        },
+        "small_budget": {
+          "$ref": "#/$defs/Budget"
+        },
+        "tool_parse_errors_window": {
+          "$ref": "#/$defs/ToolParseWindow"
+        }
+      },
+      "required": [
+        "open_budget",
+        "frontier_budget",
+        "small_budget",
+        "review_sample_rate",
+        "review_diff_lines_over",
+        "compaction_at",
+        "escalate_context_at",
+        "loop_repeat_threshold",
+        "no_progress_steps",
+        "tool_parse_errors_window"
+      ],
+      "title": "RoutingDefaults",
+      "type": "object"
+    },
+    "Rule": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_\\-]*$",
+          "title": "Id",
+          "type": "string"
+        },
+        "then": {
+          "$ref": "#/$defs/Then"
+        },
+        "when": {
+          "$ref": "#/$defs/When"
+        }
+      },
+      "required": [
+        "id",
+        "when",
+        "then"
+      ],
+      "title": "Rule",
+      "type": "object"
+    },
+    "Then": {
+      "additionalProperties": false,
+      "properties": {
+        "budget": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Budget"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "review": {
+          "anyOf": [
+            {
+              "enum": [
+                "required",
+                "sampled",
+                "none"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Review"
+        },
+        "role": {
+          "enum": [
+            "intake",
+            "planner",
+            "reviewer",
+            "frontier_executor",
+            "devops_executor",
+            "open_executor",
+            "small",
+            "ask",
+            "rescue"
+          ],
+          "title": "Role",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role"
+      ],
+      "title": "Then",
+      "type": "object"
+    },
+    "ToolParseWindow": {
+      "additionalProperties": false,
+      "properties": {
+        "errors": {
+          "exclusiveMinimum": 0,
+          "title": "Errors",
+          "type": "integer"
+        },
+        "steps": {
+          "exclusiveMinimum": 0,
+          "title": "Steps",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "errors",
+        "steps"
+      ],
+      "title": "ToolParseWindow",
+      "type": "object"
+    },
+    "When": {
+      "additionalProperties": false,
+      "properties": {
+        "any": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/When"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Any"
+        },
+        "attempts_gte": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Attempts Gte"
+        },
+        "context_tokens_gt": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Context Tokens Gt"
+        },
+        "cross_module": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cross Module"
+        },
+        "est_files_gt": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Est Files Gt"
+        },
+        "hard": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Hard"
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "enum": [
+                "ask",
+                "plan",
+                "build"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mode"
+        },
+        "needs_plan": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Needs Plan"
+        },
+        "policy": {
+          "anyOf": [
+            {
+              "enum": [
+                "auto",
+                "frontier_only",
+                "open_only"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Policy"
+        },
+        "risk_any": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Risk Any"
+        },
+        "stage": {
+          "anyOf": [
+            {
+              "enum": [
+                "plan",
+                "execute",
+                "review"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Stage"
+        },
+        "type_in": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Type In"
+        }
+      },
+      "title": "When",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "defaults": {
+      "$ref": "#/$defs/RoutingDefaults"
+    },
+    "rules": {
+      "items": {
+        "$ref": "#/$defs/Rule"
+      },
+      "minItems": 1,
+      "title": "Rules",
+      "type": "array"
+    },
+    "version": {
+      "const": 1,
+      "title": "Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "version",
+    "rules",
+    "defaults"
+  ],
+  "title": "RoutingFile",
+  "type": "object"
+}

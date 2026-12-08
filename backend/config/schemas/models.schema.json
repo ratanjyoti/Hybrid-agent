@@ -1,0 +1,486 @@
+{
+  "$defs": {
+    "Endpoint": {
+      "additionalProperties": false,
+      "properties": {
+        "api_base": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Api Base"
+        },
+        "data_training": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "const": "unknown",
+              "type": "string"
+            }
+          ],
+          "default": "unknown",
+          "title": "Data Training"
+        },
+        "extra_body": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Extra Body"
+        },
+        "id": {
+          "pattern": "^[a-z0-9][a-z0-9.\\-]*$",
+          "title": "Id",
+          "type": "string"
+        },
+        "key_env": {
+          "default": "",
+          "title": "Key Env",
+          "type": "string"
+        },
+        "litellm_model": {
+          "minLength": 3,
+          "title": "Litellm Model",
+          "type": "string"
+        },
+        "long_context_price": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LongContextPrice"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "params": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Params"
+        },
+        "price": {
+          "$ref": "#/$defs/Price"
+        },
+        "prompt_includes_cache": {
+          "default": true,
+          "title": "Prompt Includes Cache",
+          "type": "boolean"
+        },
+        "reference_price": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Price"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "rpm": {
+          "default": 60,
+          "exclusiveMinimum": 0,
+          "title": "Rpm",
+          "type": "integer"
+        },
+        "terms": {
+          "default": "commercial",
+          "enum": [
+            "commercial",
+            "trial"
+          ],
+          "title": "Terms",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "litellm_model",
+        "price"
+      ],
+      "title": "Endpoint",
+      "type": "object"
+    },
+    "LongContextPrice": {
+      "additionalProperties": false,
+      "properties": {
+        "above_tokens": {
+          "exclusiveMinimum": 0,
+          "title": "Above Tokens",
+          "type": "integer"
+        },
+        "cache_read": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "default": "0",
+          "title": "Cache Read"
+        },
+        "cache_write": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "default": "0",
+          "title": "Cache Write"
+        },
+        "input": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "Input"
+        },
+        "output": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "Output"
+        }
+      },
+      "required": [
+        "input",
+        "output",
+        "above_tokens"
+      ],
+      "title": "LongContextPrice",
+      "type": "object"
+    },
+    "ModelSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "context": {
+          "exclusiveMinimum": 0,
+          "title": "Context",
+          "type": "integer"
+        },
+        "display_name": {
+          "title": "Display Name",
+          "type": "string"
+        },
+        "effective_context": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Effective Context"
+        },
+        "endpoints": {
+          "items": {
+            "$ref": "#/$defs/Endpoint"
+          },
+          "minItems": 1,
+          "title": "Endpoints",
+          "type": "array"
+        },
+        "fake": {
+          "default": false,
+          "title": "Fake",
+          "type": "boolean"
+        },
+        "licence": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Licence"
+        },
+        "max_output": {
+          "default": 8000,
+          "exclusiveMinimum": 0,
+          "title": "Max Output",
+          "type": "integer"
+        },
+        "quirks": {
+          "$ref": "#/$defs/Quirks",
+          "default": {
+            "keep_thinking_blocks": false,
+            "no_forced_tool_choice": false,
+            "no_sampling_params": false,
+            "reasoning_field": null,
+            "send_back_reasoning": false
+          }
+        },
+        "rescue_only": {
+          "default": false,
+          "title": "Rescue Only",
+          "type": "boolean"
+        },
+        "supports": {
+          "$ref": "#/$defs/Supports",
+          "default": {
+            "parallel_tools": true,
+            "prompt_cache": "auto",
+            "tools": true,
+            "vision": false
+          }
+        },
+        "tier": {
+          "enum": [
+            "frontier",
+            "open",
+            "small"
+          ],
+          "title": "Tier",
+          "type": "string"
+        }
+      },
+      "required": [
+        "display_name",
+        "tier",
+        "context",
+        "endpoints"
+      ],
+      "title": "ModelSpec",
+      "type": "object"
+    },
+    "Price": {
+      "additionalProperties": false,
+      "description": "USD per 1M tokens.",
+      "properties": {
+        "cache_read": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "default": "0",
+          "title": "Cache Read"
+        },
+        "cache_write": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "default": "0",
+          "title": "Cache Write"
+        },
+        "input": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "Input"
+        },
+        "output": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "Output"
+        }
+      },
+      "required": [
+        "input",
+        "output"
+      ],
+      "title": "Price",
+      "type": "object"
+    },
+    "Quirks": {
+      "additionalProperties": false,
+      "properties": {
+        "keep_thinking_blocks": {
+          "default": false,
+          "title": "Keep Thinking Blocks",
+          "type": "boolean"
+        },
+        "no_forced_tool_choice": {
+          "default": false,
+          "title": "No Forced Tool Choice",
+          "type": "boolean"
+        },
+        "no_sampling_params": {
+          "default": false,
+          "title": "No Sampling Params",
+          "type": "boolean"
+        },
+        "reasoning_field": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reasoning Field"
+        },
+        "send_back_reasoning": {
+          "default": false,
+          "title": "Send Back Reasoning",
+          "type": "boolean"
+        }
+      },
+      "title": "Quirks",
+      "type": "object"
+    },
+    "Supports": {
+      "additionalProperties": false,
+      "properties": {
+        "parallel_tools": {
+          "default": true,
+          "title": "Parallel Tools",
+          "type": "boolean"
+        },
+        "prompt_cache": {
+          "default": "auto",
+          "enum": [
+            "explicit",
+            "auto",
+            "none"
+          ],
+          "title": "Prompt Cache",
+          "type": "string"
+        },
+        "tools": {
+          "default": true,
+          "title": "Tools",
+          "type": "boolean"
+        },
+        "vision": {
+          "default": false,
+          "title": "Vision",
+          "type": "boolean"
+        }
+      },
+      "title": "Supports",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "models": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ModelSpec"
+      },
+      "title": "Models",
+      "type": "object"
+    },
+    "role_bindings": {
+      "additionalProperties": {
+        "additionalProperties": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "propertyNames": {
+          "enum": [
+            "intake",
+            "planner",
+            "reviewer",
+            "frontier_executor",
+            "devops_executor",
+            "open_executor",
+            "small",
+            "ask",
+            "rescue"
+          ]
+        },
+        "type": "object"
+      },
+      "title": "Role Bindings",
+      "type": "object"
+    },
+    "verified_at": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Verified At"
+    },
+    "version": {
+      "const": 1,
+      "title": "Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "version",
+    "models",
+    "role_bindings"
+  ],
+  "title": "RegistryFile",
+  "type": "object"
+}

@@ -70,6 +70,10 @@ markers = [
     "integration: needs the database and redis",
 ]
 addopts = "-m 'not live'"
+filterwarnings = [
+    # LiteLLM 1.112 reads pydantic fields on instances; harmless until pydantic 3
+    "ignore:Accessing the 'model_:DeprecationWarning:litellm",
+]
 
 [tool.coverage.run]
 source = ["app"]

@@ -35,6 +35,9 @@ os.environ["AUTH_MODE"] = "password"
 os.environ["APP_PORT"] = "3400"
 os.environ["APP_ORIGIN"] = ""
 os.environ["UPLOAD_DIR"] = "/tmp/ca-test-uploads"
+os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = (
+    "True"  # never fetch LiteLLM's price table from the network in tests
+)
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 ORIGIN = "http://localhost:3400"

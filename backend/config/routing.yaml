@@ -1,0 +1,37 @@
+# Routing policy (plan section 5.3, schema in backend/config/schemas/routing.schema.json).
+# Rules are evaluated top to bottom; the first match wins. The rule id is stored in routing_decisions.
+# All thresholds are starting assumptions; Phase 2 calibrates them from logged outcomes.
+version: 1
+rules:
+  - id: R1-plan
+    when: { type_in: [new_project, feature, refactor], needs_plan: true, stage: plan }
+    then: { role: planner }
+  - id: R2-risky
+    when: { risk_any: [auth, crypto, payments, migration, concurrency, public_api, security] }
+    then: { role: frontier_executor, review: required }
+  - id: R3-utility
+    when: { type_in: [docs, commit_message, summary, title] }
+    then: { role: small }
+  - id: R4-devops-hard
+    when: { type_in: [devops], hard: true }
+    then: { role: devops_executor }
+  - id: R5-hard
+    when: { any: [ { hard: true }, { est_files_gt: 8 }, { cross_module: true } ] }
+    then: { role: frontier_executor }
+  - id: R6-ask
+    when: { mode: ask }
+    then: { role: ask }
+  - id: R9-default
+    when: {}
+    then: { role: open_executor, budget: { max_steps: 40, max_attempts: 2, max_usd: 0.15 } }
+defaults:
+  open_budget: { max_steps: 40, max_attempts: 2, max_usd: 0.15 }
+  frontier_budget: { max_steps: 60, max_attempts: 2, max_usd: 1.50 }
+  small_budget: { max_steps: 10, max_attempts: 1, max_usd: 0.05 }
+  review_sample_rate: 0.10
+  review_diff_lines_over: 400
+  compaction_at: 0.70        # share of the model's effective context
+  escalate_context_at: 0.60  # after one compaction
+  loop_repeat_threshold: 3
+  no_progress_steps: 8
+  tool_parse_errors_window: { errors: 2, steps: 10 }

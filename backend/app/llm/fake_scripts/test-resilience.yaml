@@ -1,0 +1,17 @@
+# Test script: provider errors and a broken tool call, to exercise retries, fallback and parse-error counting.
+name: test-resilience
+match: "^TEST resilience"
+roles:
+  open_executor:
+    - error: rate_limit # raised once; the retry gets this step's content
+      say: "Reading."
+      tools:
+        - { name: read_file, args: { path: "README.md" } }
+      raw_tool_call: { name: read_file, arguments: "{not json" }
+    - tools:
+        - { name: finish, args: { status: done, summary: "ok" } }
+  frontier_executor:
+    - error: auth
+  intake:
+    - error: server_error
+      json: { type: bugfix, needs_plan: false, risk_tags: [], est_files: 1, hard: false, summary: "Fix it." }

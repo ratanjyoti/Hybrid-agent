@@ -1,0 +1,202 @@
+"""Registry service: model lookup and endpoint selection (plan section 5.2)."""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+
+from app.core.settings import Settings, env_value, get_settings
+from app.registry.schema import (
+    FRONTIER_ROLES,
+    Endpoint,
+    ModelSpec,
+    Price,
+    RegistryFile,
+    cached_registry_file,
+)
+
+
+@dataclass(frozen=True)
+class HealthState:
+    status: str = "unknown"  # unknown | ok | unhealthy | missing
+    unhealthy_until: datetime | None = None
+
+    def blocks(self, now: datetime) -> str | None:
+        if self.status == "missing":
+            return "not offered by the provider (discovery)"
+        if self.unhealthy_until is not None and self.unhealthy_until > now:
+            return "marked unhealthy"
+        return None
+
+
+@dataclass(frozen=True)
+class Selection:
+    role: str
+    profile: str
+    model_key: str
+    model: ModelSpec
+    endpoint: Endpoint
+    warning: str | None = None
+    skipped: tuple[tuple[str, str], ...] = ()  # (endpoint id, reason) passed over on the way
+
+
+@dataclass
+class Candidate:
+    model_key: str
+    endpoint: Endpoint
+    usable: bool
+    reason: str | None = None
+
+
+class NoModelAvailable(Exception):
+    def __init__(self, role: str, skipped: list[tuple[str, str]]) -> None:
+        self.role = role
+        self.skipped = skipped
+        detail = "; ".join(f"{eid}: {why}" for eid, why in skipped) or "no models bound"
+        super().__init__(f"No model available for role {role!r} ({detail})")
+
+
+@dataclass
+class Registry:
+    file: RegistryFile
+    settings: Settings
+    env: Mapping[str, str] = field(default_factory=lambda: os.environ)
+
+    # ------------------------------------------------------------ lookup
+    @property
+    def models(self) -> dict[str, ModelSpec]:
+        return self.file.models
+
+    def model(self, key: str) -> ModelSpec:
+        return self.file.models[key]
+
+    def endpoint(self, endpoint_id: str) -> tuple[str, ModelSpec, Endpoint]:
+        for key, model in self.file.models.items():
+            for ep in model.endpoints:
+                if ep.id == endpoint_id:
+                    return key, model, ep
+        raise KeyError(endpoint_id)
+
+    def all_endpoints(self) -> Iterable[tuple[str, ModelSpec, Endpoint]]:
+        for key, model in self.file.models.items():
+            for ep in model.endpoints:
+                yield key, model, ep
+
+    def active_profile(self, profile: str | None = None) -> str:
+        if self.settings.LLM_MODE == "fake":
+            return "fake"
+        return profile or self.settings.DEFAULT_PROFILE
+
+    def bindings(self, role: str, profile: str | None = None) -> list[str]:
+        prof = self.active_profile(profile)
+        own = self.file.role_bindings.get(prof, {})
+        if role in own:
+            return list(own[role])
+        return list(self.file.role_bindings["hybrid"][role])  # type: ignore[index]
+
+    def has_key(self, ep: Endpoint) -> bool:
+        return ep.is_fake or (bool(ep.key_env) and bool(env_value(self.env.get(ep.key_env)).strip()))
+
+    def key_for(self, ep: Endpoint) -> str | None:
+        if ep.is_fake or not ep.key_env:
+            return None
+        return env_value(self.env.get(ep.key_env)).strip() or None
+
+    def reference_price(self) -> Price | None:
+        key = self.settings.REFERENCE_MODEL
+        if key not in self.file.models:
+            return None
+        return self.file.models[key].endpoints[0].list_price
+
+    # ------------------------------------------------------------ selection
+    def skip_reason(
+        self,
+        ep: Endpoint,
+        health: Mapping[str, HealthState] | None = None,
+        now: datetime | None = None,
+    ) -> str | None:
+        s = self.settings
+        if self.settings.LLM_MODE == "fake" and not ep.is_fake:
+            return "demo mode uses the scripted models"
+        if not self.has_key(ep):
+            return f"{ep.key_env} is not set"
+        if s.CONFIDENTIAL_MODE and (ep.terms == "trial" or ep.data_training is not False):
+            return "blocked by confidential mode"
+        if not s.ALLOW_TRIAL_ENDPOINTS and ep.terms == "trial":
+            return "trial endpoints are disabled"
+        state = (health or {}).get(ep.id)
+        if state is not None:
+            blocked = state.blocks(now or datetime.now(UTC))
+            if blocked:
+                return blocked
+        return None
+
+    def candidates(
+        self, role: str, profile: str | None = None, health: Mapping[str, HealthState] | None = None
+    ) -> list[Candidate]:
+        out: list[Candidate] = []
+        for key in self.bindings(role, profile):
+            for ep in self.model(key).endpoints:
+                reason = self.skip_reason(ep, health)
+                out.append(Candidate(key, ep, reason is None, reason))
+        return out
+
+    def select(
+        self,
+        role: str,
+        profile: str | None = None,
+        *,
+        health: Mapping[str, HealthState] | None = None,
+        exclude: Iterable[str] = (),
+        only_model: str | None = None,
+        now: datetime | None = None,
+    ) -> Selection:
+        """Walk the role's models in order and each model's endpoints in order; the first usable one wins."""
+        prof = self.active_profile(profile)
+        excluded = set(exclude)
+        skipped: list[tuple[str, str]] = []
+        models = [only_model] if only_model else self.bindings(role, prof)
+        found = self._first_usable(models, health, excluded, skipped, now)
+        if found is not None:
+            key, ep = found
+            return Selection(role, prof, key, self.model(key), ep, None, tuple(skipped))
+        if role in FRONTIER_ROLES and only_model is None:
+            # Plan 5.2: frontier roles fall back to the best open model and the UI shows a warning.
+            found = self._first_usable(self.bindings("open_executor", prof), health, excluded, skipped, now)
+            if found is not None:
+                key, ep = found
+                warning = (
+                    f"No frontier model is available for {role}; using {self.model(key).display_name} instead. "
+                    "Add a frontier API key in .env for better results."
+                )
+                return Selection(role, prof, key, self.model(key), ep, warning, tuple(skipped))
+        raise NoModelAvailable(role, skipped)
+
+    def _first_usable(
+        self,
+        models: list[str],
+        health: Mapping[str, HealthState] | None,
+        excluded: set[str],
+        skipped: list[tuple[str, str]],
+        now: datetime | None,
+    ) -> tuple[str, Endpoint] | None:
+        for key in models:
+            for ep in self.model(key).endpoints:
+                if ep.id in excluded:
+                    skipped.append((ep.id, "failed in this request"))
+                    continue
+                reason = self.skip_reason(ep, health, now)
+                if reason is None:
+                    return key, ep
+                skipped.append((ep.id, reason))
+        return None
+
+
+def get_registry(settings: Settings | None = None) -> Registry:
+    s = settings or get_settings()
+    path = Path(s.MODELS_CONFIG)
+    file = cached_registry_file(str(path), path.stat().st_mtime)
+    return Registry(file=file, settings=s)

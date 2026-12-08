@@ -1,0 +1,21 @@
+# Default demo script (LLM_MODE=fake). Used when no other script's `match` fits the request.
+# Later milestones add scripts per demo scenario (bug fix, new feature, escalation, plan, review).
+name: default
+roles:
+  intake:
+    - json: { type: question, needs_plan: false, risk_tags: [], est_files: 0, hard: false, summary: "Answer a question about the project." }
+  small:
+    - say: "Demo session"
+  ask:
+    - say: "Let me look at the project first."
+      tools:
+        - { name: list_dir, args: { path: ".", depth: 2 } }
+    - say: "This is demo mode: answers come from a script, not a real model. Add an API key in .env and set LLM_MODE=live to use real models."
+  open_executor:
+    - say: "I'll start by looking at the project."
+      tools:
+        - { name: list_dir, args: { path: ".", depth: 2 } }
+    - tools:
+        - { name: finish, args: { status: done, summary: "Demo run finished without changes." } }
+  default:
+    - say: "Demo mode: this reply comes from a script."
