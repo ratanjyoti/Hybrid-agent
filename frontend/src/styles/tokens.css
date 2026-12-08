@@ -1,0 +1,66 @@
+/* Design tokens (plan section 7.8). Radix Colors scales: mauve neutral, violet accent, status colours.
+   Each scale ships light values on :root/.light and dark values on .dark, so toggling the `dark` class on <html>
+   switches every token. Text uses steps 11-12 only (contrast). */
+@import "@radix-ui/colors/mauve.css";
+@import "@radix-ui/colors/mauve-dark.css";
+@import "@radix-ui/colors/violet.css";
+@import "@radix-ui/colors/violet-dark.css";
+@import "@radix-ui/colors/grass.css";
+@import "@radix-ui/colors/grass-dark.css";
+@import "@radix-ui/colors/amber.css";
+@import "@radix-ui/colors/amber-dark.css";
+@import "@radix-ui/colors/tomato.css";
+@import "@radix-ui/colors/tomato-dark.css";
+@import "@radix-ui/colors/blue.css";
+@import "@radix-ui/colors/blue-dark.css";
+
+:root {
+  --bg: var(--mauve-1);
+  --surface: #ffffff;
+  --surface-2: var(--mauve-2);
+  --surface-3: var(--mauve-3);
+  --border: var(--mauve-6);
+  --border-strong: var(--mauve-7);
+  --text: var(--mauve-12);
+  --text-muted: var(--mauve-11);
+
+  /* Brand accent: change these to rebrand (decision D6). */
+  --accent: var(--violet-9);
+  --accent-hover: var(--violet-10);
+  --accent-text: var(--violet-11);
+  --accent-soft: var(--violet-3);
+  --accent-border: var(--violet-7);
+  --focus-ring: var(--violet-8);
+  --on-accent: #ffffff;
+
+  --success: var(--grass-9);
+  --success-text: var(--grass-11);
+  --success-soft: var(--grass-3);
+  --warning: var(--amber-9);
+  --warning-text: var(--amber-11);
+  --warning-soft: var(--amber-3);
+  --on-warning: var(--mauve-12);
+  --danger: var(--tomato-9);
+  --danger-text: var(--tomato-11);
+  --danger-soft: var(--tomato-3);
+  --info: var(--blue-9);
+  --info-text: var(--blue-11);
+  --info-soft: var(--blue-3);
+
+  --tier-frontier: var(--violet-9);
+  --tier-open: var(--grass-9);
+  --tier-small: var(--mauve-9);
+  --tier-fake: var(--blue-9);
+
+  --shadow-menu: 0 8px 24px rgb(0 0 0 / 0.12);
+  --shadow-dialog: 0 20px 48px rgb(0 0 0 / 0.18);
+}
+
+.dark {
+  --surface: var(--mauve-2);
+  --surface-2: var(--mauve-3);
+  --surface-3: var(--mauve-4);
+  /* Dark mode uses borders instead of shadows. */
+  --shadow-menu: 0 0 0 1px var(--mauve-6);
+  --shadow-dialog: 0 0 0 1px var(--mauve-6);
+}

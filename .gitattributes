@@ -1,0 +1,9 @@
+# Everything that runs inside Linux containers keeps LF line endings, also on Windows checkouts.
+* text=auto eol=lf
+
+*.ps1 text eol=crlf
+*.png binary
+*.jpg binary
+*.ico binary
+*.woff2 binary
+*.zip binary

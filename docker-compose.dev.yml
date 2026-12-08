@@ -1,0 +1,43 @@
+# Hot-reload overrides. Usage: docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
+# node_modules, .next and the Python venv stay in named volumes or the image, never in the project folder.
+services:
+  web:
+    build:
+      target: dev
+    image: coding-agent-web-dev:latest
+    environment:
+      WATCHPACK_POLLING: "true"
+      CHOKIDAR_USEPOLLING: "true"
+      NEXT_PUBLIC_APP_NAME: ${APP_NAME:-Coding Agent}
+    volumes:
+      - ./frontend:/app
+      - ca_web_node_modules:/app/node_modules
+      - ca_web_next:/app/.next
+
+  api:
+    command: ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir app --no-access-log"]
+    environment:
+      WATCHFILES_FORCE_POLLING: "true"
+    volumes:
+      - ca_uploads:/data/uploads
+      - ./backend/app:/app/app
+      - ./backend/config:/app/config
+      - ./backend/alembic:/app/alembic
+      - ./backend/tests:/app/tests
+    ports:
+      - "127.0.0.1:${API_PUBLISH_PORT:-8400}:8000"
+
+  worker:
+    volumes:
+      - ca_uploads:/data/uploads
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./backend/app:/app/app
+      - ./backend/config:/app/config
+
+  db:
+    ports:
+      - "127.0.0.1:${DB_PUBLISH_PORT:-5433}:5432"
+
+volumes:
+  ca_web_node_modules:
+  ca_web_next:

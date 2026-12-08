@@ -1,0 +1,29 @@
+{
+	admin off
+	auto_https off
+}
+
+:80 {
+	# API (REST + SSE). flush_interval -1 streams events without buffering.
+	handle /api/* {
+		reverse_proxy api:8000 {
+			flush_interval -1
+			transport http {
+				read_timeout 0
+			}
+		}
+	}
+
+	# Everything else: the Next.js app.
+	handle {
+		encode zstd gzip
+		reverse_proxy web:3000
+	}
+
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy same-origin
+		X-Frame-Options DENY
+		-Server
+	}
+}

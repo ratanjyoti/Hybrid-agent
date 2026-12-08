@@ -1,0 +1,125 @@
+# Production-like local run. Usage: see README.md (plan section 11).
+name: coding-agent
+
+x-backend: &backend
+  build:
+    context: ./backend
+  image: coding-agent-backend:latest
+  env_file:
+    - path: .env
+      required: true
+  environment:
+    DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-coding_agent}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-coding_agent}
+    REDIS_URL: redis://redis:6379/0
+    APP_BIND: ${APP_BIND:-127.0.0.1}
+  volumes:
+    - ca_uploads:/data/uploads
+  restart: unless-stopped
+
+services:
+  proxy:
+    image: caddy:2
+    ports:
+      - "${APP_BIND:-127.0.0.1}:${APP_PORT:-3400}:80"
+    volumes:
+      - ./proxy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ca_caddy_data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:80/api/v1/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    depends_on:
+      api:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ./frontend
+      target: runner
+      args:
+        NEXT_PUBLIC_APP_NAME: ${APP_NAME:-Coding Agent}
+    image: coding-agent-web:latest
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.status<500?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    restart: unless-stopped
+
+  api:
+    <<: *backend
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/api/v1/readyz"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  worker:
+    <<: *backend
+    # Same image as api; only api builds it (building it twice in parallel doubles time and memory).
+    build: !reset null
+    pull_policy: never
+    command: ["python", "-m", "app.workers.main"]
+    # The worker controls the Docker engine to run sandboxes (plan section 11). It runs as root to use the socket.
+    user: root
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,sys,time; sys.exit(0 if time.time()-os.path.getmtime('/tmp/ca-worker-alive')<60 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 20s
+    volumes:
+      - ca_uploads:/data/uploads
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      api:
+        condition: service_healthy
+
+  db:
+    image: postgres:19
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-coding_agent}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-coding_agent}
+    volumes:
+      - ca_pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  redis:
+    image: redis:8-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  # Built once with: docker compose --profile build build sandbox
+  sandbox:
+    profiles: ["build"]
+    build:
+      context: ./sandbox
+    image: ${SANDBOX_IMAGE:-coding-agent-sandbox:latest}
+    command: ["true"]
+
+volumes:
+  ca_pgdata:
+  ca_uploads:
+  ca_caddy_data:

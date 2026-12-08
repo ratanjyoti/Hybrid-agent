@@ -1,0 +1,79 @@
+[project]
+name = "coding-agent-backend"
+version = "0.1.0"
+description = "Coding Agent backend: API, worker, hybrid model router"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.165.2",
+    "uvicorn[standard]>=0.56.0",
+    "sqlalchemy[asyncio]>=2.1.10",
+    "asyncpg>=0.32.0",
+    "alembic>=1.20.1",
+    "pydantic>=2.14.4",
+    "pydantic-settings>=2.16.4",
+    "litellm>=1.112.2",
+    "docker>=7.2.0",
+    "redis>=8.2.0",
+    "structlog>=26.1.0",
+    "argon2-cffi>=25.1.0",
+    "pyjwt>=2.15.1",
+    "python-ulid>=4.2.0",
+    "pyyaml>=6.0.4",
+    "jsonschema>=4.26.0",
+    "python-multipart>=0.0.34",
+    "httpx>=0.29.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "pytest-cov>=7.1.0",
+    "respx>=0.23.1",
+    "ruff>=0.17.6",
+    "mypy>=2.4.1",
+    "types-pyyaml>=6.0.12.20261206",
+    "types-jsonschema>=4.26.0.20261006",
+]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+extend-exclude = ["alembic/versions"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "ASYNC", "S", "RUF"]
+ignore = ["E501", "S101", "S603", "S607", "S311", "RUF001", "RUF002", "RUF003", "B008"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S", "ASYNC", "B"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+plugins = ["pydantic.mypy"]
+ignore_missing_imports = true
+files = ["app"]
+
+[[tool.mypy.overrides]]
+module = ["docker.*", "litellm.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
+testpaths = ["tests"]
+markers = [
+    "docker: needs the Docker engine (sandbox containers)",
+    "live: calls real model providers (opt-in, LIVE_LLM_TESTS=1)",
+    "integration: needs the database and redis",
+]
+addopts = "-m 'not live'"
+
+[tool.coverage.run]
+source = ["app"]
+branch = false
+
+[tool.coverage.report]
+skip_empty = true

@@ -1,0 +1,145 @@
+"""Worker process: `python -m app.workers.main`.
+
+Runs WORKER_CONCURRENCY job slots as asyncio tasks. Each slot claims a job (FOR UPDATE SKIP LOCKED), runs its handler
+with a heartbeat every 20 s, and records the outcome. A janitor marks stale running jobs as interrupted.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import os
+import signal
+import socket
+import time
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+import structlog
+
+from app.core.logging import configure_logging, get_logger
+from app.core.settings import get_settings
+from app.db.session import get_sessionmaker
+from app.jobs import queue
+from app.jobs.queue import ClaimedJob
+from app.workers.handlers import HANDLERS, JobCancelled
+
+log = get_logger(__name__)
+
+POLL_S = 0.5
+JANITOR_EVERY_S = 30.0
+
+Handler = Callable[[ClaimedJob], Awaitable[None]]
+
+
+async def _heartbeat_loop(job_id: str, stop: asyncio.Event) -> None:
+    while not stop.is_set():
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=queue.HEARTBEAT_EVERY_S)
+        except TimeoutError:
+            async with get_sessionmaker()() as db:
+                await queue.heartbeat(db, job_id)
+
+
+async def run_job(job: ClaimedJob, handlers: dict[str, Handler] | None = None) -> str:
+    """Run one claimed job with heartbeats. Returns the final status."""
+    table = handlers if handlers is not None else HANDLERS
+    structlog.contextvars.bind_contextvars(job_id=job.id, job_kind=job.kind, session_id=job.session_id)
+    handler = table.get(job.kind)
+    async with get_sessionmaker()() as db:
+        if handler is None:
+            await queue.set_status(db, job.id, "failed", f"unknown job kind {job.kind}")
+            return "failed"
+    stop = asyncio.Event()
+    hb = asyncio.create_task(_heartbeat_loop(job.id, stop))
+    try:
+        await handler(job)
+    except JobCancelled:
+        async with get_sessionmaker()() as db:
+            await queue.set_status(db, job.id, "cancelled")
+        return "cancelled"
+    except Exception as exc:
+        log.exception("job.failed", error_type=type(exc).__name__)
+        async with get_sessionmaker()() as db:
+            return await queue.fail(db, job, f"{type(exc).__name__}: {exc}")
+    finally:
+        stop.set()
+        hb.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await hb
+        structlog.contextvars.unbind_contextvars("job_id", "job_kind", "session_id")
+    async with get_sessionmaker()() as db:
+        await queue.complete(db, job.id)
+    return "done"
+
+
+async def _slot(worker_id: str, stop: asyncio.Event) -> None:
+    while not stop.is_set():
+        try:
+            async with get_sessionmaker()() as db:
+                job = await queue.claim(db, worker_id)
+        except Exception as exc:
+            log.warning("worker.claim_error", error_type=type(exc).__name__)
+            job = None
+        if job is None:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(stop.wait(), timeout=POLL_S)
+            continue
+        log.info("job.start", job_id=job.id, kind=job.kind, attempt=job.attempts)
+        status = await run_job(job)
+        log.info("job.end", job_id=job.id, kind=job.kind, status=status)
+
+
+HEARTBEAT_FILE = "/tmp/ca-worker-alive"  # noqa: S108  (container-local liveness marker for the compose healthcheck)
+LIVENESS_EVERY_S = 10.0
+
+
+async def _liveness(stop: asyncio.Event) -> None:
+    """Touch a file while the event loop is responsive; the compose healthcheck checks its age."""
+    while not stop.is_set():
+        with open(HEARTBEAT_FILE, "w") as fh:  # noqa: ASYNC230  (tiny local write)
+            fh.write(str(time.time()))
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(stop.wait(), timeout=LIVENESS_EVERY_S)
+
+
+async def _janitor(stop: asyncio.Event) -> None:
+    while not stop.is_set():
+        try:
+            async with get_sessionmaker()() as db:
+                stale = await queue.janitor(db)
+            if stale:
+                log.warning("janitor.interrupted_jobs", job_ids=stale)
+        except Exception as exc:
+            log.warning("janitor.error", error_type=type(exc).__name__)
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(stop.wait(), timeout=JANITOR_EVERY_S)
+
+
+async def main() -> None:
+    settings = get_settings()
+    configure_logging(settings.LOG_LEVEL)
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(sig, stop.set)
+    worker_id = f"{socket.gethostname()}:{os.getpid()}"
+    from app.workers.startup import on_worker_start
+
+    await on_worker_start()
+    log.info("worker.start", worker_id=worker_id, concurrency=settings.WORKER_CONCURRENCY)
+    tasks: list[asyncio.Task[Any]] = [
+        asyncio.create_task(_slot(worker_id, stop)) for _ in range(settings.WORKER_CONCURRENCY)
+    ]
+    tasks.append(asyncio.create_task(_janitor(stop)))
+    tasks.append(asyncio.create_task(_liveness(stop)))
+    await stop.wait()
+    log.info("worker.stopping")
+    for t in tasks:
+        t.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+    log.info("worker.stop")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

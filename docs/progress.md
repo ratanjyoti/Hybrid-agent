@@ -1,0 +1,129 @@
+# Build progress
+
+Source of truth: `project_development_plan.md`. This log says where the build stands so any agent can continue.
+
+## Current state (2026-12-08)
+- **M0 and M1 done** (acceptance checks passed, see log). **Current milestone: M2 Sandbox and workspaces.**
+- Docker Desktop's engine crashed during the first `docker compose build` (drive C: had ~3.5 GB free; Docker's data
+  disk lived on C:). **Resolved 2026-12-08: Docker's data disk now lives on E:** (owner's choice), see below.
+
+## Milestone checklist
+- [x] M0 Bootstrap
+- [x] M1 Data, auth, projects API
+- [ ] M2 Sandbox and workspaces
+- [ ] M3 LLM layer and registry
+- [ ] M4 Agent loop and tools
+- [ ] M5 Session flow and streaming
+- [ ] M6 Frontend core
+- [ ] M7 Planner, tasks, verifier, router, escalation, review
+- [ ] M8 Cost, usage, models and routing UI
+- [ ] M9 Evaluation harness v1
+- [ ] M10 Hardening and docs
+
+## Open questions for the owner
+- Optional: delete the old, unused Docker data disk on C:
+  (`%LOCALAPPDATA%\Docker\wsl\disk\docker_data.vhdx`, 17 GB) to free space. The agent was not permitted to delete it.
+
+## Docker data disk moved to E: (resolved)
+- Final steps: owner ended Docker Desktop in Task Manager; agent ran `wsl --shutdown`, copied the data disk to
+  `E:\DockerDesktop\wsl\disk\docker_data.vhdx` (exclusive lock during copy, sizes equal: 18,249,416,704 bytes),
+  backed up `%APPDATA%\Docker\settings-store.json` to `settings-store.json.bak-20261208`, added
+  `"CustomWslDistroDir": "E:\\DockerDesktop\\wsl"`, started Docker Desktop.
+- Verified: the E: disk is in use and the C: copy is not; Docker created `E:\DockerDesktop\wsl\main\ext4.vhdx`;
+  all existing images, volumes and other projects' containers are present and running.
+- History of the attempt:
+   - Docker Desktop 4.75.0 keeps the WSL data disk at `vm.resources.wslDataFolder` (API) =
+     `CustomWslDistroDir` (settings-store.json), default `%LOCALAPPDATA%\Docker\wsl`.
+   - Asked Docker Desktop's own backend API to move it to `E:\DockerDesktop\wsl` (same call as the Settings screen).
+     It failed: `rename ...docker_data.vhdx E:\DockerDesktop\wsl\disk\docker_data.vhdx: The process cannot access
+     the file` (the crashed VM still held the file). Docker rolled the setting back to C:. A retry hung because the
+     engine is stuck in "starting". The 17 GB data disk is intact on C:; `E:\DockerDesktop\wsl\disk` is empty.
+   - Force-closing Docker Desktop was refused by the permission check. Needs the owner to quit Docker Desktop
+     (tray icon > Quit), then either use Settings > Resources > Advanced > Disk image location = `E:\DockerDesktop\wsl`,
+     or let the agent run: `wsl --shutdown`, copy the vhdx to E:, set `CustomWslDistroDir`, start, verify, then delete
+     the old copy on C:.
+
+## Environment (checked 2026-12-08)
+| Item | Value |
+| --- | --- |
+| OS | Windows 11, Docker Desktop (WSL2 backend), 12 CPUs, ~8 GB RAM for Docker |
+| Docker | client and server 29.5.2, Compose v5.1.3 |
+| Git | 2.47.1 (core.autocrlf=true globally; `.gitattributes` forces LF for everything except `*.ps1`) |
+| Port | 3400 free (other projects on this machine use 3000, 8080, 5434, 7474, 7687; left untouched) |
+
+## Versions chosen (current stable at build time; exact pins in `backend/uv.lock`, `frontend/package-lock.json`)
+| Area | Version |
+| --- | --- |
+| Python image | `python:3.15-slim` (3.15.2). All backend dependencies install on 3.15 (checked with `uv sync`). |
+| uv | 0.13.13 |
+| Node image | `node:26-slim` (26.14.0, current LTS) |
+| PostgreSQL | `postgres:19` (19.0); data volume mounted at `/var/lib/postgresql` as 18+ images expect |
+| Redis | `redis:8-alpine` (8.12.1), no persistence (holds only transient data) |
+| Caddy | `caddy:2` (2.11.9) |
+| Backend libs | fastapi 0.165.2, uvicorn 0.56.0, sqlalchemy 2.1.10, asyncpg 0.32.0, alembic 1.20.1, pydantic 2.14.4, pydantic-settings 2.16.4, litellm 1.112.2, docker 7.2.0, redis 8.2.0, structlog 26.1.0, argon2-cffi 25.1.0, pyjwt 2.15.1 |
+| Backend dev | pytest 9.2.0, pytest-asyncio 1.5.0, pytest-cov 7.1.0, respx 0.23.1, ruff 0.17.6, mypy 2.4.1 |
+| Frontend | next 16.5.1, react 19.3.1, tailwindcss 4.3.3, shadcn 4.24.1 (Radix base, Nova preset), TanStack Query 5.108.6, zustand 5.1.0, Monaco react 4.7.0, xterm 6.0.0, recharts 3.11.3, vitest 5.1.2, Playwright 1.65.2, @axe-core/playwright 4.14.1 |
+| TypeScript | 5.9.3, as chosen by create-next-app 16.5.1. TypeScript 7.0.2 is the newest release, but the generated ESLint/Next toolchain pins `^5`; kept for compatibility. |
+| @types/node | raised from the scaffold's `^20` to `^26` (matches the Node 26 runtime; vitest 5 needs >= 22) |
+
+## Notes for the next agent
+- Next.js 16.5 differs from older versions (see `frontend/AGENTS.md` and the docs in
+  `node_modules/next/dist/docs/`). `cacheComponents` and `partialPrefetching` are on. All app data is loaded in the
+  browser (TanStack Query), so pages are client components; route params come from `useParams()`.
+- Theme: an inline script in `<head>` sets `dark`/`light` on `<html>` before paint (no flash).
+- Design tokens: `frontend/src/styles/tokens.css` uses the plan's variable names. Because shadcn's `accent` means a
+  subtle hover fill, Tailwind's `accent` utility maps to `--surface-2` and the brand colour is `primary` (`--accent`).
+- `node_modules` lives in Docker volumes (`ca_frontend_node_modules` for one-off tool runs, `ca_web_node_modules` for
+  the dev override), never in the project folder.
+- Git import tokens are passed through Redis (no persistence, 10-minute TTL, read with GETDEL), never written to the
+  database (plan: "held only in memory during the clone").
+- In compose, only `api` builds the backend image; `worker` reuses it (`build: !reset null`). Building it twice in
+  parallel doubled time and memory.
+
+## Log
+### 2026-12-08: M0 started
+- Read the plan in full, AGENTS.md, research section 0. No `docs/progress.md` existed: started at M0.
+- `git init -b main`; `.gitignore`, `.gitattributes`.
+- Backend skeleton: settings, JSON logging with secret redaction, `/api/v1/healthz`, `/api/v1/readyz` (db, redis,
+  migrations), Alembic (async, advisory lock), worker loop.
+- Frontend: create-next-app 16.5.1 (TS, Tailwind, App Router, `src/`), shadcn init (Radix), Radix Colors tokens,
+  Geist fonts (`geist` package, no network at build), light/dark toggle.
+- Compose (proxy, web, api, worker, db, redis, sandbox build profile), dev override, `scripts/dev.ps1`, `scripts/dev.sh`
+  (`init` generates `APP_SECRET_KEY`, `POSTGRES_PASSWORD`, `ADMIN_PASSWORD` without printing them), `Makefile`,
+  smoke scripts.
+- `.env` created with `scripts/dev.ps1 init`; `LLM_MODE=fake` for development. `docker compose config` parses
+  inline comments in `.env` correctly.
+- First `docker compose build` crashed the Docker engine (disk space on C:, see above).
+- M1 code written ahead while waiting: all tables (plan 4.4), auth (argon2, JWT cookie, CSRF origin check, login rate
+  limit), error format, request IDs, keyset pagination, Postgres job queue with janitor, projects endpoints, worker
+  slots with heartbeats, tests (unit + integration). Not yet run.
+
+### 2026-12-08: M0 and M1 acceptance
+Commands run (from the project root) and results:
+- `docker compose build api` then `docker compose build web` (one at a time): both built. Backend image 1.69 GB
+  (includes dev tools for tests; slimming is an M10 item).
+- Initial migration generated with `alembic revision --autogenerate` against an empty database, then
+  `CREATE EXTENSION IF NOT EXISTS pg_trgm` added before the trigram index (`backend/alembic/versions/0001_initial_schema.py`).
+- `docker compose up -d --build` -> `docker compose ps`: api, db, proxy, redis, web, worker all `healthy`
+  (healthchecks added for proxy (wget /api/v1/healthz) and worker (liveness file touched every 10 s)).
+- `scripts/smoke.sh`: `GET /api/v1/healthz` -> `{"status":"ok"}`; `GET /api/v1/readyz` ->
+  `{"status":"ok","db":"45ae5a606de4","redis":"ok"}`; `GET /` -> 200 with "What do you want to build?" and the
+  theme script.
+- Backend: `ruff check .` -> All checks passed; `ruff format --check .` -> 35 files already formatted;
+  `mypy` (strict, app/) -> Success: no issues found in 27 source files.
+- Frontend: `npm run lint` (ESLint 10) -> no findings; `npm run typecheck` (`tsc --noEmit`) -> no errors.
+- `pytest -q` -> 30 passed in 6.85 s. Covers M1 acceptance: auth (good and bad login, cookie flags, logout, CSRF
+  origin check, login rate limit 10/min), error format, request IDs, pagination (3 pages, no duplicates, limit cap),
+  projects CRUD with delete confirmation, git token never stored in the database, job claim with 20 concurrent
+  claimers (60 jobs, no double claim), retries with backoff, idempotency keys, janitor marks stale jobs and sessions
+  `interrupted`, `alembic upgrade head` on an empty database (run by the test fixture), OpenAPI loads.
+- `docker compose -f docker-compose.yml -f docker-compose.dev.yml config -q` -> valid.
+
+Running checks against the source without rebuilding (used during development):
+`docker compose run --rm --no-deps -v "<abs path>/backend:/app" api sh -c "ruff check . && mypy && pytest -q"`
+(on Git Bash prefix with `MSYS_NO_PATHCONV=1` and use `$(pwd -W)`). Frontend one-off checks:
+`docker run --rm -v "<abs>/frontend:/app" -v ca_frontend_node_modules:/app/node_modules -v /app/.next -w /app node:26-slim npm run lint`.
+
+Notes:
+- M0 and M1 are one commit: M1's code was written while Docker was down, before M0's checks could run.
+- ruff: E501 (line length) is left to the formatter; long strings are allowed.
