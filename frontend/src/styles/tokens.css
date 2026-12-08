@@ -33,18 +33,20 @@
   --focus-ring: var(--violet-8);
   --on-accent: #ffffff;
 
+  /* Status text: step 11 pulled 25% toward step 12, so it stays above 4.5:1 on the step-3 soft fills and on
+     --surface-3 (plain step 11 measured 4.25-4.44 there with axe). */
   --success: var(--grass-9);
-  --success-text: var(--grass-11);
+  --success-text: color-mix(in oklab, var(--grass-11) 75%, var(--grass-12));
   --success-soft: var(--grass-3);
   --warning: var(--amber-9);
-  --warning-text: var(--amber-11);
+  --warning-text: color-mix(in oklab, var(--amber-11) 75%, var(--amber-12));
   --warning-soft: var(--amber-3);
   --on-warning: var(--mauve-12);
   --danger: var(--tomato-9);
-  --danger-text: var(--tomato-11);
+  --danger-text: color-mix(in oklab, var(--tomato-11) 75%, var(--tomato-12));
   --danger-soft: var(--tomato-3);
   --info: var(--blue-9);
-  --info-text: var(--blue-11);
+  --info-text: color-mix(in oklab, var(--blue-11) 75%, var(--blue-12));
   --info-soft: var(--blue-3);
 
   --tier-frontier: var(--violet-9);

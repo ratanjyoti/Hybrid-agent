@@ -153,6 +153,27 @@ async def test_path_escape_is_rejected(manager: SandboxManager, project: Workspa
     assert res["ok"] is False and res["error"] == "path_outside"
 
 
+@pytest.mark.parametrize("shared_lock", [True, False], ids=["same-process", "other-process"])
+async def test_concurrent_create_worktree_returns_one_worktree(
+    manager: SandboxManager, project: Workspace, monkeypatch: pytest.MonkeyPatch, shared_lock: bool
+) -> None:
+    """A turn and a panel request open the same session at once (M6 e2e found the race)."""
+    import app.sandbox.workspace as workspace_mod
+
+    if (
+        not shared_lock
+    ):  # another worker process: no shared in-process lock, only the re-check after a failure
+        monkeypatch.setattr(workspace_mod, "_worktree_lock", lambda _sid: asyncio.Lock())
+    await project.import_template("blank")
+    sid = new_id()
+    c = await manager.ensure_session_container(project.project_id, sid)
+    others = [Workspace(manager, project.project_id) for _ in range(3)]
+    infos = await asyncio.gather(*(w.create_worktree(c, sid) for w in others))
+    assert len({(i.path, i.branch, i.base_commit) for i in infos}) == 1
+    listed = await manager.sh(c, "git worktree list | wc -l", workdir="/workspace/repo")
+    assert listed.stdout.strip() == "2"
+
+
 async def test_bash_streams_output(manager: SandboxManager, project: Workspace) -> None:
     await project.import_template("blank")
     sid, c, _ = await _session(manager, project)

@@ -88,6 +88,7 @@ class FileEvent:
     change: str  # added | modified | deleted
     additions: int = 0
     deletions: int = 0
+    diff: str | None = None  # first lines of the unified diff, for the edit card (plan 7.5)
 
 
 @dataclass
@@ -237,6 +238,17 @@ def parse_test_output(output: str, exit_code: int, report: dict[str, Any] | None
 # ------------------------------------------------------------------ live output
 
 
+DIFF_HEAD_LINES = 12
+
+
+def _diff_head(diff: object) -> str | None:
+    """The first changed lines of a unified diff (headers dropped), for the transcript's edit card."""
+    if not isinstance(diff, str) or not diff:
+        return None
+    lines = [ln for ln in diff.splitlines() if not ln.startswith(("---", "+++"))]
+    return "\n".join(lines[:DIFF_HEAD_LINES]) or None
+
+
 class OutputStream:
     """Coalesces command output into `tool.output` events of at most 4 kB, per stream."""
 
@@ -339,6 +351,8 @@ class ToolRuntime:
                     "additions": f.additions,
                     "deletions": f.deletions,
                     "run_id": self.ctx.run_id,
+                    "call_id": call.id,
+                    "diff": f.diff,
                 },
             )
         await self.ctx.events.emit(
@@ -574,7 +588,9 @@ class ToolRuntime:
             "ok",
             truncate_for_model(content),
             summary=line,
-            files=[FileEvent(path, "added" if created else "modified", adds, dels)],
+            files=[
+                FileEvent(path, "added" if created else "modified", adds, dels, _diff_head(rep.get("diff")))
+            ],
             mutating=True,
         )
 
@@ -602,7 +618,7 @@ class ToolRuntime:
             "ok",
             truncate_for_model(line + "\n" + str(rep.get("diff", ""))),
             summary=line,
-            files=[FileEvent(path, "modified", adds, dels)],
+            files=[FileEvent(path, "modified", adds, dels, _diff_head(rep.get("diff")))],
             mutating=True,
         )
 

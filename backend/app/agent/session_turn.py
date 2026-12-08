@@ -337,7 +337,12 @@ class SessionTurn:
         report = await self._run(job, sandbox)
         status = TASK_STATUS.get(report.outcome.kind, "failed")
         summary = report.outcome.summary or (report.state.final_text if report.state else "")
-        await self._update_task(task, status, report, summary)
+        checkpoint = None
+        if report.outcome.kind == OutcomeKind.FINISHED:
+            # M7 moves this after the verifier ladder; the checkpoint is what "Undo last task" resets to.
+            ws = Workspace(sandbox.manager, self.project_id)
+            checkpoint = await ws.checkpoint(sandbox.container, self.session_id, f"agent: {task.title}"[:200])
+        await self._update_task(task, status, report, summary, checkpoint)
         await self._summary(sandbox, report)
         return TurnResult(self._session_status(report.outcome), report.outcome)
 
@@ -472,13 +477,16 @@ class SessionTurn:
                 },
             )
 
-    async def _update_task(self, task: Task, status: str, report: RunReport, summary: str) -> None:
+    async def _update_task(
+        self, task: Task, status: str, report: RunReport, summary: str, checkpoint: str | None = None
+    ) -> None:
         model_id = report.state.model_key if report.state else None
         async with self.deps.sessionmaker() as db:
             row = await db.get(Task, task.id)
             if row is None:
                 return
             row.status, row.model_id, row.summary = status, model_id, summary[:4000] or None
+            row.checkpoint_commit = checkpoint or row.checkpoint_commit
             row.ended_at = datetime.now(UTC)
             await db.commit()
             task = row

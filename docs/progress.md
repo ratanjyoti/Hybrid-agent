@@ -3,7 +3,8 @@
 Source of truth: `project_development_plan.md`. This log says where the build stands so any agent can continue.
 
 ## Current state (2026-12-08)
-- **M0 to M5 done** (acceptance checks passed, see log). **Current milestone: M6 Frontend core.**
+- **M0 to M6 done** (acceptance checks passed, see log). **Current milestone: M7 Planner, tasks, verifier, router,
+  escalation, review.**
 - M3 live smoke tests are written but not run: no provider API key is set in `.env` yet (see open questions).
 - Docker Desktop's engine crashed during the first `docker compose build` (drive C: had ~3.5 GB free; Docker's data
   disk lived on C:). **Resolved 2026-12-08: Docker's data disk now lives on E:** (owner's choice), see below.
@@ -15,7 +16,7 @@ Source of truth: `project_development_plan.md`. This log says where the build st
 - [x] M3 LLM layer and registry (live smoke tests open until a key is set)
 - [x] M4 Agent loop and tools
 - [x] M5 Session flow and streaming
-- [ ] M6 Frontend core
+- [x] M6 Frontend core
 - [ ] M7 Planner, tasks, verifier, router, escalation, review
 - [ ] M8 Cost, usage, models and routing UI
 - [ ] M9 Evaluation harness v1
@@ -76,7 +77,7 @@ Source of truth: `project_development_plan.md`. This log says where the build st
   and the worktree only exists after `git worktree add`. Commands run as `bash -lc` in their own process group
   (`set -m` wrapper writes the group id to `/tmp/ca-exec-<key>.pid`); `kill()` sends TERM then KILL to the group.
 - The API has no Docker socket (plan 4.1). The file, tree, diff and terminal endpoints (M5/M6) must reach the
-  sandbox through the worker (planned: a small Redis request/reply channel, with an ADR).
+  sandbox through the worker (done in M6: Redis request/reply channel, ADR 0005).
 - Backend tests run in the **worker** service (`scripts/dev.sh test`): it has the Docker socket the `docker` tests
   need. In the api service those tests are skipped, not failed.
 - Next.js 16.5 differs from older versions (see `frontend/AGENTS.md` and the docs in
@@ -111,6 +112,22 @@ Source of truth: `project_development_plan.md`. This log says where the build st
 - `LITELLM_LOCAL_MODEL_COST_MAP=True` is set in the backend image so LiteLLM never downloads its price table.
 - In compose, only `api` builds the backend image; `worker` reuses it (`build: !reset null`). Building it twice in
   parallel doubled time and memory.
+
+- Workspace panel (M6): the API reaches the sandbox through a Redis request/reply channel to the worker
+  (`app/rpc.py`, ops in `app/sandbox/session_ops.py`; ADR 0005). `create_worktree` is serialised per session
+  (`_worktree_lock`) and waits for a worktree another process is creating: the turn and a files RPC raced on
+  `git worktree add` ("cannot lock ref").
+- Frontend data flow (M6, ADR 0006): the session page replays SSE from seq 0 (`lib/sse/use-session-events.ts`, fetch +
+  `SSEParser`, backoff, 5 failures -> banner) into `lib/transcript/reducer.ts`; UI state is a persisted zustand store
+  (`skipHydration`, rehydrated in the shell). `AppShell` renders a skeleton until hydrated (avoids hydration mismatches).
+- Monaco is served from `/monaco/vs` (`scripts/copy-monaco.mjs` runs before dev and build); ESLint ignores that folder.
+- Dev server (`docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --no-deps web`): Turbopack does not
+  see host edits through the Windows bind mount; run `... restart web` after editing.
+- e2e (Playwright container, profile `e2e`): `docker compose --profile e2e run --rm --no-deps e2e npx playwright test`.
+  The API's CSRF check needs `Origin: http://localhost:3400`, so `global-setup.ts` forwards `localhost:3400` inside the
+  container to `proxy:80` and logs in with `ADMIN_EMAIL`/`ADMIN_PASSWORD` from `.env`. Screenshots go to
+  `SCREENSHOT_DIR` (`/screenshots` = `docs/screenshots`; use `-e SCREENSHOT_DIR=test-results/shots` for scratch runs).
+- The e2e tests create `e2e-*` projects and leave them; they are harmless demo data.
 
 ## Log
 ### 2026-12-08: M0 started
@@ -362,3 +379,42 @@ Acceptance (commands and results):
   `POST /resume` -> 202, the task passed on attempt 2, `finished-sleep` in the output. The stream through the Caddy
   proxy (`flush_interval -1`) delivered replayed events in 0.02 s with `X-Accel-Buffering: no`. Test data, the demo
   script and the session containers were removed afterwards.
+
+### 2026-12-08: M6 Frontend core
+Built:
+- Shell (sidebar with session list grouped by project, user menu, theme toggle, skip link, Ctrl+K palette, Ctrl+B,
+  `?` shortcuts), sign-in, Home (project picker, demo-mode banner, starters, recent sessions), Projects (table on
+  desktop, cards on phones, delete by typing the name), New project dialog (Git / Zip / Empty with templates), project
+  settings, Settings; Usage, Models and Evals are placeholders until M8/M9.
+- Session workspace: transcript items (user, assistant markdown with Shiki, tool group, edit card with diff preview,
+  command card, routing note, error, summary with Review / Merge / Undo, approval card, status line), Virtuoso above
+  200 items, "Jump to latest"; composer (Build/Plan/Ask, policy, slash menu, @ file picker, Stop, queued message);
+  header (rename, cost chip, export, delete); reconnect and interrupted banners.
+- Right panel (resizable above 1280 px, full-width sheet below): Changes (Monaco diff inline / side by side / text,
+  revert with stale-file confirm, undo last task, merge), Files (tree, filter, viewer, edit and save with 409
+  handling), Terminal (xterm replay of agent commands and a command box), Tasks.
+- Backend for the panel: worker RPC (ADR 0005), `/sessions/{id}/changes`, `changes/file`, `changes/revert`, `undo`,
+  `merge`, `tree`, `files`, `file` (GET/PUT), `terminal` and `terminal/stop`; `file.changed` carries `call_id` and a diff preview; `/auth/me` reports `llm_mode` and
+  whether a provider key is set (no key values).
+- Demo script `app/llm/fake_scripts/quick_edit.yaml` for the FastAPI template.
+- ADR 0005 (worker RPC and workspace panel), ADR 0006 (frontend data flow).
+
+Acceptance (commands and results):
+- Backend: `ruff format --check` (103 files formatted), `ruff check` all passed, `mypy` no issues in 70 files,
+  `pytest -q` **208 passed, 12 deselected (live)** in 175 s (adds the workspace API tests and a concurrent
+  `create_worktree` test, same process and other process).
+- Frontend: `tsc --noEmit` OK, `eslint .` OK, `vitest run` **24 passed** (transcript reducer, SSE parser and backoff,
+  formatting).
+- Playwright on the **production** build (`docker compose build api web`, stack recreated), demo mode:
+  **38 passed** (2.9 min):
+  - `quick-edit.spec.ts`: create a project, send `[fake:quick_edit] add a hello endpoint`, streaming text, collapsed
+    tool group, edit card, green command card, open Changes and see the diff, revert the file, undo.
+  - `keyboard.spec.ts`: the same flow without the mouse (skip link, Tab, Enter, Space, arrow keys, Ctrl+J, Ctrl+1,
+    confirm dialogs, Ctrl+K, `?`).
+  - `a11y-screens.spec.ts`: home, projects, new project, session, session + Changes, session + Files,
+    session + Terminal, settings, sign-in; axe (WCAG 2.2 AA tags) **zero serious or critical violations in light and
+    dark** at 1440x900; screenshots at 1440x900 and 390x844 in both themes (36 files in `docs/screenshots/`).
+- Fixed after reviewing the screenshots and axe output: tablist children, inactive tab and status text contrast
+  (status text tokens mixed 25 % toward step 12), Monaco aria labels and dark diff backgrounds, hydration mismatch on
+  Home, command palette crash, Monaco model dispose error, phone panel sheet only 3/4 wide (Tasks tab cut off), composer
+  placeholder clipped on phones, skip link target not focusable.

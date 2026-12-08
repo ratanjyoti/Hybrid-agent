@@ -111,6 +111,29 @@ services:
       retries: 20
     restart: unless-stopped
 
+  # End-to-end tests (plan 15): `docker compose --profile e2e run --rm e2e`. Runs Playwright against the proxy in
+  # demo mode. The image tag must match @playwright/test in frontend/package-lock.json.
+  e2e:
+    profiles: ["e2e"]
+    image: mcr.microsoft.com/playwright:v1.65.2-noble
+    working_dir: /app
+    command: ["npx", "playwright", "test"]
+    environment:
+      E2E_BASE_URL: http://localhost:${APP_PORT:-3400}
+      E2E_PROXY: proxy:80
+      SCREENSHOT_DIR: /screenshots
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      CI: "1"
+    volumes:
+      - ./frontend:/app
+      - ca_web_node_modules:/app/node_modules
+      - ./docs/screenshots:/screenshots
+    ipc: host
+    depends_on:
+      proxy:
+        condition: service_healthy
+
   # Built once with: docker compose --profile build build sandbox
   sandbox:
     profiles: ["build"]
@@ -123,3 +146,4 @@ volumes:
   ca_pgdata:
   ca_uploads:
   ca_caddy_data:
+  ca_web_node_modules:

@@ -152,3 +152,13 @@ async def cleanup_session(job: ClaimedJob) -> None:
         return
     await Workspace(manager, project_id).drop_session(session_id)
     log.info("session.cleaned", session_id=session_id)
+
+
+@handler("terminal_command")
+async def terminal_command(job: ClaimedJob) -> None:
+    """A command the user typed in the Terminal tab (streamed as tool events with `source: user`)."""
+    from app.sandbox.session_ops import run_terminal_command
+
+    await run_terminal_command(
+        str(job.payload["session_id"]), str(job.payload["call_id"]), str(job.payload["command"]), get_redis()
+    )

@@ -30,6 +30,7 @@ import pytest
 import uvicorn
 from sqlalchemy import select
 
+from app import rpc
 from app.agent import session_turn
 from app.agent.context import ProjectContextCache
 from app.agent.session_turn import TurnDeps
@@ -46,6 +47,7 @@ from app.registry.registry import Registry
 from app.registry.schema import load_registry_file
 from app.router.engine import get_router
 from app.sandbox.manager import SandboxManager, session_container_name
+from app.sandbox.session_ops import OPS
 from app.sandbox.workspace import Workspace
 from app.workers.main import announce_interrupted, run_job
 
@@ -153,6 +155,7 @@ async def stack(admin: User, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
 
     stop = asyncio.Event()
     worker = asyncio.create_task(_worker_loop(stop))
+    rpc_server = asyncio.create_task(rpc.serve(get_redis(), OPS, stop))
     base = f"http://127.0.0.1:{port}"
     async with httpx.AsyncClient(base_url=base, headers={"Origin": ORIGIN}, timeout=30) as http:
         r = await http.post("/api/v1/auth/login", json=LOGIN)
@@ -163,6 +166,8 @@ async def stack(admin: User, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
             stop.set()
             with contextlib.suppress(Exception, asyncio.CancelledError):
                 await asyncio.wait_for(worker, 10)
+            with contextlib.suppress(Exception, asyncio.CancelledError):
+                await asyncio.wait_for(rpc_server, 10)
             server.should_exit = True
             await asyncio.wait_for(serve, 10)
             async with get_sessionmaker()() as db:

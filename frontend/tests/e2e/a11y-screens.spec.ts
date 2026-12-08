@@ -1,0 +1,141 @@
+import AxeBuilder from "@axe-core/playwright";
+import { expect, test, type Page } from "@playwright/test";
+
+import { createProjectApi, createSessionApi, QUICK_EDIT, uniqueName, useTheme, type Theme } from "./helpers";
+
+/**
+ * Axe on every main screen in light and dark (plan 7.9: zero serious or critical violations), and the screenshots at
+ * 1440x900 and 390x844 kept in docs/screenshots (AGENTS.md).
+ */
+let sessionId = "";
+
+test.beforeAll(async ({ request }) => {
+  const projectId = await createProjectApi(request, uniqueName("e2e-screens"));
+  sessionId = await createSessionApi(request, projectId, QUICK_EDIT);
+});
+
+type Screen = { name: string; open: (page: Page) => Promise<void>; signedOut?: boolean };
+
+const SCREENS: Screen[] = [
+  {
+    name: "home",
+    open: async (page) => {
+      await page.goto("/");
+      await expect(page.getByRole("heading", { name: "What do you want to build?" })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Recent sessions" })).toBeVisible();
+    },
+  },
+  {
+    name: "projects",
+    open: async (page) => {
+      await page.goto("/projects");
+      await expect(page.getByRole("heading", { name: "Projects" })).toBeVisible();
+      await expect(page.getByRole("main").getByText(/e2e-/).filter({ visible: true }).first()).toBeVisible();
+    },
+  },
+  {
+    name: "new-project",
+    open: async (page) => {
+      await page.goto("/projects");
+      await page.getByRole("button", { name: "New project" }).first().click();
+      await expect(page.getByRole("dialog", { name: "New project" })).toBeVisible();
+    },
+  },
+  {
+    name: "session",
+    open: async (page) => {
+      await page.goto(`/s/${sessionId}`);
+      await expect(page.getByTestId("summary-card")).toBeVisible();
+    },
+  },
+  {
+    name: "session-changes",
+    open: async (page) => {
+      await page.goto(`/s/${sessionId}`);
+      await expect(page.getByTestId("summary-card")).toBeVisible();
+      await page.getByTestId("edit-card").first().getByRole("button", { name: "Open in Changes" }).click();
+      await expect(page.locator(".monaco-diff-editor")).toBeVisible();
+      await page.waitForTimeout(500);
+    },
+  },
+  {
+    name: "session-files",
+    open: async (page) => {
+      await page.goto(`/s/${sessionId}`);
+      await expect(page.getByTestId("summary-card")).toBeVisible();
+      await page.keyboard.press("Control+2");
+      const panel = page.getByRole("region", { name: "Workspace panel" });
+      await panel.getByRole("button", { name: "README.md" }).click();
+      await expect(panel.locator(".monaco-editor")).toBeVisible();
+      await page.waitForTimeout(500);
+    },
+  },
+  {
+    name: "session-terminal",
+    open: async (page) => {
+      await page.goto(`/s/${sessionId}`);
+      await expect(page.getByTestId("summary-card")).toBeVisible();
+      await page.keyboard.press("Control+3");
+      await expect(page.getByTestId("terminal")).toContainText("py_compile");
+    },
+  },
+  {
+    name: "settings",
+    open: async (page) => {
+      await page.goto("/settings");
+      await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
+    },
+  },
+  {
+    name: "sign-in",
+    signedOut: true,
+    open: async (page) => {
+      await page.goto("/sign-in");
+      await expect(page.getByRole("button", { name: "Sign in" })).toBeVisible();
+    },
+  },
+];
+
+const VIEWPORTS = [
+  { w: 1440, h: 900 },
+  { w: 390, h: 844 },
+];
+const THEMES: Theme[] = ["light", "dark"];
+const DIR = process.env.SCREENSHOT_DIR ?? "test-results/screenshots";
+
+for (const theme of THEMES) {
+  for (const vp of VIEWPORTS) {
+    test.describe(`${theme} ${vp.w}x${vp.h}`, () => {
+      for (const screen of SCREENS) {
+        test(screen.name, async ({ browser }) => {
+          const context = await browser.newContext({
+            viewport: { width: vp.w, height: vp.h },
+            storageState: screen.signedOut ? { cookies: [], origins: [] } : "test-results/.auth.json",
+            reducedMotion: "reduce",
+            colorScheme: theme,
+          });
+          const page = await context.newPage();
+          await useTheme(page, theme);
+          // The narrow layout keeps the panel closed; open it where the screen is about the panel.
+          await screen.open(page);
+          await expect(page.locator("html")).toHaveClass(new RegExp(theme));
+          await page.screenshot({ path: `${DIR}/${screen.name}-${vp.w}x${vp.h}-${theme}.png` });
+          if (vp.w === 1440) {
+            const result = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze();
+            const bad = result.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
+            expect(
+              bad.map(
+                (v) =>
+                  `${v.id} (${v.impact}): ${v.help} -> ${v.nodes
+                    .slice(0, 5)
+                    .map((n) => `${n.target.join(" ")}${v.id === "color-contrast" ? ` [${n.any[0]?.message ?? ""}]` : ""}`)
+                    .join(" | ")}`,
+              ),
+            ).toEqual([]);
+          }
+          await context.close();
+        });
+      }
+    });
+  }
+}

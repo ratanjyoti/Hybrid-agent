@@ -204,7 +204,7 @@ def is_subsequence(expected: list[str], actual: list[str]) -> bool:
 
 async def test_scenario_1_quick_edit_tests_pass(env: Env, db: AsyncSession) -> None:
     sink = RecordingSink(EventWriter(env.session_id))
-    report = await run(env, "[fake:quick_edit] Fix add()", sink)
+    report = await run(env, "[fake:scenario_quick_edit] Fix add()", sink)
     assert report.outcome.kind == OutcomeKind.FINISHED, report.outcome
     assert report.outcome.summary.startswith("Fixed add()")
 
@@ -237,9 +237,13 @@ async def test_scenario_1_quick_edit_tests_pass(env: Env, db: AsyncSession) -> N
         types,
     ), types
     changed = [e.payload for e in events if e.type == "file.changed"]
+    assert len(changed) == 1
+    diff = changed[0].pop("diff")
+    call_id = changed[0].pop("call_id")
     assert changed == [
         {"path": "calc.py", "change": "modified", "additions": 1, "deletions": 1, "run_id": report.run_id}
     ]
+    assert call_id.startswith("call_") and "+    return a + b" in diff
     by_tool = {e.payload["tool"]: e.payload for e in events if e.type == "tool.completed"}
     assert by_tool["run_tests"]["status"] == "ok" and "2 passed, 0 failed" in by_tool["run_tests"]["summary"]
     assert by_tool["str_replace"]["summary"] == "Edited calc.py (+1 -1)"

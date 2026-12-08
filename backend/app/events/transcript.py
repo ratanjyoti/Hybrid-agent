@@ -81,7 +81,11 @@ class Transcript:
     def _on_tool_started(self, seq: int, p: dict[str, Any]) -> None:
         item = self._item(f"tool:{p['call_id']}", "tool", seq, id=p["call_id"], output="", truncated=False)
         item.update(
-            run_id=p.get("run_id"), tool=p.get("tool"), args_summary=p.get("args_summary"), status="running"
+            run_id=p.get("run_id"),
+            tool=p.get("tool"),
+            args_summary=p.get("args_summary"),
+            source=p.get("source", "agent"),
+            status="running",
         )
 
     def _on_tool_output(self, seq: int, p: dict[str, Any]) -> None:
@@ -98,7 +102,10 @@ class Transcript:
     def _on_file_changed(self, seq: int, p: dict[str, Any]) -> None:
         key = f"file:{p.get('call_id') or seq}:{p['path']}"
         self._item(
-            key, "file", seq, **{k: p.get(k) for k in ("path", "change", "additions", "deletions", "call_id")}
+            key,
+            "file",
+            seq,
+            **{k: p.get(k) for k in ("path", "change", "additions", "deletions", "call_id", "diff")},
         )
 
     def _on_todo_updated(self, seq: int, p: dict[str, Any]) -> None:

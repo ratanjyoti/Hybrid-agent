@@ -23,6 +23,7 @@ async def test_login_good_and_bad(client: httpx.AsyncClient) -> None:
 
     me = await client.get("/api/v1/auth/me")
     assert me.status_code == 200 and me.json()["email"] == "admin@example.com"
+    assert me.json()["llm_mode"] in {"fake", "live"} and isinstance(me.json()["has_provider_key"], bool)
 
     out = await client.post("/api/v1/auth/logout")
     assert out.status_code == 204

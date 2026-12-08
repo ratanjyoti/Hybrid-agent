@@ -1,0 +1,31 @@
+# Demo script (plan 14, M6 e2e): "[fake:quick_edit] add a hello endpoint" on a project made from the fastapi template.
+# Reads app/main.py, adds GET /hello, checks the file compiles. Works without keys (LLM_MODE=fake).
+name: quick_edit
+roles:
+  small:
+    - say: "Add a hello endpoint"
+  intake:
+    - json: { type: quick_edit, needs_plan: false, risk_tags: [], est_files: 1, hard: false, summary: "Add a GET /hello endpoint to app/main.py" }
+  ask:
+    - say: "Demo mode: switch to Build to let the agent add the endpoint."
+  open_executor:
+    - say: "I'll look at the app first."
+      tools:
+        - { name: list_dir, args: { path: ".", depth: 2 } }
+        - { name: search, args: { pattern: "@app.get", path: "." } }
+        - { name: read_file, args: { path: "app/main.py" } }
+    - say: "The app has one route, `/health`. I'll add `/hello` next to it."
+      tools:
+        - name: str_replace
+          args:
+            path: app/main.py
+            old_str: "    return {\"status\": \"ok\"}\n"
+            new_str: "    return {\"status\": \"ok\"}\n\n\n@app.get(\"/hello\")\ndef hello(name: str = \"world\") -> dict[str, str]:\n    return {\"message\": f\"Hello, {name}!\"}\n"
+    - say: "Checking that the file still compiles."
+      tools:
+        - { name: bash, args: { command: "python -m py_compile app/main.py && echo 'app/main.py compiles'" } }
+    - say: "Added `GET /hello`. It returns `{\"message\": \"Hello, world!\"}` and takes an optional `name` query parameter."
+      tools:
+        - { name: finish, args: { status: done, summary: "Added GET /hello to app/main.py; the file compiles." } }
+  default:
+    - say: "OK."

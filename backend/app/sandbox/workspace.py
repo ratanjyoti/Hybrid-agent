@@ -10,9 +10,11 @@ Every operation is a command inside a sandbox container; the worker never touche
 
 from __future__ import annotations
 
+import asyncio
 import json
 import posixpath
 import shlex
+import weakref
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -35,6 +37,20 @@ from app.sandbox.manager import (
 from app.sandbox.templates import TEMPLATES
 
 log = get_logger(__name__)
+
+# One worktree creation at a time per session in this process: a turn and a panel request (RPC) can both open the
+# session's sandbox at once. Across processes, create_worktree() re-checks after a failed `git worktree add`.
+_WORKTREE_LOCKS: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
+WORKTREE_WAIT_S = 10.0
+
+
+def _worktree_lock(session_id: str) -> asyncio.Lock:
+    lock = _WORKTREE_LOCKS.get(session_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _WORKTREE_LOCKS[session_id] = lock
+    return lock
+
 
 IMPORT_DIR = "/workspace/.import"
 CLONE_TIMEOUT_S = 900
@@ -222,21 +238,47 @@ class Workspace:
     async def create_worktree(
         self, c: Container, session_id: str, base_ref: str | None = None
     ) -> WorktreeInfo:
-        """`git worktree add` for the session, on a new branch agent/<short_id> from the default branch."""
+        """`git worktree add` for the session, on a new branch agent/<short_id> from the default branch.
+
+        Safe to call at the same time from several places (a turn and a panel request): the first one creates the
+        worktree, the others wait and return it.
+        """
+        async with _worktree_lock(session_id):
+            existing = await self._existing_worktree(c, session_id)
+            if existing is not None:
+                return existing
+            path = worktree_path(session_id)
+            branch = branch_name(session_id)
+            ref = base_ref or "HEAD"
+            await self.m.sh(c, "mkdir -p /workspace/.worktrees", workdir=WORKSPACE)
+            try:
+                await self._git(c, f"worktree add -q -b {q(branch)} {q(path)} {q(ref)}")
+            except SandboxError:
+                # Another process may be creating the same worktree: wait for it instead of failing.
+                loop = asyncio.get_running_loop()
+                deadline = loop.time() + WORKTREE_WAIT_S
+                while loop.time() < deadline:
+                    await asyncio.sleep(0.25)
+                    existing = await self._existing_worktree(c, session_id)
+                    if existing is not None:
+                        return existing
+                raise
+            base = await self._git(c, "rev-parse HEAD", cwd=path)
+            return WorktreeInfo(path=path, branch=branch, base_commit=base)
+
+    async def _existing_worktree(self, c: Container, session_id: str) -> WorktreeInfo | None:
         path = worktree_path(session_id)
         branch = branch_name(session_id)
-        existing = await self.m.sh(
+        found = await self.m.sh(
             c, f"test -d {q(path)}/.git || test -f {q(path)}/.git", workdir=WORKSPACE, check=False
         )
-        if existing.exit_code == 0:
-            base = await self._git(c, f"merge-base {q(branch)} HEAD", cwd=REPO, check=False)
-            if not base:
-                base = await self._git(c, "rev-parse HEAD", cwd=path)
-            return WorktreeInfo(path=path, branch=branch, base_commit=base)
-        ref = base_ref or "HEAD"
-        await self.m.sh(c, "mkdir -p /workspace/.worktrees", workdir=WORKSPACE)
-        await self._git(c, f"worktree add -q -b {q(branch)} {q(path)} {q(ref)}")
-        base = await self._git(c, "rev-parse HEAD", cwd=path)
+        if found.exit_code != 0:
+            return None
+        base = await self._git(c, f"merge-base {q(branch)} HEAD", cwd=REPO, check=False)
+        if not base:
+            base = await self._git(c, "rev-parse HEAD", cwd=path, check=False)
+        if not base:
+            return None  # created but not checked out yet
         return WorktreeInfo(path=path, branch=branch, base_commit=base)
 
     async def remove_worktree(self, c: Container, session_id: str) -> None:
@@ -263,6 +305,14 @@ class Workspace:
             return None
         await self._git(c, f"commit -q -m {q(message)}", cwd=path)
         return await self._git(c, "rev-parse HEAD", cwd=path)
+
+    async def list_files(self, c: Container, session_id: str, limit: int = 5000) -> tuple[list[str], bool]:
+        """Tracked and untracked (not ignored) files of the worktree, for the @ file picker."""
+        out = await self._git(
+            c, "ls-files --cached --others --exclude-standard", cwd=worktree_path(session_id)
+        )
+        files = sorted({line for line in out.splitlines() if line})
+        return files[:limit], len(files) > limit
 
     async def head(self, c: Container, session_id: str) -> str:
         return await self._git(c, "rev-parse HEAD", cwd=worktree_path(session_id))

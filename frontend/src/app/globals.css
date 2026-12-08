@@ -135,3 +135,32 @@
     scroll-behavior: auto !important;
   }
 }
+
+/* Shiki dual themes (markdown code blocks): colours come from CSS variables per theme. */
+.shiki-wrap .shiki,
+.shiki-wrap .shiki span {
+  color: var(--shiki-light);
+  background-color: transparent;
+}
+.dark .shiki-wrap .shiki,
+.dark .shiki-wrap .shiki span {
+  color: var(--shiki-dark);
+}
+
+/* Streaming caret after the last assistant text. */
+.streaming-caret::after {
+  content: "";
+  display: inline-block;
+  width: 0.5em;
+  height: 1.1em;
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  background: currentColor;
+  opacity: 0.6;
+  animation: caret-blink 1s steps(2, start) infinite;
+}
+@keyframes caret-blink {
+  to {
+    visibility: hidden;
+  }
+}

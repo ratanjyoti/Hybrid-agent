@@ -39,3 +39,9 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# generated
+/src/lib/api/openapi.json
+/public/monaco/
+/test-results/
+/playwright-report/

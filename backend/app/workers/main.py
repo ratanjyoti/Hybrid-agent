@@ -130,6 +130,15 @@ async def _janitor(stop: asyncio.Event) -> None:
             await asyncio.wait_for(stop.wait(), timeout=JANITOR_EVERY_S)
 
 
+async def _rpc(stop: asyncio.Event) -> None:
+    """Serve the API's sandbox requests (file tree, files, changes, undo, merge; ADR 0005)."""
+    from app import rpc
+    from app.core.redis import get_redis
+    from app.sandbox.session_ops import OPS
+
+    await rpc.serve(get_redis(), OPS, stop)
+
+
 IDLE_CHECK_EVERY_S = 60.0
 
 
@@ -175,6 +184,7 @@ async def main() -> None:
     tasks.append(asyncio.create_task(_janitor(stop)))
     tasks.append(asyncio.create_task(_liveness(stop)))
     tasks.append(asyncio.create_task(_idle_sandboxes(stop)))
+    tasks.append(asyncio.create_task(_rpc(stop)))
     await stop.wait()
     log.info("worker.stopping")
     for t in tasks:

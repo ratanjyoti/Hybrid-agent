@@ -1,5 +1,5 @@
 # Scenario 1 (plan section 14): quick edit, tests pass.
-name: quick_edit
+name: scenario_quick_edit
 roles:
   open_executor:
     - say: "Looking at the code first."

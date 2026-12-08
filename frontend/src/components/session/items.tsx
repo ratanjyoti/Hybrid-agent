@@ -1,0 +1,542 @@
+"use client";
+
+import {
+  AlertTriangle,
+  ArrowUpRight,
+  CheckCircle2,
+  ChevronRight,
+  CircleSlash,
+  FileCode2,
+  FilePen,
+  FileSearch,
+  FolderTree,
+  GitCompare,
+  ListTodo,
+  Loader2,
+  Search,
+  ShieldAlert,
+  TerminalSquare,
+  XCircle,
+} from "lucide-react";
+import { useState, type KeyboardEvent, type ReactNode } from "react";
+
+import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { errorMessage } from "@/lib/api/client";
+import { useDecideApproval } from "@/lib/api/hooks";
+import { duration, plural, usd } from "@/lib/format";
+import { useUi } from "@/lib/store/ui";
+import { groupLabel, type MessageItem, type NoteItem, type Payload, type RunItem, type ToolItem } from "@/lib/transcript/reducer";
+import { cn } from "@/lib/utils";
+
+import { CopyButton, Markdown } from "./markdown";
+
+const TIER_DOT: Record<string, string> = {
+  frontier: "bg-tier-frontier",
+  open: "bg-tier-open",
+  small: "bg-tier-small",
+  fake: "bg-tier-fake",
+};
+
+/** Model chip (plan 7.5): tier dot + model name; tooltip with the routing reason. */
+export function ModelChip({ run, reason }: { run?: RunItem; reason?: string | null }) {
+  if (!run) return null;
+  const tier = run.tier || "open";
+  const chip = (
+    <span className="inline-flex h-6 max-w-full items-center gap-1.5 rounded-full border bg-surface px-2 text-caption text-text-muted" tabIndex={0}>
+      <span className={cn("size-2 shrink-0 rounded-full", TIER_DOT[tier] ?? "bg-tier-small")} aria-hidden />
+      <span className="truncate">
+        {run.displayName || run.modelId} · {tier}
+      </span>
+    </span>
+  );
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{chip}</TooltipTrigger>
+      <TooltipContent className="max-w-xs">
+        <p className="font-medium">{run.modelId}</p>
+        <p>Role: {run.role.replace(/_/g, " ")}</p>
+        {reason && <p>Why: {reason}</p>}
+        {run.warning && <p>{run.warning}</p>}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+export function UserMessage({ item }: { item: MessageItem }) {
+  return (
+    <div className="flex justify-end">
+      <div
+        className={cn(
+          "max-w-[85%] rounded-xl bg-surface-2 px-4 py-3 text-reading break-words whitespace-pre-wrap",
+          item.pending && "opacity-60",
+        )}
+        data-testid="user-message"
+      >
+        {item.text}
+        {item.pending && <span className="sr-only"> (sending)</span>}
+      </div>
+    </div>
+  );
+}
+
+export function AssistantMessage({ item, run, reason }: { item: MessageItem; run?: RunItem; reason?: string | null }) {
+  return (
+    <div className="space-y-2" data-testid="assistant-message">
+      {run && (
+        <div>
+          <ModelChip run={run} reason={reason} />
+        </div>
+      )}
+      <Markdown text={item.text} />
+      {item.streaming && <span className="streaming-caret text-text-muted" aria-hidden />}
+    </div>
+  );
+}
+
+const TOOL_ICON: Record<string, typeof FileSearch> = {
+  read_file: FileCode2,
+  search: Search,
+  list_dir: FolderTree,
+  repo_map: FolderTree,
+  git_diff: GitCompare,
+  todo_write: ListTodo,
+};
+const TOOL_VERB: Record<string, string> = {
+  read_file: "Read",
+  search: "Searched",
+  list_dir: "Listed",
+  repo_map: "Mapped",
+  git_diff: "Diffed",
+  todo_write: "Updated the plan",
+};
+
+function StatusIcon({ status, exitCode }: { status: string; exitCode?: number | null }) {
+  if (status === "running") return <Loader2 className="size-3.5 animate-spin text-text-muted" aria-label="Running" />;
+  if (status === "ok" && (exitCode == null || exitCode === 0)) return <CheckCircle2 className="size-3.5 text-success-text" aria-label="Done" />;
+  if (status === "cancelled" || status === "interrupted") return <CircleSlash className="size-3.5 text-text-muted" aria-label={status} />;
+  return <XCircle className="size-3.5 text-danger-text" aria-label="Failed" />;
+}
+
+function Output({ text, truncated }: { text: string; truncated?: boolean }) {
+  return (
+    <div className="relative mt-1 rounded-lg border bg-surface-2">
+      <CopyButton text={text} className="absolute top-1 right-1" />
+      <pre className="max-h-80 overflow-auto p-3 pr-20 font-mono text-code whitespace-pre-wrap">
+        {text || "(no output)"}
+        {truncated && "\n... output truncated"}
+      </pre>
+    </div>
+  );
+}
+
+function ToolRow({ t }: { t: ToolItem }) {
+  const [open, setOpen] = useState(false);
+  const Icon = TOOL_ICON[t.tool] ?? TerminalSquare;
+  const hasOutput = Boolean(t.output);
+  return (
+    <li>
+      <button
+        type="button"
+        onClick={() => hasOutput && setOpen((o) => !o)}
+        aria-expanded={hasOutput ? open : undefined}
+        disabled={!hasOutput}
+        className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-small enabled:hover:bg-surface-2 disabled:cursor-default"
+      >
+        <Icon className="size-3.5 shrink-0 text-text-muted" aria-hidden />
+        <span className="shrink-0 text-text-muted">{TOOL_VERB[t.tool] ?? t.tool}</span>
+        <span className="min-w-0 truncate font-mono text-code" title={t.argsSummary}>
+          {t.argsSummary}
+        </span>
+        {t.summary && <span className="hidden shrink-0 truncate text-caption text-text-muted sm:inline">· {t.summary}</span>}
+        <span className="ml-auto flex shrink-0 items-center gap-2 text-caption text-text-muted">
+          {duration(t.durationMs)}
+          <StatusIcon status={t.status} />
+        </span>
+      </button>
+      {open && <Output text={t.output} truncated={t.truncated} />}
+    </li>
+  );
+}
+
+/** "Explored 6 files and 2 searches" (plan 7.5). */
+export function ToolGroup({ tools }: { tools: ToolItem[] }) {
+  const [open, setOpen] = useState(false);
+  const running = tools.some((t) => t.status === "running");
+  const failed = tools.some((t) => t.status !== "ok" && t.status !== "running");
+  return (
+    <div data-testid="tool-group">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        className="flex items-center gap-1.5 rounded-md py-1 pr-2 text-small text-text-muted transition-colors hover:text-text"
+      >
+        <ChevronRight className={cn("size-4 transition-transform", open && "rotate-90")} aria-hidden />
+        {running ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <FileSearch className="size-3.5" aria-hidden />}
+        {groupLabel(tools)}
+        {failed && <span className="text-danger-text">· some steps failed</span>}
+      </button>
+      {open && <ul className="mt-1 space-y-0.5 border-l pl-3">{tools.map((t) => <ToolRow key={t.key} t={t} />)}</ul>}
+    </div>
+  );
+}
+
+function DiffLines({ diff }: { diff: string }) {
+  return (
+    <pre className="overflow-x-auto border-t bg-surface-2 py-2 font-mono text-code" aria-label="First lines of the diff">
+      {diff.split("\n").map((line, i) => (
+        <div
+          key={i}
+          className={cn(
+            "px-3",
+            line.startsWith("+") && "bg-success-soft text-success-text",
+            line.startsWith("-") && "bg-danger-soft text-danger-text",
+            line.startsWith("@@") && "text-info-text",
+          )}
+        >
+          {line || " "}
+        </div>
+      ))}
+    </pre>
+  );
+}
+
+/** Edit card (plan 7.5): path, +a -d, the first 12 diff lines, "Open in Changes". */
+export function EditCard({ tool }: { tool: ToolItem }) {
+  const openTab = useUi((s) => s.openTab);
+  const files = tool.files.length ? tool.files : null;
+  if (!files) {
+    return (
+      <div className="flex items-center gap-2 text-small text-text-muted">
+        <FilePen className="size-3.5" aria-hidden />
+        <span>{tool.status === "running" ? "Editing" : "Edit"}</span>
+        <span className="truncate font-mono text-code">{tool.argsSummary}</span>
+        <StatusIcon status={tool.status} />
+        {tool.status !== "ok" && tool.status !== "running" && tool.summary && <span className="text-danger-text">{tool.summary}</span>}
+      </div>
+    );
+  }
+  return (
+    <div className="space-y-2">
+      {files.map((f) => (
+        <div key={f.key} className="overflow-hidden rounded-xl border bg-surface" data-testid="edit-card">
+          <div className="flex items-center gap-2 px-3 py-2">
+            <FilePen className="size-4 shrink-0 text-text-muted" aria-hidden />
+            <span className="min-w-0 truncate font-mono text-code" title={f.path}>
+              {f.path}
+            </span>
+            {f.change === "added" && <span className="rounded-full bg-success-soft px-1.5 text-caption text-success-text">new</span>}
+            <span className="shrink-0 font-mono text-caption tabular-nums">
+              <span className="text-success-text">+{f.additions}</span> <span className="text-danger-text">-{f.deletions}</span>
+            </span>
+            <Button variant="ghost" size="sm" className="ml-auto shrink-0" onClick={() => openTab("changes", f.path)}>
+              Open in Changes <ArrowUpRight aria-hidden />
+            </Button>
+          </div>
+          {f.diff && <DiffLines diff={f.diff} />}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** Command card (plan 7.5): `$ command`, exit-code badge, the last 20 output lines, Expand, "Open in Terminal". */
+export function CommandCard({ tool }: { tool: ToolItem }) {
+  const openTab = useUi((s) => s.openTab);
+  const [expanded, setExpanded] = useState(false);
+  const lines = tool.output.replace(/\n$/, "").split("\n");
+  const shown = expanded ? tool.output : lines.slice(-20).join("\n");
+  const ok = tool.status === "ok" && (tool.exitCode == null || tool.exitCode === 0);
+  const running = tool.status === "running";
+  return (
+    <div className="overflow-hidden rounded-xl border bg-surface" data-testid="command-card" data-status={running ? "running" : ok ? "success" : "error"}>
+      <div className="flex items-center gap-2 px-3 py-2">
+        <span className="font-mono text-code text-text-muted" aria-hidden>
+          $
+        </span>
+        <span className="min-w-0 flex-1 truncate font-mono text-code" title={tool.argsSummary}>
+          {tool.argsSummary}
+        </span>
+        {running ? (
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-info-soft px-2 py-0.5 text-caption text-info-text">
+            <Loader2 className="size-3 animate-spin" aria-hidden /> Running
+          </span>
+        ) : ok ? (
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-success-soft px-2 py-0.5 text-caption text-success-text">
+            <CheckCircle2 className="size-3" aria-hidden /> exit 0
+          </span>
+        ) : (
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-danger-soft px-2 py-0.5 text-caption text-danger-text">
+            <XCircle className="size-3" aria-hidden /> {tool.exitCode != null ? `exit ${tool.exitCode}` : tool.status}
+          </span>
+        )}
+        <span className="hidden shrink-0 text-caption text-text-muted sm:inline">{duration(tool.durationMs)}</span>
+      </div>
+      {tool.output && (
+        <pre className="max-h-80 overflow-auto border-t bg-surface-2 px-3 py-2 font-mono text-code whitespace-pre-wrap">{shown}</pre>
+      )}
+      <div className="flex items-center gap-1 border-t px-2 py-1">
+        {lines.length > 20 && (
+          <Button variant="ghost" size="sm" onClick={() => setExpanded((e) => !e)} aria-expanded={expanded}>
+            {expanded ? "Collapse" : `Expand (${lines.length} lines)`}
+          </Button>
+        )}
+        {tool.summary && <span className="truncate px-1 text-caption text-text-muted">{tool.summary}</span>}
+        <Button variant="ghost" size="sm" className="ml-auto" onClick={() => openTab("terminal")}>
+          Open in Terminal <ArrowUpRight aria-hidden />
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** Routing / escalation note (plan 7.5): a slim muted row with details on click. */
+export function RoutingNote({ note, run }: { note: NoteItem; run?: RunItem }) {
+  const [open, setOpen] = useState(false);
+  const d = note.data;
+  const escalation = note.kind === "escalation";
+  const model = run?.displayName ?? (d.to_model as string) ?? (d.model_id as string) ?? "";
+  const label = escalation
+    ? `Escalated to ${model || "a stronger model"}: ${String(d.reason ?? d.trigger ?? "")}`
+    : `Routed to ${model || String(d.role ?? "a model").replace(/_/g, " ")}${d.reason ? `: ${String(d.reason)}` : ""}`;
+  return (
+    <div className="text-small text-text-muted" data-testid="routing-note">
+      <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="flex max-w-full items-center gap-1.5 hover:text-text">
+        <ArrowUpRight className={cn("size-3.5 shrink-0", escalation && "text-warning-text")} aria-hidden />
+        <span className="truncate">{label}</span>
+      </button>
+      {open && (
+        <dl className="mt-1 ml-5 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-caption">
+          {Object.entries(d)
+            .filter(([k, v]) => v != null && typeof v !== "object" && k !== "task_id")
+            .map(([k, v]) => (
+              <div key={k} className="contents">
+                <dt>{k.replace(/_/g, " ")}</dt>
+                <dd className="font-mono break-all">{String(v)}</dd>
+              </div>
+            ))}
+        </dl>
+      )}
+    </div>
+  );
+}
+
+const ERROR_HELP: Record<string, string> = {
+  no_model_available: "Add a model key in .env, or use demo mode (LLM_MODE=fake).",
+  budget_exceeded: "Raise the budget in .env or start a new session.",
+  sandbox_unavailable: "Check that Docker is running, then send the message again.",
+  internal: "Send the message again. If it keeps failing, check the worker logs.",
+};
+
+/** Error card (plan 7.5): what failed, what to do, Retry/Resume, Details. */
+export function ErrorCard({ note, onRetry }: { note: NoteItem; onRetry?: () => void }) {
+  const code = String(note.data.code ?? "error");
+  const message = String(note.data.message ?? "Something went wrong.");
+  return (
+    <div role="alert" className="space-y-2 rounded-xl border border-danger/40 bg-danger-soft px-4 py-3 text-small" data-testid="error-card">
+      <p className="flex items-start gap-2 font-medium text-danger-text">
+        <XCircle className="mt-0.5 size-4 shrink-0" aria-hidden /> {message}
+      </p>
+      <p className="text-text">{ERROR_HELP[code] ?? "Try again, or rephrase the request."}</p>
+      <div className="flex items-center gap-3">
+        {note.data.retryable !== false && onRetry && (
+          <Button size="sm" variant="outline" onClick={onRetry}>
+            Retry
+          </Button>
+        )}
+        <details className="text-caption text-text-muted">
+          <summary className="cursor-pointer">Details</summary>
+          <code className="font-mono">{code}</code>
+        </details>
+      </div>
+    </div>
+  );
+}
+
+/** Summary card (plan 7.5): files, tests, cost and model mix, actions. */
+export function SummaryCard({ note, onMerge, onUndo }: { note: NoteItem; onMerge?: () => void; onUndo?: () => void }) {
+  const openTab = useUi((s) => s.openTab);
+  const d = note.data;
+  const files = (d.changed_files as { path: string; status: string; additions: number; deletions: number }[]) ?? [];
+  const mix = (d.model_mix as { model_id: string; cost_usd: string; calls: number }[]) ?? [];
+  const outcome = String(d.outcome ?? "");
+  const ok = outcome === "finished";
+  const add = files.reduce((n, f) => n + (f.additions ?? 0), 0);
+  const del = files.reduce((n, f) => n + (f.deletions ?? 0), 0);
+  return (
+    <div className="space-y-3 rounded-xl border bg-surface p-4" data-testid="summary-card">
+      <div className="flex items-center gap-2">
+        {ok ? <CheckCircle2 className="size-4 text-success-text" aria-hidden /> : <AlertTriangle className="size-4 text-warning-text" aria-hidden />}
+        <span className="font-medium">{ok ? "Done" : outcome === "cancelled" ? "Stopped" : "Finished with problems"}</span>
+        <span className="ml-auto text-caption text-text-muted tabular-nums">{usd(d.cost_usd as string)}</span>
+      </div>
+      {typeof d.text === "string" && d.text && <p className="text-body">{d.text}</p>}
+      <ul className="space-y-1 text-small">
+        <li className="flex items-center gap-2 text-text-muted">
+          <FilePen className="size-3.5" aria-hidden />
+          {files.length ? (
+            <>
+              {plural(files.length, "file")} changed
+              <span className="font-mono text-caption">
+                <span className="text-success-text">+{add}</span> <span className="text-danger-text">-{del}</span>
+              </span>
+            </>
+          ) : (
+            "No files changed"
+          )}
+        </li>
+        {typeof d.tests === "string" && d.tests && (
+          <li className="flex items-center gap-2 text-text-muted">
+            <CheckCircle2 className="size-3.5" aria-hidden /> Tests: {d.tests}
+          </li>
+        )}
+        {mix.length > 0 && (
+          <li className="text-caption text-text-muted">
+            Models: {mix.map((m) => `${m.model_id} (${plural(m.calls, "call")})`).join(", ")}
+          </li>
+        )}
+      </ul>
+      {files.length > 0 && (
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" onClick={() => openTab("changes")}>
+            Review changes
+          </Button>
+          {onMerge && (
+            <Button size="sm" variant="outline" onClick={onMerge}>
+              Merge into main
+            </Button>
+          )}
+          {onUndo && (
+            <Button size="sm" variant="ghost" onClick={onUndo}>
+              Undo
+            </Button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Approval card (plan 7.5): Allow once / Allow for this session / Deny; keys a / s / d when focused. */
+export function ApprovalCard({ note }: { note: NoteItem }) {
+  const decide = useDecideApproval();
+  const [error, setError] = useState<string | null>(null);
+  const d = note.data;
+  const payload = (d.payload ?? {}) as Payload;
+  const status = String(d.status ?? "pending");
+  const pending = status === "pending";
+  const act = async (decision: "allow" | "deny", scope: "once" | "session") => {
+    setError(null);
+    try {
+      await decide.mutateAsync({ id: note.id!, decision, scope });
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  };
+  const onKey = (e: KeyboardEvent) => {
+    if (!pending || e.target !== e.currentTarget) return;
+    if (e.key === "a") void act("allow", "once");
+    else if (e.key === "s") void act("allow", "session");
+    else if (e.key === "d") void act("deny", "once");
+  };
+  const what = payload.command ? (
+    <>
+      The agent wants to run <code className="rounded bg-surface px-1 font-mono">{String(payload.command)}</code>
+    </>
+  ) : (
+    <>The agent asks for permission ({String(d.kind ?? "action")})</>
+  );
+  return (
+    <div
+      tabIndex={pending ? 0 : -1}
+      onKeyDown={onKey}
+      aria-label={pending ? "Approval needed. Press a to allow once, s to allow for this session, d to deny." : undefined}
+      className={cn("space-y-2 rounded-xl border px-4 py-3 text-small", pending ? "border-warning/50 bg-warning-soft" : "bg-surface text-text-muted")}
+      data-testid="approval-card"
+      data-approval-focus={pending ? "" : undefined}
+    >
+      <p className="flex items-start gap-2">
+        <ShieldAlert className={cn("mt-0.5 size-4 shrink-0", pending && "text-warning-text")} aria-hidden />
+        <span>{what}</span>
+      </p>
+      {typeof payload.reason === "string" && payload.reason && <p className="text-text-muted">Why it asks: {payload.reason}</p>}
+      {pending ? (
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" onClick={() => act("allow", "once")} disabled={decide.isPending}>
+            Allow once <kbd className="ml-1 opacity-70">a</kbd>
+          </Button>
+          <Button size="sm" variant="outline" onClick={() => act("allow", "session")} disabled={decide.isPending}>
+            Allow for this session <kbd className="ml-1 opacity-70">s</kbd>
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => act("deny", "once")} disabled={decide.isPending}>
+            Deny <kbd className="ml-1 opacity-70">d</kbd>
+          </Button>
+        </div>
+      ) : (
+        <p>{status === "allowed" ? "Allowed." : status === "denied" ? "Denied." : status === "expired" ? "Expired (the agent stopped)." : status}</p>
+      )}
+      {error && <p className="text-danger-text">{error}</p>}
+    </div>
+  );
+}
+
+/** Todo checklist from todo_write (plan 7.5): at most 7 lines, then "Show all". */
+export function TodoList({ note }: { note: NoteItem }) {
+  const [all, setAll] = useState(false);
+  const items = (note.data.items as { id: string; text: string; status: string }[]) ?? [];
+  if (!items.length) return null;
+  const shown = all ? items : items.slice(0, 7);
+  return (
+    <div className="rounded-xl border bg-surface px-4 py-3 text-small">
+      <ul className="space-y-1">
+        {shown.map((t) => (
+          <li key={t.id} className="flex items-center gap-2">
+            {t.status === "completed" ? (
+              <CheckCircle2 className="size-3.5 text-success-text" aria-hidden />
+            ) : t.status === "in_progress" ? (
+              <Loader2 className="size-3.5 animate-spin text-info-text" aria-hidden />
+            ) : (
+              <span className="size-3.5 rounded-full border" aria-hidden />
+            )}
+            <span className={cn(t.status === "completed" && "text-text-muted line-through")}>{t.text}</span>
+            <span className="sr-only">({t.status.replace("_", " ")})</span>
+          </li>
+        ))}
+      </ul>
+      {items.length > 7 && (
+        <button type="button" onClick={() => setAll((a) => !a)} className="mt-1 text-caption text-brand-text hover:underline">
+          {all ? "Show less" : `Show all (${items.length})`}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** Status line (plan 7.5): animated dots + current step. aria-live announces the step, not the tokens. */
+export function StatusLine({ activity }: { activity: string }) {
+  return (
+    <div className="flex items-center gap-2 text-small text-text-muted" data-testid="status-line">
+      <span className="flex gap-1" aria-hidden>
+        {[0, 1, 2].map((i) => (
+          <span key={i} className="size-1.5 animate-bounce rounded-full bg-brand" style={{ animationDelay: `${i * 120}ms` }} />
+        ))}
+      </span>
+      <span aria-live="polite">{activity}...</span>
+    </div>
+  );
+}
+
+export function Banner({ tone, icon, children }: { tone: "warning" | "info" | "danger"; icon?: ReactNode; children: ReactNode }) {
+  const cls = {
+    warning: "border-warning/40 bg-warning-soft text-warning-text",
+    info: "border-info/30 bg-info-soft text-info-text",
+    danger: "border-danger/40 bg-danger-soft text-danger-text",
+  }[tone];
+  return (
+    <div role="status" className={cn("flex flex-wrap items-center gap-2 rounded-xl border px-4 py-2.5 text-small", cls)}>
+      {icon}
+      {children}
+    </div>
+  );
+}
