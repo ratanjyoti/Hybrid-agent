@@ -1,0 +1,20 @@
+# Exercises every executor tool against a real sandbox (M4 integration test).
+name: tools_tour
+roles:
+  open_executor:
+    - tools:
+        - { name: list_dir, args: { path: ".", depth: 2 } }
+        - { name: repo_map, args: {} }
+        - { name: search, args: { pattern: "return a", regex: false } }
+        - { name: search, args: { pattern: "SECRET" } }
+    - tools:
+        - { name: write_file, args: { path: "README.md", content: "overwritten\n" } }
+        - { name: write_file, args: { path: "notes/todo.txt", content: "one\ntwo\n" } }
+        - { name: bash, args: { command: "echo x > made_by_bash.txt && echo done" } }
+        - { name: bash, args: { command: "sudo ls" } }
+        - { name: read_file, args: { path: ".env" } }
+        - { name: read_file, args: { path: "../../repo/calc.py" } }
+    - tools:
+        - { name: git_diff, args: {} }
+        - { name: run_tests, args: { target: "tests.test_calc.CalcTest.test_mul" } }
+    - tools: [ { name: finish, args: { status: done, summary: "Tour done." } } ]

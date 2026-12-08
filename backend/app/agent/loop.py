@@ -1,0 +1,284 @@
+"""Executor loop (plan section 5.5).
+
+One run = one model (pinned) and one conversation. Each step: checks (stop, run budget, task/session/month budgets,
+context size), one model call (streamed as `message.delta`), then the tool calls (in the sandbox). The loop ends with
+an `Outcome` that the orchestrator acts on (verify, reflect, escalate, replan or stop; M7).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+from collections.abc import Coroutine
+from dataclasses import dataclass, field
+from decimal import Decimal
+from enum import StrEnum
+from typing import Any, Protocol
+
+from app.agent.compaction import compact, estimate_tokens
+from app.agent.loopdetect import LoopDetector
+from app.agent.schemas import FinishArgs
+from app.agent.tools.runtime import ToolResult, ToolRuntime
+from app.core.ids import new_id
+from app.core.logging import get_logger
+from app.events.writer import Coalescer, EventSink
+from app.llm.budget import BudgetReached
+from app.llm.client import LlmError, LlmRequest, LlmResult, ModelClient
+from app.registry.schema import Budget, RoutingDefaults
+
+log = get_logger(__name__)
+
+NUDGE = "Continue with tools, or call finish()."
+
+
+class OutcomeKind(StrEnum):
+    FINISHED = "finished"  # finish(done) or a final answer after the nudge
+    BLOCKED = "blocked"  # finish(blocked)
+    LOOP = "loop"  # E4
+    BUDGET = "budget"  # run step or cost budget (E5)
+    BUDGET_STOP = "budget_stop"  # task, session or month budget: stop, do not escalate
+    CONTEXT = "context"  # E6
+    TOOL_ERRORS = "tool_errors"  # E7
+    CANCELLED = "cancelled"
+    ERROR = "error"  # no model available, bad request, ...
+
+
+@dataclass
+class Outcome:
+    kind: OutcomeKind
+    summary: str = ""
+    reason: str | None = None
+    finish: FinishArgs | None = None
+    error_code: str | None = None
+
+
+@dataclass
+class RunState:
+    run_id: str
+    session_id: str
+    project_id: str
+    task_id: str | None
+    role: str
+    model_key: str
+    tier: str
+    effective_window: int
+    budget: Budget
+    messages: list[dict[str, Any]]
+    tools: list[dict[str, Any]]
+    profile: str | None = None
+    cost_usd: Decimal = Decimal(0)
+    ref_cost_usd: Decimal = Decimal(0)
+    steps: int = 0
+    compacted: bool = False
+    nudged: bool = False
+    context_tokens: int = 0
+    parse_errors: list[tuple[int, int]] = field(default_factory=list)  # (step, errors)
+    last_tests: str | None = None
+    final_text: str = ""
+
+
+class RunStore(Protocol):
+    async def record_call(self, state: RunState, result: LlmResult) -> tuple[Decimal, Decimal]:
+        """Store the llm_calls row and add the cost to the run, task and session. Returns the session totals."""
+        ...
+
+    async def add_assistant_message(self, state: RunState, message_id: str, text: str) -> None: ...
+
+    async def check_budgets(self, state: RunState) -> BudgetReached | None: ...
+
+    async def mark_unhealthy(self, endpoint_id: str, reason: str) -> None: ...
+
+
+class RunCancelled(Exception):
+    pass
+
+
+async def cancellable[T](coro: Coroutine[Any, Any, T], cancel: asyncio.Event) -> T:
+    task: asyncio.Task[T] = asyncio.create_task(coro)
+    stop = asyncio.create_task(cancel.wait())
+    try:
+        await asyncio.wait({task, stop}, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        stop.cancel()
+    if task.done():
+        return task.result()
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError, Exception):
+        await task
+    raise RunCancelled
+
+
+@dataclass
+class LoopDeps:
+    client: ModelClient
+    runtime: ToolRuntime
+    events: EventSink
+    store: RunStore
+    cancel: asyncio.Event
+    defaults: RoutingDefaults
+
+
+async def _emit_error(events: EventSink, code: str, message: str, retryable: bool, **extra: Any) -> None:
+    await events.emit("error", {"code": code, "message": message, "retryable": retryable, **extra})
+
+
+def _parse_error_limit(state: RunState, defaults: RoutingDefaults) -> bool:
+    window = defaults.tool_parse_errors_window
+    recent = sum(n for s, n in state.parse_errors if s > state.steps - window.steps)
+    return recent >= window.errors
+
+
+async def _record(deps: LoopDeps, state: RunState, result: LlmResult) -> None:
+    session_cost, est_frontier = await deps.store.record_call(state, result)
+    state.cost_usd += result.costs.cost_usd
+    state.ref_cost_usd += result.costs.ref_cost_usd
+    await deps.events.emit(
+        "cost.updated",
+        {
+            "session_cost_usd": session_cost,
+            "est_frontier_cost_usd": est_frontier,
+            "run_id": state.run_id,
+            "run_cost_usd": state.cost_usd,
+        },
+    )
+
+
+async def _compact(state: RunState, deps: LoopDeps) -> bool:
+    done = await compact(state.messages, deps.client, run_key=state.run_id, profile=state.profile)
+    state.compacted = True
+    if done is None:
+        return False
+    state.messages, result = done
+    await _record(deps, state, result)
+    state.context_tokens = estimate_tokens(state.messages)
+    log.info("run.compacted", run_id=state.run_id, tokens=state.context_tokens)
+    return True
+
+
+async def executor_loop(state: RunState, deps: LoopDeps) -> Outcome:
+    defaults = deps.defaults
+    detector = LoopDetector(defaults.loop_repeat_threshold, defaults.no_progress_steps)
+    marker = await deps.runtime.progress_marker()
+    if not state.context_tokens:
+        state.context_tokens = estimate_tokens(state.messages)
+
+    while state.steps < state.budget.max_steps:
+        if deps.cancel.is_set():
+            return Outcome(OutcomeKind.CANCELLED, reason="stopped by the user")
+        if state.cost_usd >= state.budget.max_usd:
+            return Outcome(OutcomeKind.BUDGET, reason=f"run cost budget of ${state.budget.max_usd} reached")
+        reached = await deps.store.check_budgets(state)
+        if reached is not None:
+            await _emit_error(deps.events, "budget_reached", str(reached), False, budget=reached.status.name)
+            return Outcome(OutcomeKind.BUDGET_STOP, reason=str(reached), error_code="budget_reached")
+        if state.context_tokens > state.effective_window * defaults.compaction_at:
+            if state.compacted:
+                return Outcome(OutcomeKind.CONTEXT, reason="context still too large after one compaction")
+            try:
+                await cancellable(_compact(state, deps), deps.cancel)
+            except RunCancelled:
+                return Outcome(OutcomeKind.CANCELLED, reason="stopped by the user")
+            except LlmError as exc:
+                return Outcome(OutcomeKind.CONTEXT, reason=f"compaction failed: {exc.message}")
+            if state.context_tokens > state.effective_window * defaults.escalate_context_at:
+                return Outcome(OutcomeKind.CONTEXT, reason="context too large after compaction")
+
+        message_id = new_id()
+
+        async def _delta(text: str, _mid: str = message_id) -> None:
+            await deps.events.emit(
+                "message.delta", {"message_id": _mid, "run_id": state.run_id, "text": text}
+            )
+
+        deltas = Coalescer(_delta)
+        request = LlmRequest(
+            role=state.role,
+            messages=state.messages,
+            tools=state.tools or None,
+            profile=state.profile,
+            pin_model=state.model_key,
+            run_key=state.run_id,
+        )
+        try:
+            result = await cancellable(deps.client.complete(request, on_delta=deltas.add), deps.cancel)
+        except RunCancelled:
+            await deltas.flush()
+            return Outcome(OutcomeKind.CANCELLED, reason="stopped by the user")
+        except LlmError as exc:
+            await deltas.flush()
+            if exc.code == "context_too_long" and not state.compacted:
+                try:
+                    await cancellable(_compact(state, deps), deps.cancel)
+                except (RunCancelled, LlmError):
+                    return Outcome(OutcomeKind.CONTEXT, reason=exc.message)
+                continue
+            if exc.code == "context_too_long":
+                return Outcome(OutcomeKind.CONTEXT, reason=exc.message)
+            await _emit_error(deps.events, exc.code, exc.message, exc.retryable, run_id=state.run_id)
+            return Outcome(OutcomeKind.ERROR, reason=exc.message, error_code=exc.code)
+        await deltas.flush()
+
+        state.steps += 1
+        await _record(deps, state, result)
+        state.context_tokens = result.usage.prompt_total + result.usage.output_total
+        state.messages.append(result.assistant_message)
+        text = result.text.strip()
+        if text:
+            state.final_text = text
+            await deps.store.add_assistant_message(state, message_id, text)
+            await deps.events.emit(
+                "message.completed",
+                {
+                    "message_id": message_id,
+                    "run_id": state.run_id,
+                    "text": text,
+                    "model_id": result.model_key,
+                },
+            )
+
+        if not result.tool_calls:
+            if state.nudged or not state.tools:
+                return Outcome(OutcomeKind.FINISHED, summary=text)
+            state.nudged = True
+            state.messages.append({"role": "user", "content": NUDGE})
+            continue
+
+        results: list[ToolResult] = await deps.runtime.execute(result.tool_calls, state.steps)
+        state.messages.extend(r.message() for r in results)
+        state.context_tokens += sum(len(r.content) for r in results) // 4
+
+        if deps.cancel.is_set() or any(r.status == "cancelled" for r in results):
+            return Outcome(OutcomeKind.CANCELLED, reason="stopped by the user")
+
+        finish = next((r.finish for r in results if r.finish is not None), None)
+        if finish is not None:
+            kind = OutcomeKind.FINISHED if finish.status == "done" else OutcomeKind.BLOCKED
+            return Outcome(kind, summary=finish.summary, reason=finish.reason, finish=finish)
+
+        progressed = False
+        if any(r.mutating for r in results):
+            new_marker = await deps.runtime.progress_marker()
+            progressed = new_marker != marker
+            marker = new_marker
+        tests = [r.tests for r in results if r.tests is not None]
+        if tests:
+            summary = json.dumps({k: tests[-1].get(k) for k in ("exit_code", "passed", "failed", "failing")})
+            if summary != state.last_tests:
+                progressed = True
+                state.last_tests = summary
+
+        n_parse = sum(1 for r in results if r.parse_error)
+        if n_parse:
+            state.parse_errors.append((state.steps, n_parse))
+            if _parse_error_limit(state, defaults):
+                await deps.store.mark_unhealthy(result.endpoint_id, "tool-call parse errors")
+                return Outcome(
+                    OutcomeKind.TOOL_ERRORS, reason=f"{n_parse} tool calls with invalid JSON arguments"
+                )
+
+        reason = detector.observe([(c.name, c.args or {}) for c in result.tool_calls], progressed)
+        if reason is not None:
+            return Outcome(OutcomeKind.LOOP, reason=reason)
+
+    return Outcome(OutcomeKind.BUDGET, reason=f"step budget of {state.budget.max_steps} reached")

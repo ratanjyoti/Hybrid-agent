@@ -3,7 +3,7 @@
 Source of truth: `project_development_plan.md`. This log says where the build stands so any agent can continue.
 
 ## Current state (2026-12-08)
-- **M0 to M3 done** (acceptance checks passed, see log). **Current milestone: M4 Agent loop and tools.**
+- **M0 to M4 done** (acceptance checks passed, see log). **Current milestone: M5 Session flow and streaming.**
 - M3 live smoke tests are written but not run: no provider API key is set in `.env` yet (see open questions).
 - Docker Desktop's engine crashed during the first `docker compose build` (drive C: had ~3.5 GB free; Docker's data
   disk lived on C:). **Resolved 2026-12-08: Docker's data disk now lives on E:** (owner's choice), see below.
@@ -13,7 +13,7 @@ Source of truth: `project_development_plan.md`. This log says where the build st
 - [x] M1 Data, auth, projects API
 - [x] M2 Sandbox and workspaces
 - [x] M3 LLM layer and registry (live smoke tests open until a key is set)
-- [ ] M4 Agent loop and tools
+- [x] M4 Agent loop and tools
 - [ ] M5 Session flow and streaming
 - [ ] M6 Frontend core
 - [ ] M7 Planner, tasks, verifier, router, escalation, review
@@ -93,6 +93,13 @@ Source of truth: `project_development_plan.md`. This log says where the build st
   with retries and endpoint fallback; the agent loop (M4) owns the conversation. Pass `pin_model` inside a run: a
   model change must start a new run with a handoff (plan 5.1). Fake mode (`LLM_MODE=fake`) uses
   `app/llm/fake_scripts/*.yaml`; a script is picked by `match` against the first user request.
+- Agent (M4): `app/agent/runner.py::run_executor` runs one executor run (model pinned for the whole run) and returns
+  an `Outcome`; the orchestrator decides what happens next (M5 session turns, M7 verify/escalate). Events go through
+  `app/events/writer.py` (`EventWriter`: per-session seq from `sessions.last_seq`, stored then published on Redis
+  `session:<id>`; payloads are checked against `EVENT_FIELDS`). The tool runtime takes an `approve` hook for policy
+  "ask" commands (refused until M5 connects it) and a `cancel` event (the stop button kills the process group).
+- Test scenarios use `[fake:<name>]` in the task text and scripts from `backend/tests/fixtures/fake_scripts/`. The
+  sandbox image has no pytest: scenario projects use `python -m unittest` via `.agent/agent.yaml`.
 - Docker Compose reads `KEY=   # comment` as the value `# comment`. Keep comments for empty values on their own line;
   `app.core.settings.env_value()` treats such values as unset (ADR 0002).
 - `LITELLM_LOCAL_MODEL_COST_MAP=True` is set in the backend image so LiteLLM never downloads its price table.
@@ -263,3 +270,47 @@ Acceptance (commands and results):
 - Live smoke tests (`tests/live`, a tool-call round trip and a cache check per provider): **not run, no provider key
   is set**. A probe found that `NVIDIA_API_KEY` held the text of its `.env` comment, not a key (Compose behaviour,
   fixed, see ADR 0002), so the app had wrongly treated NIM as configured.
+
+### 2026-12-08: M4 Agent loop and tools
+Built:
+- `app/events/writer.py`: event contract (plan 4.6 field lists, plus `todo.updated`), `EventWriter` (DB + Redis,
+  serialised per session so seq order equals publish order), `Coalescer` (250 ms / 400 characters for text deltas,
+  4 kB chunks for command output), `MemoryEventSink` for unit tests.
+- `app/agent/prompts/*.md` (Appendix A) and `prompts.py`; `schemas.py` (Appendix B as Pydantic models).
+- `app/agent/tools/specs.py` (tool schemas sorted by name, sets per role) and `runtime.py`: read_file, write_file,
+  str_replace (read-before-edit with the sandbox's sha256 check), search (ripgrep, secret files excluded), list_dir,
+  repo_map, bash (policy, approval hook, live output, process-group kill, file changes detected from git), run_tests
+  (project test command or `test_narrow`, JUnit or text parsing for pytest/unittest/jest), git_diff (incl. untracked,
+  secrets excluded), todo_write, ask_user (off unless a hook is given), finish. Read-only calls run 6 at a time; the
+  rest run alone, in order.
+- `app/agent/context.py`: message layout (system + project context as cache breakpoints, task + plan + handoff,
+  conversation); project context from AGENTS.md/CLAUDE.md/README (max ~4k tokens), repo map (~2k tokens) and the
+  verify commands, cached per worktree commit.
+- `app/agent/loop.py` (executor loop: stop, run/task/session/month budgets, compaction at 70 % of the effective
+  context once, then E6; nudge once when the model answers without tools; finish; loop detector; parse-error window),
+  `loopdetect.py`, `compaction.py`, `store.py` (runs, llm_calls, tool_calls, messages, cost totals), `runner.py`.
+- Fake models now have fake prices (plan 14); ADR 0003 records the other decisions.
+
+Acceptance (commands and results):
+- `docker compose run --rm -v <backend>:/app worker sh -c "ruff check . && mypy && pytest -q --cov=..."` -> All checks
+  passed; mypy: no issues in 62 files; **185 passed, 12 deselected (live) in 81 s**; coverage of `app/agent`,
+  `app/router`, `app/llm`, `app/registry`: **92 %** (gate 80 %).
+- `tests/integration/test_agent_scenarios.py` (real sandbox + Postgres + Redis, FakeModel):
+  - scenario 1 (quick edit, tests pass): search + read in parallel, todo list, `str_replace`, `run_tests`
+    ("2 passed, 0 failed"), finish; `calc.py` fixed in the session worktree only (`git status`: `M calc.py`, main
+    checkout unchanged); 4 `llm_calls`, 6 `tool_calls`, 2 assistant messages, session cost and estimated frontier
+    cost updated; `file.changed` = calc.py +1 -1.
+  - scenario 4 (loop): the third identical `read_file` ends the run with outcome `loop` (E4).
+  - scenario 8 (cancel mid-command): stop during `sleep 100` -> outcome `cancelled` in under 5 s, `tool.completed`
+    status `cancelled`, no `sleep` process left in the container.
+  - every stored event: seq gap-free from 1, required payload fields present, each `tool.started` completes once,
+    output and completion follow the start, first `run.started`, last `run.completed`.
+  - cache prefix: for two different tasks the tools and the first two messages sent to Anthropic are byte-identical,
+    with `cache_control` on both, and the task message differs.
+  - tools tour: write without read refused (`not_read`), new file created, a file made by `bash` reported as added,
+    `sudo` blocked, `.env` not readable or searchable, `../` path refused, `git_diff` shows new files, narrowed
+    `run_tests` runs one test.
+- Unit tests: loop paths (finish, blocked, nudge, parse errors -> endpoint unhealthy, step and cost budgets, session
+  budget stop with `budget_reached`, stop before and during a call, no model, context -> compaction -> E6, loop),
+  loop detector, test-output parsing, coalescing, contract checks, layout, compaction, schemas.
+- No sandbox containers or `ca_ws_` volumes left after the run.

@@ -432,9 +432,8 @@ class ModelClient:
             ttft=ttft,
         )
 
-    async def _call_live(self, sel: Selection, req: LlmRequest, on_delta: OnDelta | None) -> LlmResult:
-        import litellm
-
+    def request_kwargs(self, sel: Selection, req: LlmRequest) -> dict[str, Any]:
+        """The LiteLLM call for a live endpoint (also used by tests to check the cache prefix bytes)."""
         model, ep = sel.model, sel.endpoint
         messages = prepare_messages(req.messages, explicit_cache=model.supports.prompt_cache == "explicit")
         kwargs: dict[str, Any] = {
@@ -464,6 +463,14 @@ class ModelClient:
             kwargs["extra_body"] = ep.extra_body
         if ep.params:
             kwargs.update(ep.params)
+        return kwargs
+
+    async def _call_live(self, sel: Selection, req: LlmRequest, on_delta: OnDelta | None) -> LlmResult:
+        import litellm
+
+        model, ep = sel.model, sel.endpoint
+        kwargs = self.request_kwargs(sel, req)
+        messages = kwargs["messages"]
 
         started = time.monotonic()
         ttft: float | None = None

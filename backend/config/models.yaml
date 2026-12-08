@@ -327,7 +327,8 @@ models:
         data_training: false
         prompt_includes_cache: true
 
-  # Demo mode and tests (LLM_MODE=fake): scripted, free, no network.
+  # Demo mode and tests (LLM_MODE=fake): scripted, no network, nothing is paid. Plausible fake prices (copied from
+  # Opus 5.5, DeepSeek V4.1 Flash on DeepInfra and GLM-5.3 Flash) so the cost and usage views have data (plan 14).
   fake-frontier:
     display_name: Demo frontier model
     tier: frontier
@@ -337,8 +338,7 @@ models:
     supports: { tools: true, parallel_tools: true, prompt_cache: explicit }
     endpoints:
       - { id: fake-frontier, litellm_model: fake/frontier, key_env: "", terms: commercial, data_training: false,
-          price: { input: 0, cache_read: 0, cache_write: 0, output: 0 },
-          reference_price: { input: 4.0, cache_read: 0.20, cache_write: 5.0, output: 20.0 } }
+          price: { input: 4.0, cache_read: 0.20, cache_write: 5.0, output: 20.0 } }
   fake-open:
     display_name: Demo open model
     tier: open
@@ -348,8 +348,7 @@ models:
     supports: { tools: true, parallel_tools: true, prompt_cache: auto }
     endpoints:
       - { id: fake-open, litellm_model: fake/open, key_env: "", terms: commercial, data_training: false,
-          price: { input: 0, cache_read: 0, cache_write: 0, output: 0 },
-          reference_price: { input: 0.20, cache_read: 0.006, cache_write: 0, output: 0.60 } }
+          price: { input: 0.20, cache_read: 0.006, cache_write: 0, output: 0.60 } }
   fake-small:
     display_name: Demo small model
     tier: small
@@ -359,8 +358,7 @@ models:
     supports: { tools: true, parallel_tools: true, prompt_cache: auto }
     endpoints:
       - { id: fake-small, litellm_model: fake/small, key_env: "", terms: commercial, data_training: false,
-          price: { input: 0, cache_read: 0, cache_write: 0, output: 0 },
-          reference_price: { input: 0.15, cache_read: 0.03, cache_write: 0, output: 0.50 } }
+          price: { input: 0.15, cache_read: 0.03, cache_write: 0, output: 0.50 } }
 
 # A profile inherits from hybrid and overrides only the roles it lists (plan C.1).
 role_bindings:

@@ -1,0 +1,16 @@
+# Scenario 1 (plan section 14): quick edit, tests pass.
+name: quick_edit
+roles:
+  open_executor:
+    - say: "Looking at the code first."
+      tools:
+        - { name: search, args: { pattern: "def add", path: "." } }
+        - { name: read_file, args: { path: "calc.py" } }
+    - say: "add() subtracts instead of adding. Fixing it."
+      tools:
+        - { name: todo_write, args: { items: [ { id: "1", text: "Fix add()", status: in_progress }, { id: "2", text: "Run the tests", status: pending } ] } }
+        - { name: str_replace, args: { path: "calc.py", old_str: "return a - b", new_str: "return a + b" } }
+    - tools:
+        - { name: run_tests, args: {} }
+    - tools:
+        - { name: finish, args: { status: done, summary: "Fixed add() in calc.py; the tests pass." } }

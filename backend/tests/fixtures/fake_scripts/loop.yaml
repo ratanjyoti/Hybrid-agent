@@ -1,0 +1,8 @@
+# Scenario 4 (plan section 14): the model repeats the same call; the loop detector stops the run (E4).
+name: loop
+roles:
+  open_executor:
+    - tools: [ { name: read_file, args: { path: "README.md" } } ]
+    - tools: [ { name: read_file, args: { path: "README.md" } } ]
+    - tools: [ { name: read_file, args: { path: "README.md" } } ]
+    - tools: [ { name: read_file, args: { path: "README.md" } } ]

@@ -1,6 +1,6 @@
 """FakeModel: scripted responses for demo mode and tests (LLM_MODE=fake). No network, no cost.
 
-A script is a YAML file in app/llm/fake_scripts/:
+A script is a YAML file in app/llm/fake_scripts/ (demo scripts) or tests/fixtures/fake_scripts/ (test scenarios):
 
     name: bugfix-demo
     match: "(?i)fix|bug"          # regex on the first user request; scripts with `match` are tried before `default`
@@ -13,6 +13,9 @@ A script is a YAML file in app/llm/fake_scripts/:
         - tools: [{name: finish, args: {status: done, summary: "Fixed add()."}}]
       default:
         - say: "OK."
+
+A request that contains the tag `[fake:<name>]` uses the script with that name (plan section 14); otherwise the first
+script whose `match` fits is used, else `default`.
 
 The step for a call is picked by the number of assistant messages already in the run's conversation (one run = one
 conversation). Past the end, the model calls `finish` if that tool is offered, else says "Done.".
@@ -82,10 +85,15 @@ def first_request(messages: list[dict[str, Any]]) -> str:
     return request
 
 
+TAG = re.compile(r"\[fake:([A-Za-z0-9_.-]+)\]")
+
+
 class FakeModel:
-    def __init__(self, scripts_dir: Path) -> None:
+    def __init__(self, scripts_dir: Path | list[Path]) -> None:
         self.scripts: list[Script] = []
-        for path in sorted(Path(scripts_dir).glob("*.yaml")):
+        dirs = scripts_dir if isinstance(scripts_dir, list) else [scripts_dir]
+        paths = [p for d in dirs for p in sorted(Path(d).glob("*.yaml"))]
+        for path in paths:
             data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
             pattern = data.get("match")
             self.scripts.append(
@@ -100,6 +108,11 @@ class FakeModel:
 
     def pick(self, messages: list[dict[str, Any]]) -> Script:
         request = first_request(messages)
+        tag = TAG.search(request)
+        if tag:
+            for script in self.scripts:
+                if script.name == tag.group(1):
+                    return script
         for script in self.scripts:
             if script.match is not None and script.match.search(request):
                 return script

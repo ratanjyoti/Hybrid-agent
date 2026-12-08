@@ -1,0 +1,6 @@
+# Scenario 8 (plan section 14): the user stops the run while a command runs.
+name: cancel
+roles:
+  open_executor:
+    - say: "Running the long command."
+      tools: [ { name: bash, args: { command: "sleep 100; echo never", timeout_s: 300 } } ]

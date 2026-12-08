@@ -383,7 +383,7 @@ async def test_fake_mode_default_script_and_cache_simulation() -> None:
     tools = [*TOOLS, {"type": "function", "function": {"name": "finish", "parameters": {"type": "object"}}}]
     first = await client.complete(LlmRequest(role="open_executor", messages=MESSAGES, tools=tools))
     assert first.model_key == "fake-open" and first.tool_calls[0].name == "list_dir"
-    assert first.usage.cache_read == 0 and first.costs.cost_usd == 0 and first.costs.ref_cost_usd > 0
+    assert first.usage.cache_read == 0 and 0 < first.costs.cost_usd < first.costs.ref_cost_usd  # fake prices
     convo = [
         *MESSAGES,
         first.assistant_message,
