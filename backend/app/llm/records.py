@@ -37,7 +37,7 @@ async def record_call(
         ref_cost_usd=result.costs.ref_cost_usd,
         latency_ms=result.latency_ms,
         ttft_ms=result.ttft_ms,
-        status="ok",
+        status="cached" if result.cached else "ok",
     )
     db.add(row)
     if commit:

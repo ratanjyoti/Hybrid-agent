@@ -27,7 +27,12 @@ test("cost chip opens a popover with the spend by model", async ({ page }) => {
 test("usage page: KPIs, chart and its table, models and sessions", async ({ page }) => {
   await page.goto("/usage");
   await expect(page.getByRole("heading", { name: "Usage", level: 1 })).toBeVisible();
-  await expect(page.getByTestId("kpi")).toHaveCount(5);
+  await expect(page.getByTestId("kpi")).toHaveCount(8);
+  // Token efficiency (ADR 0010): tokens per resolved task, waste on replaced attempts, cached answers.
+  const tokensSection = page.getByRole("region", { name: "Tokens" });
+  await expect(tokensSection).toContainText("Tokens per resolved task");
+  await expect(tokensSection).toContainText(/tokens in all/);
+  await expect(tokensSection).toContainText("Wasted on replaced attempts");
   await page.getByRole("button", { name: "Show as table" }).click();
   await expect(page.getByTestId("spend-table")).toBeVisible();
   await expect(page.getByTestId("usage-models")).toContainText(/Demo open model/);

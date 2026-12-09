@@ -149,7 +149,7 @@ def endpoint_status(
     if reg.overrides and ep.id in reg.overrides.disabled_endpoints:
         return "disabled", "Disabled on this page"
     if not reg.has_key(ep):
-        return "no_key", f"{ep.key_env} is not set in .env"
+        return "no_key", f"{reg.missing_env(ep)} is not set in .env"
     if health is not None and health.status == "missing":
         return "missing", "Not in the provider's model list"
     if health is not None and health.unhealthy_until is not None and health.unhealthy_until > now:

@@ -9,12 +9,12 @@ from typing import Annotated
 
 from fastapi import APIRouter, Query
 from pydantic import BaseModel
-from sqlalchemy import Date, Integer, and_, case, cast, distinct, func, select
+from sqlalchemy import Date, Integer, and_, case, cast, distinct, func, or_, select
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.api.deps import DB, CurrentUser
 from app.core.errors import bad_request
-from app.db.models import Escalation, LlmCall, Task
+from app.db.models import Escalation, LlmCall, Run, Task
 from app.db.models import Session as SessionRow
 from app.registry.registry import get_registry
 
@@ -35,6 +35,15 @@ class Kpis(BaseModel):
     escalated_tasks: int
     escalation_rate: float | None
     cache_hit_rate: float | None
+    # Token efficiency (ADR 0010). Tokens = prompt (uncached + cache read + cache write) + output + reasoning.
+    tokens: int = 0
+    tokens_per_resolved_task: int | None = None
+    # Spent on attempts that did not count: runs replaced by an escalation, replan or switch, and runs of failed
+    # tasks. The "estimated frontier-only cost" assumes the same tokens, so it does not see this waste.
+    wasted_tokens: int = 0
+    wasted_cost_usd: Decimal = Decimal(0)
+    wasted_share: float | None = None
+    cached_responses: int = 0  # one-shot calls answered from the response cache (no tokens, no cost)
 
 
 class DayRow(BaseModel):
@@ -136,6 +145,31 @@ async def usage(
         )
     ).one()
     calls, spend, ref, cached, prompt = int(tot[0]), _usd(tot[1]), _usd(tot[2]), int(tot[3]), int(tot[4])
+
+    tokens_of_call = (
+        LlmCall.input_uncached
+        + LlmCall.cache_read
+        + LlmCall.cache_write
+        + LlmCall.output_tokens
+        + LlmCall.reasoning_tokens
+    )
+    replaced_runs = select(Escalation.from_run_id).where(Escalation.from_run_id.is_not(None))
+    failed_tasks = select(Task.id).where(Task.status == "failed")
+    wasted_run = or_(Run.id.in_(replaced_runs), Run.task_id.in_(failed_tasks))
+    eff = (
+        await db.execute(
+            select(
+                func.coalesce(func.sum(tokens_of_call), 0),
+                func.coalesce(func.sum(case((wasted_run, tokens_of_call), else_=0)), 0),
+                func.coalesce(func.sum(case((wasted_run, LlmCall.cost_usd), else_=0)), 0),
+                func.coalesce(func.sum(case((LlmCall.status == "cached", 1), else_=0)), 0),
+            )
+            .select_from(LlmCall)
+            .join(Run, Run.id == LlmCall.run_id)
+            .where(cw)
+        )
+    ).one()
+    tokens, wasted_tokens, wasted_cost, cached_responses = int(eff[0]), int(eff[1]), _usd(eff[2]), int(eff[3])
 
     escalated = select(Escalation.task_id).where(Escalation.trigger != "STOP")
     tasks_row = (
@@ -244,6 +278,12 @@ async def usage(
             escalated_tasks=n_escalated,
             escalation_rate=(n_escalated / n_tasks) if n_tasks else None,
             cache_hit_rate=(cached / prompt) if prompt else None,
+            tokens=tokens,
+            tokens_per_resolved_task=round(tokens / resolved) if resolved else None,
+            wasted_tokens=wasted_tokens,
+            wasted_cost_usd=wasted_cost,
+            wasted_share=(wasted_tokens / tokens) if tokens else None,
+            cached_responses=cached_responses,
         ),
         by_day=[
             DayRow(day=d, frontier_usd=_usd(f), open_usd=_usd(o), small_usd=_usd(sm), total_usd=_usd(t))

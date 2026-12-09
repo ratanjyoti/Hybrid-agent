@@ -716,7 +716,8 @@ General rules:
 - All tools run in the session sandbox (section 6).
 - Paths are relative to the worktree and must resolve inside it (reject `..` escapes and symlinks pointing outside).
 - **Outputs to the model are truncated:** the first 2,000 + the last 8,000 characters, with a marker
-  `[... N characters omitted ...]`.
+  `[... N characters omitted ...]`. Command output (`bash`, `run_tests`) is first filtered and then cut to
+  1,500 + 4,500 characters (section 5.12, ADR 0010).
 
 | Tool | Arguments | Behaviour |
 | --- | --- | --- |
@@ -854,6 +855,27 @@ stored with the task).
   - a Redis token bucket per endpoint (`rpm` in the registry; NIM default 40)
   - 429 and 5xx: retry with exponential backoff 1, 2, 4, 8, 16 s plus jitter, at most 5 times
   - then fall back to the next endpoint or model (FR-R4)
+
+### 5.12 Token optimisation (ADR 0010)
+
+A cheaper model lowers the bill, not the token count, and a failed open-model attempt spends tokens that the
+escalated run spends again. Besides the measures above (repo map instead of whole files, truncation, compaction,
+handoffs built by code, prompt caching), the app:
+
+- **filters command output** before truncating it: escape codes, progress redraws, repeated and near-identical lines
+  and blank runs are removed
+- **estimates tokens with a tokenizer**, corrected per run against the provider's reported prompt tokens; compaction
+  and E6 use this estimate
+- **limits output per role** (`role_limits` in `models.yaml`): `max_output_tokens` when a call sets none, and
+  `reasoning_effort` only for models that reason by default (never Claude, where it switches thinking on)
+- **caches exact one-shot calls** (intake, titles, approaches-tried and history summaries) in Redis; never agent
+  steps, tool calls, cut-off answers, fake endpoints or evaluation runs
+- **summarises older session messages** into a running summary (6 recent messages stay verbatim) instead of sending
+  ever more cut-off messages to each follow-up turn
+- **can use a local open-weight model** through Ollama (`OLLAMA_API_BASE`) for the intake and small roles
+- **measures waste:** `GET /usage` reports tokens, tokens per resolved task, and the tokens and cost of runs that
+  were replaced by an escalation, replan, switch or stop, or whose task failed. The evaluation's token comparison
+  is tokens per resolved task, waste included.
 
 ---
 

@@ -3,32 +3,14 @@
 import { ArrowDown, ArrowUp, BarChart3, Info } from "lucide-react";
 import Link from "next/link";
 import { useMemo, useState } from "react";
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  ResponsiveContainer,
-  Tooltip as ChartTooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
+import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip as ChartTooltip, XAxis, YAxis } from "recharts";
 
 import { EmptyState, ErrorState } from "@/components/common/empty-state";
 import { ListSkeleton } from "@/components/common/skeletons";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { errorMessage } from "@/lib/api/client";
 import { useProjects, useUsage, type Usage } from "@/lib/api/hooks";
 import { usd } from "@/lib/format";
@@ -48,14 +30,15 @@ const daysAgo = (n: number) => {
   d.setUTCDate(d.getUTCDate() - n);
   return iso(d);
 };
-const pct = (v: number | null | undefined) =>
-  v == null ? "-" : `${Math.round(v * 100)} %`;
+const pct = (v: number | null | undefined) => (v == null ? "-" : `${Math.round(v * 100)} %`);
 const num = (v: number) => v.toLocaleString("en-US");
+/** 1234 -> "1,234", 1_234_567 -> "1.2M": token counts in KPI tiles. */
+const tokens = (v: number) =>
+  v >= 1_000_000 ? `${(v / 1_000_000).toFixed(1)}M` : v >= 10_000 ? `${Math.round(v / 1000)}k` : num(v);
 /** Axis ticks with enough decimals that neighbouring ticks never read the same ($0.005 stays "$0.005"). */
 const axisUsd = (v: number) => {
   if (v === 0) return "$0";
-  const decimals =
-    v >= 1 ? 0 : Math.min(4, Math.max(2, 1 - Math.floor(Math.log10(v))));
+  const decimals = v >= 1 ? 0 : Math.min(4, Math.max(2, 1 - Math.floor(Math.log10(v))));
   return `$${v.toFixed(decimals)}`;
 };
 const shortDay = (day: string) =>
@@ -65,31 +48,14 @@ const shortDay = (day: string) =>
     timeZone: "UTC",
   });
 
-function Kpi({
-  label,
-  value,
-  hint,
-  sub,
-}: {
-  label: string;
-  value: string;
-  hint: string;
-  sub?: string;
-}) {
+function Kpi({ label, value, hint, sub }: { label: string; value: string; hint: string; sub?: string }) {
   return (
-    <div
-      className="space-y-1 rounded-xl border bg-surface p-4"
-      data-testid="kpi"
-    >
+    <div className="space-y-1 rounded-xl border bg-surface p-4" data-testid="kpi">
       <div className="flex items-center gap-1 text-small text-text-muted">
         {label}
         <Tooltip>
           <TooltipTrigger asChild>
-            <button
-              type="button"
-              className="rounded-full text-text-muted hover:text-text"
-              aria-label={`About ${label}`}
-            >
+            <button type="button" className="rounded-full text-text-muted hover:text-text" aria-label={`About ${label}`}>
               <Info className="size-3.5" aria-hidden />
             </button>
           </TooltipTrigger>
@@ -106,11 +72,7 @@ function Kpi({
 function dayRows(u: Usage) {
   const byDay = new Map(u.by_day.map((d) => [d.day, d]));
   const rows = [];
-  for (
-    let d = new Date(`${u.start}T00:00:00Z`);
-    iso(d) <= u.end;
-    d.setUTCDate(d.getUTCDate() + 1)
-  ) {
+  for (let d = new Date(`${u.start}T00:00:00Z`); iso(d) <= u.end; d.setUTCDate(d.getUTCDate() + 1)) {
     const r = byDay.get(iso(d));
     rows.push({
       day: iso(d),
@@ -125,13 +87,7 @@ function dayRows(u: Usage) {
 
 type DayRow = ReturnType<typeof dayRows>[number];
 
-function ChartTip({
-  active,
-  payload,
-}: {
-  active?: boolean;
-  payload?: { payload: DayRow }[];
-}) {
+function ChartTip({ active, payload }: { active?: boolean; payload?: { payload: DayRow }[] }) {
   if (!active || !payload?.length) return null;
   const r = payload[0].payload;
   return (
@@ -139,18 +95,12 @@ function ChartTip({
       <p className="font-medium">{shortDay(r.day)}</p>
       {SERIES.map((s) => (
         <p key={s.key} className="flex items-center gap-2 tabular-nums">
-          <span
-            className="size-2.5 rounded-sm"
-            style={{ background: s.color }}
-            aria-hidden
-          />
+          <span className="size-2.5 rounded-sm" style={{ background: s.color }} aria-hidden />
           <span className="text-text-muted">{s.label}</span>
           <span className="ml-auto">{usd(r[s.key], 4)}</span>
         </p>
       ))}
-      <p className="border-t pt-1 font-medium tabular-nums">
-        Total {usd(r.total_usd, 4)}
-      </p>
+      <p className="border-t pt-1 font-medium tabular-nums">Total {usd(r.total_usd, 4)}</p>
     </div>
   );
 }
@@ -163,48 +113,26 @@ function SpendChart({ u }: { u: Usage }) {
     total: rows.reduce((n, r) => n + r[s.key], 0),
   }));
   return (
-    <section
-      aria-labelledby="spend-chart"
-      className="space-y-3 rounded-xl border bg-surface p-4"
-    >
+    <section aria-labelledby="spend-chart" className="space-y-3 rounded-xl border bg-surface p-4">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <h2 id="spend-chart" className="text-body font-medium">
           Spend per day by tier
         </h2>
-        <ul
-          className="flex flex-wrap gap-x-4 gap-y-1 text-small"
-          aria-label="Legend"
-        >
+        <ul className="flex flex-wrap gap-x-4 gap-y-1 text-small" aria-label="Legend">
           {totals.map((s) => (
             <li key={s.key} className="flex items-center gap-1.5">
-              <span
-                className="size-2.5 rounded-sm"
-                style={{ background: s.color }}
-                aria-hidden
-              />
-              {s.label}{" "}
-              <span className="text-text-muted tabular-nums">
-                {usd(s.total)}
-              </span>
+              <span className="size-2.5 rounded-sm" style={{ background: s.color }} aria-hidden />
+              {s.label} <span className="text-text-muted tabular-nums">{usd(s.total)}</span>
             </li>
           ))}
         </ul>
-        <Button
-          size="xs"
-          variant="ghost"
-          className="ml-auto"
-          onClick={() => setTable((t) => !t)}
-          aria-pressed={table}
-        >
+        <Button size="xs" variant="ghost" className="ml-auto" onClick={() => setTable((t) => !t)} aria-pressed={table}>
           {table ? "Show chart" : "Show as table"}
         </Button>
       </div>
       {table ? (
         <div className="max-h-80 overflow-auto">
-          <table
-            className="w-full text-small tabular-nums"
-            data-testid="spend-table"
-          >
+          <table className="w-full text-small tabular-nums" data-testid="spend-table">
             <thead className="text-left text-text-muted">
               <tr>
                 <th className="py-1 font-medium">Day</th>
@@ -232,22 +160,10 @@ function SpendChart({ u }: { u: Usage }) {
           </table>
         </div>
       ) : (
-        <div
-          className="h-64"
-          role="img"
-          aria-label={`Spend per day by tier, ${rows.length} days. Use "Show as table" for the numbers.`}
-        >
+        <div className="h-64" role="img" aria-label={`Spend per day by tier, ${rows.length} days. Use "Show as table" for the numbers.`}>
           <ResponsiveContainer width="100%" height="100%">
-            <BarChart
-              data={rows}
-              margin={{ top: 8, right: 8, bottom: 0, left: 0 }}
-              barCategoryGap="20%"
-            >
-              <CartesianGrid
-                vertical={false}
-                stroke="var(--border)"
-                strokeWidth={1}
-              />
+            <BarChart data={rows} margin={{ top: 8, right: 8, bottom: 0, left: 0 }} barCategoryGap="20%">
+              <CartesianGrid vertical={false} stroke="var(--border)" strokeWidth={1} />
               <XAxis
                 dataKey="day"
                 tickFormatter={shortDay}
@@ -263,10 +179,7 @@ function SpendChart({ u }: { u: Usage }) {
                 tickLine={false}
                 width={60}
               />
-              <ChartTooltip
-                content={<ChartTip />}
-                cursor={{ fill: "var(--surface-2)" }}
-              />
+              <ChartTooltip content={<ChartTip />} cursor={{ fill: "var(--surface-2)" }} />
               {SERIES.map((s, i) => (
                 <Bar
                   key={s.key}
@@ -298,10 +211,8 @@ function useSorted<T>(rows: T[], initial: keyof T) {
     out.sort((a, b) => {
       const x = a[key];
       const y = b[key];
-      const nx =
-        typeof x === "string" && !Number.isNaN(Number(x)) ? Number(x) : x;
-      const ny =
-        typeof y === "string" && !Number.isNaN(Number(y)) ? Number(y) : y;
+      const nx = typeof x === "string" && !Number.isNaN(Number(x)) ? Number(x) : x;
+      const ny = typeof y === "string" && !Number.isNaN(Number(y)) ? Number(y) : y;
       const c = nx! < ny! ? -1 : nx! > ny! ? 1 : 0;
       return dir === "asc" ? c : -c;
     });
@@ -332,25 +243,15 @@ function SortHead<T>({
   return (
     <th
       className={cn("py-2 font-medium", right && "text-right")}
-      aria-sort={
-        active ? (s.dir === "asc" ? "ascending" : "descending") : "none"
-      }
+      aria-sort={active ? (s.dir === "asc" ? "ascending" : "descending") : "none"}
     >
       <button
         type="button"
         onClick={() => s.toggle(k)}
-        className={cn(
-          "inline-flex items-center gap-1 hover:text-text",
-          active && "text-text",
-        )}
+        className={cn("inline-flex items-center gap-1 hover:text-text", active && "text-text")}
       >
         {label}
-        {active &&
-          (s.dir === "asc" ? (
-            <ArrowUp className="size-3" aria-hidden />
-          ) : (
-            <ArrowDown className="size-3" aria-hidden />
-          ))}
+        {active && (s.dir === "asc" ? <ArrowUp className="size-3" aria-hidden /> : <ArrowDown className="size-3" aria-hidden />)}
       </button>
     </th>
   );
@@ -361,18 +262,12 @@ const PAGE = 20;
 function ModelsTable({ u }: { u: Usage }) {
   const s = useSorted(u.by_model, "cost_usd");
   return (
-    <section
-      aria-labelledby="by-model"
-      className="space-y-2 rounded-xl border bg-surface p-4"
-    >
+    <section aria-labelledby="by-model" className="space-y-2 rounded-xl border bg-surface p-4">
       <h2 id="by-model" className="text-body font-medium">
         By model
       </h2>
       <div className="overflow-x-auto">
-        <table
-          className="w-full min-w-[560px] text-small tabular-nums"
-          data-testid="usage-models"
-        >
+        <table className="w-full min-w-[560px] text-small tabular-nums" data-testid="usage-models">
           <thead className="text-left text-text-muted">
             <tr>
               <SortHead label="Model" k="display_name" s={s} />
@@ -387,10 +282,7 @@ function ModelsTable({ u }: { u: Usage }) {
             {s.sorted.map((m) => (
               <tr key={m.model_id} className="border-t">
                 <td className="py-2">
-                  {m.display_name}{" "}
-                  <span className="text-caption text-text-muted">
-                    · {m.tier}
-                  </span>
+                  {m.display_name} <span className="text-caption text-text-muted">· {m.tier}</span>
                 </td>
                 <td className="py-2 text-right">{num(m.calls)}</td>
                 <td className="py-2 text-right">{num(m.input_tokens)}</td>
@@ -412,18 +304,12 @@ function SessionsTable({ u }: { u: Usage }) {
   const pages = Math.max(1, Math.ceil(s.sorted.length / PAGE));
   const rows = s.sorted.slice(page * PAGE, page * PAGE + PAGE);
   return (
-    <section
-      aria-labelledby="by-session"
-      className="space-y-2 rounded-xl border bg-surface p-4"
-    >
+    <section aria-labelledby="by-session" className="space-y-2 rounded-xl border bg-surface p-4">
       <h2 id="by-session" className="text-body font-medium">
         By session
       </h2>
       <div className="overflow-x-auto">
-        <table
-          className="w-full min-w-[520px] text-small tabular-nums"
-          data-testid="usage-sessions"
-        >
+        <table className="w-full min-w-[520px] text-small tabular-nums" data-testid="usage-sessions">
           <thead className="text-left text-text-muted">
             <tr>
               <SortHead label="Session" k="title" s={s} />
@@ -450,23 +336,13 @@ function SessionsTable({ u }: { u: Usage }) {
       </div>
       {pages > 1 && (
         <div className="flex items-center justify-end gap-2 text-small">
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={page === 0}
-            onClick={() => setPage((p) => p - 1)}
-          >
+          <Button size="xs" variant="outline" disabled={page === 0} onClick={() => setPage((p) => p - 1)}>
             Previous
           </Button>
           <span className="text-text-muted tabular-nums">
             Page {page + 1} of {pages}
           </span>
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={page >= pages - 1}
-            onClick={() => setPage((p) => p + 1)}
-          >
+          <Button size="xs" variant="outline" disabled={page >= pages - 1} onClick={() => setPage((p) => p + 1)}>
             Next
           </Button>
         </div>
@@ -482,10 +358,7 @@ export function UsagePage() {
   const [to, setTo] = useState(daysAgo(0));
   const [projectId, setProjectId] = useState("all");
   const projects = useProjects();
-  const range =
-    period === "custom"
-      ? { from, to }
-      : { from: daysAgo(Number(period) - 1), to: daysAgo(0) };
+  const range = period === "custom" ? { from, to } : { from: daysAgo(Number(period) - 1), to: daysAgo(0) };
   const usage = useUsage({
     ...range,
     project_id: projectId === "all" ? undefined : projectId,
@@ -497,16 +370,8 @@ export function UsagePage() {
     <div className="flex-1 overflow-y-auto">
       <div className="mx-auto w-full max-w-[1100px] space-y-6 px-4 py-6 min-[900px]:px-6">
         <h1 className="text-title font-semibold">Usage</h1>
-        <div
-          className="flex flex-wrap items-center gap-2"
-          role="group"
-          aria-label="Filters"
-        >
-          <div
-            className="inline-flex rounded-lg border bg-surface p-0.5"
-            role="radiogroup"
-            aria-label="Period"
-          >
+        <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Filters">
+          <div className="inline-flex rounded-lg border bg-surface p-0.5" role="radiogroup" aria-label="Period">
             {(
               [
                 ["7", "7 days"],
@@ -531,22 +396,8 @@ export function UsagePage() {
           </div>
           {period === "custom" && (
             <>
-              <Input
-                type="date"
-                aria-label="From"
-                value={from}
-                max={to}
-                onChange={(e) => setFrom(e.target.value)}
-                className="h-8 w-auto"
-              />
-              <Input
-                type="date"
-                aria-label="To"
-                value={to}
-                min={from}
-                onChange={(e) => setTo(e.target.value)}
-                className="h-8 w-auto"
-              />
+              <Input type="date" aria-label="From" value={from} max={to} onChange={(e) => setFrom(e.target.value)} className="h-8 w-auto" />
+              <Input type="date" aria-label="To" value={to} min={from} onChange={(e) => setTo(e.target.value)} className="h-8 w-auto" />
             </>
           )}
           <Select value={projectId} onValueChange={setProjectId}>
@@ -568,10 +419,7 @@ export function UsagePage() {
         {usage.isPending ? (
           <ListSkeleton rows={5} />
         ) : usage.isError ? (
-          <ErrorState
-            message={errorMessage(usage.error)}
-            onRetry={() => usage.refetch()}
-          />
+          <ErrorState message={errorMessage(usage.error)} onRetry={() => usage.refetch()} />
         ) : u && k ? (
           <>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
@@ -583,11 +431,7 @@ export function UsagePage() {
               />
               <Kpi
                 label="Cost per resolved task"
-                value={
-                  k.cost_per_resolved_task_usd == null
-                    ? "-"
-                    : usd(k.cost_per_resolved_task_usd)
-                }
+                value={k.cost_per_resolved_task_usd == null ? "-" : usd(k.cost_per_resolved_task_usd)}
                 hint="Spend divided by the tasks that passed their checks. It includes chat, planning and review calls."
                 sub={`${k.resolved_tasks} of ${k.tasks} tasks passed`}
               />
@@ -609,6 +453,30 @@ export function UsagePage() {
                 hint="Share of prompt tokens read from the provider's prompt cache (cheaper)."
               />
             </div>
+            <section aria-labelledby="usage-tokens" className="space-y-3">
+              <h2 id="usage-tokens" className="text-body font-semibold">
+                Tokens
+              </h2>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <Kpi
+                  label="Tokens per resolved task"
+                  value={k.tokens_per_resolved_task == null ? "-" : tokens(k.tokens_per_resolved_task)}
+                  hint="All tokens in this period (prompt, cached prompt, output and reasoning) divided by the tasks that passed. Failed attempts are included, so this is the fair number to compare with a frontier-only setup."
+                  sub={`${tokens(k.tokens)} tokens in all`}
+                />
+                <Kpi
+                  label="Wasted on replaced attempts"
+                  value={pct(k.wasted_share)}
+                  hint="Tokens of runs that did not count: runs handed to another model or plan after they failed, and runs of tasks that failed. The estimated saving above does not see this waste."
+                  sub={`${tokens(k.wasted_tokens)} tokens, ${usd(k.wasted_cost_usd)}`}
+                />
+                <Kpi
+                  label="Answers from cache"
+                  value={num(k.cached_responses ?? 0)}
+                  hint="Short one-off calls (request classification, titles, summaries) answered from the response cache: no tokens and no cost."
+                />
+              </div>
+            </section>
             {k.calls === 0 ? (
               <div className="rounded-xl border bg-surface">
                 <EmptyState

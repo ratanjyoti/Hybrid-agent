@@ -94,6 +94,9 @@ class Session(Base):
     est_frontier_cost_usd: Mapped[Decimal] = mapped_column(USD, nullable=False, default=Decimal(0))
     auto_approve_plans: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     allow_secret_files: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # Running summary of older messages for follow-up turns (ADR 0010); covers messages up to this time.
+    history_summary: Mapped[str | None] = mapped_column(Text)
+    history_summary_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = _created()
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
