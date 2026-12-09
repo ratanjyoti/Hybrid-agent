@@ -60,7 +60,7 @@
   --color-sidebar-border: var(--border);
   --color-chart-1: var(--tier-frontier);
   --color-chart-2: var(--tier-open);
-  --color-chart-3: var(--tier-small);
+  --color-chart-3: var(--chart-small);
 
   --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-geist-mono), ui-monospace, monospace;

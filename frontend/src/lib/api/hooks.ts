@@ -35,7 +35,21 @@ export const keys = {
   tree: (id: string, path: string) => ["tree", id, path] as const,
   file: (id: string, path: string) => ["file", id, path] as const,
   transcript: (id: string) => ["transcript", id] as const,
+  usage: (q: UsageQuery) => ["usage", q] as const,
+  models: ["models"] as const,
+  routing: ["routing"] as const,
 };
+
+export interface UsageQuery {
+  from?: string;
+  to?: string;
+  project_id?: string;
+  session_id?: string;
+}
+export type Usage = Schemas["UsageOut"];
+export type ModelsList = Schemas["ModelsOut"];
+export type Routing = Schemas["RoutingOut"];
+export type RoutingSave = Schemas["RoutingIn"];
 
 // ------------------------------------------------------------------ auth
 export function useMe() {
@@ -91,6 +105,24 @@ export function useCreateProject() {
   return useMutation({
     mutationFn: (body: Schemas["ProjectCreate"]) => unwrap(api.POST("/api/v1/projects", { body })),
     onSuccess: () => qc.invalidateQueries({ queryKey: keys.projects }),
+  });
+}
+
+/**
+ * General chat: the user's hidden chat project, created on first use. Resolves once it is ready (the first time it
+ * waits for a blank workspace, a few seconds).
+ */
+export function useChatProject() {
+  return useMutation({
+    mutationFn: async () => {
+      let p = await unwrap(api.POST("/api/v1/projects/chat"));
+      for (let i = 0; p.status === "importing" && i < 60; i++) {
+        await new Promise((r) => setTimeout(r, 1000));
+        p = await unwrap(api.GET("/api/v1/projects/{project_id}", { params: { path: { project_id: p.id } } }));
+      }
+      if (p.status !== "ready") throw new Error(p.error || "General chat is not ready yet. Try again in a moment.");
+      return p;
+    },
   });
 }
 
@@ -477,5 +509,83 @@ export function useFileList(id: string, enabled = true) {
     queryFn: () => unwrap(api.GET("/api/v1/sessions/{session_id}/files", { params: { path: { session_id: id } } })),
     enabled: Boolean(id) && enabled,
     staleTime: 30_000,
+  });
+}
+
+// ------------------------------------------------------------------ usage, models, routing (M8)
+export function useUsage(q: UsageQuery, enabled = true) {
+  return useQuery({
+    queryKey: keys.usage(q),
+    queryFn: () =>
+      unwrap(
+        api.GET("/api/v1/usage", {
+          params: { query: { from: q.from, to: q.to, project_id: q.project_id, session_id: q.session_id } },
+        }),
+      ),
+    enabled,
+  });
+}
+
+export function useModels() {
+  return useQuery({ queryKey: keys.models, queryFn: () => unwrap(api.GET("/api/v1/models")) });
+}
+
+export function useTestModel() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (endpointId: string) =>
+      unwrap(api.POST("/api/v1/models/{endpoint_id}/test", { params: { path: { endpoint_id: endpointId } } })),
+    onSettled: () => qc.invalidateQueries({ queryKey: keys.models }),
+  });
+}
+
+export function useRefreshModels() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => unwrap(api.POST("/api/v1/models/refresh")),
+    onSettled: () => qc.invalidateQueries({ queryKey: keys.models }),
+  });
+}
+
+export function useSetEndpointEnabled() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (v: { endpointId: string; enabled: boolean }) =>
+      unwrap(
+        api.POST("/api/v1/models/{endpoint_id}/enabled", {
+          params: { path: { endpoint_id: v.endpointId } },
+          body: { enabled: v.enabled },
+        }),
+      ),
+    onSuccess: (data) => {
+      qc.setQueryData(keys.models, data);
+      void qc.invalidateQueries({ queryKey: keys.routing });
+    },
+  });
+}
+
+export function useRouting() {
+  return useQuery({ queryKey: keys.routing, queryFn: () => unwrap(api.GET("/api/v1/routing")) });
+}
+
+export function useSaveRouting() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: RoutingSave) => unwrap(api.PUT("/api/v1/routing", { body })),
+    onSuccess: (data) => {
+      qc.setQueryData(keys.routing, data);
+      void qc.invalidateQueries({ queryKey: keys.models });
+    },
+  });
+}
+
+export function useResetRouting() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => unwrap(api.DELETE("/api/v1/routing")),
+    onSuccess: (data) => {
+      qc.setQueryData(keys.routing, data);
+      void qc.invalidateQueries({ queryKey: keys.models });
+    },
   });
 }

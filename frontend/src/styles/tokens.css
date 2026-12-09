@@ -13,6 +13,8 @@
 @import "@radix-ui/colors/tomato-dark.css";
 @import "@radix-ui/colors/blue.css";
 @import "@radix-ui/colors/blue-dark.css";
+@import "@radix-ui/colors/cyan.css";
+@import "@radix-ui/colors/cyan-dark.css";
 
 :root {
   --bg: var(--mauve-1);
@@ -53,6 +55,9 @@
   --tier-open: var(--grass-9);
   --tier-small: var(--mauve-9);
   --tier-fake: var(--blue-9);
+  /* Chart series for the tiers (validated with the dataviz palette checks, light and dark): slate reads as gray in a
+     chart, so the small tier is cyan there; chips keep the slate dot next to their text label. */
+  --chart-small: var(--cyan-9);
 
   --shadow-menu: 0 8px 24px rgb(0 0 0 / 0.12);
   --shadow-dialog: 0 20px 48px rgb(0 0 0 / 0.18);

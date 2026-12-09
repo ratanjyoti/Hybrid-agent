@@ -36,6 +36,7 @@ from app.db.models import Approval, LlmCall, Message, Plan, Project, Run, Task
 from app.db.models import Session as SessionRow
 from app.events.writer import EventSink, EventWriter
 from app.llm.client import LlmError, LlmRequest, LlmResult, ModelClient
+from app.registry.overrides import load_overrides
 from app.registry.registry import NoModelAvailable
 from app.router.engine import RouteDecision, Router
 from app.sandbox.detect import VerifyConfig, config_from_dict, merge_settings
@@ -208,6 +209,10 @@ class SessionTurn:
             project = await db.get(Project, session.project_id)
             if project is None:
                 return False
+            overrides = await load_overrides(db)
+            if overrides is not None:  # routing settings saved on the Models page (M8)
+                self.deps.client.registry = self.deps.client.registry.with_overrides(overrides)
+                self.deps.router = self.deps.router.with_overrides(overrides)
             message = await db.get(Message, self.message_id) if self.message_id else None
             if message is None:
                 message = (
@@ -279,8 +284,8 @@ class SessionTurn:
                 if task.plan_id:
                     return await self._plan_tasks(sandbox, task.plan_id)
                 return await self._single(sandbox, task)
-        if self.mode == "ask":
-            return await self._ask(sandbox)
+        if self.mode == "ask" or self.settings.get("kind") == "chat":
+            return await self._ask(sandbox)  # General chat (no project) always answers, never edits
         intake = await self._intake()
         if intake.type == "question":
             return await self._ask(sandbox)
@@ -301,7 +306,11 @@ class SessionTurn:
             project_id=self.project_id,
             task_id=None,
             role="ask",
-            task=self._brief("Answer the user's question about this project."),
+            task=self._brief(
+                "Answer the user's message (general chat, no project)."
+                if self.settings.get("kind") == "chat"
+                else "Answer the user's message: about this project, or a general question."
+            ),
             budget=self.deps.router.budget_for("ask"),
             profile=self.profile,
             kind="ask",
@@ -810,14 +819,17 @@ class SessionTurn:
             total = sum(plan_tasks.values())
             text = text if passed < total else f"All {total} tasks of the plan passed. " + (text or "")
         if isinstance(tests, dict):
-            tests = json.dumps({k: tests.get(k) for k in ("exit_code", "passed", "failed", "failing")})
+            tests = tests_text(tests)
         await self.events.emit(
             "session.summary",
             {
                 "changed_files": changed,
                 "tests": tests,
                 "cost_usd": cost,
-                "model_mix": [{"model_id": m, "cost_usd": c, "calls": n} for m, c, n in mix],
+                "model_mix": [
+                    {"model_id": m, "display_name": _display_name(m), "cost_usd": c, "calls": n}
+                    for m, c, n in mix
+                ],
                 "next_actions": next_actions,
                 "outcome": outcome.kind.value,
                 "text": text.strip(),
@@ -833,3 +845,30 @@ async def run_session_turn(payload: dict[str, Any], deps: TurnDeps | None = None
 
 def verify_config(settings: dict[str, Any]) -> VerifyConfig:
     return merge_settings(config_from_dict(settings.get("verify_detected")), settings.get("verify"))
+
+
+def tests_text(t: dict[str, Any]) -> str:
+    """A short, readable test result for the summary card, e.g. "3 passed, 1 failed (test_add)"."""
+    passed, failed = t.get("passed"), t.get("failed")
+    parts = []
+    if isinstance(passed, int):
+        parts.append(f"{passed} passed")
+    if isinstance(failed, int) and failed:
+        failing = [str(x) for x in (t.get("failing") or [])][:3]
+        parts.append(f"{failed} failed" + (f" ({', '.join(failing)})" if failing else ""))
+    if parts:
+        return ", ".join(parts)
+    code = t.get("exit_code")
+    if code is None:
+        return "not run"
+    return "passed" if code == 0 else f"failed (exit code {code})"
+
+
+def _display_name(model_id: str) -> str:
+    from app.registry.registry import get_registry
+
+    try:
+        spec = get_registry().models.get(model_id)
+    except OSError:
+        spec = None
+    return spec.display_name if spec else model_id

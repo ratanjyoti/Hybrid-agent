@@ -2,7 +2,14 @@
 
 import { AlertTriangle, Loader2, RotateCcw, WifiOff } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
 import { toast } from "sonner";
 
@@ -12,15 +19,26 @@ import { RUN_TESTS_EVENT } from "@/components/shell/command-palette";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { ApiError, errorMessage, idempotencyKey } from "@/lib/api/client";
-import { useChanges, useResumeSession, useSendMessage, useSession, useStopSession, type Mode, type Policy } from "@/lib/api/hooks";
+import {
+  useChanges,
+  useProject,
+  useResumeSession,
+  useSendMessage,
+  useSession,
+  useStopSession,
+  type Mode,
+  type Policy,
+} from "@/lib/api/hooks";
 import { useSessionEvents } from "@/lib/sse/use-session-events";
 import { PANEL_TABS, useUi } from "@/lib/store/ui";
 import { useMedia } from "@/lib/use-dark";
 
 import { isTyping } from "../shell/app-shell";
+import { CHAT } from "../home/home";
 import { useWorkspaceActions, WorkspaceActionsProvider } from "./actions";
 import { Composer, type ComposerHandle, type ComposerSubmit } from "./composer";
 import { SessionHeader } from "./header";
+import { BudgetDialog } from "./budget-dialog";
 import { Banner } from "./items";
 import { ProgressStrip } from "./progress-strip";
 import { RightPanel } from "./right-panel";
@@ -43,6 +61,8 @@ function Conversation({ sessionId, live }: { sessionId: string; live: Live }) {
   const [policy, setPolicy] = useState<Policy | null>(null);
 
   const s = session.data;
+  const project = useProject(s?.project_id ?? "");
+  const isChat = project.data?.kind === "chat"; // General chat: always asks, so no mode picker
   const status = live.state.status ?? s?.status ?? "idle";
   const running = BUSY.has(status);
   const hasRun = live.state.items.length > 0 || (s?.last_seq ?? 0) > 0;
@@ -78,14 +98,20 @@ function Conversation({ sessionId, live }: { sessionId: string; live: Live }) {
   // Waiting for approval: move focus to the approval card (plan 7.7).
   useEffect(() => {
     if (status === "waiting_approval") {
-      const t = setTimeout(() => document.querySelector<HTMLElement>("[data-approval-focus]")?.focus(), 50);
+      const t = setTimeout(
+        () =>
+          document.querySelector<HTMLElement>("[data-approval-focus]")?.focus(),
+        50,
+      );
       return () => clearTimeout(t);
     }
   }, [status, live.state.items.length]);
 
   const doStop = useCallback(() => {
     setQueued(null);
-    stop.mutate(undefined, { onError: (err) => toast.error(errorMessage(err)) });
+    stop.mutate(undefined, {
+      onError: (err) => toast.error(errorMessage(err)),
+    });
   }, [stop]);
 
   useEffect(() => {
@@ -100,14 +126,25 @@ function Conversation({ sessionId, live }: { sessionId: string; live: Live }) {
         ui.openTab(PANEL_TABS[Number(e.key) - 1]);
       } else if (e.key === "Escape" && running && !e.defaultPrevented) {
         const el = e.target as HTMLElement | null;
-        const inOverlay = el?.closest("[role=dialog],[role=menu],[role=listbox],[data-radix-popper-content-wrapper]");
-        if (!inOverlay && (!isTyping(e.target) || el?.id === "composer-input")) {
+        const inOverlay = el?.closest(
+          "[role=dialog],[role=menu],[role=listbox],[data-radix-popper-content-wrapper]",
+        );
+        if (
+          !inOverlay &&
+          (!isTyping(e.target) || el?.id === "composer-input")
+        ) {
           e.preventDefault();
           doStop();
         }
       }
     };
-    const onRunTests = () => void post({ text: "/test", mode: "build", policy: policy ?? (s?.policy as Policy) ?? "auto", mentions: [] }).catch(() => undefined);
+    const onRunTests = () =>
+      void post({
+        text: "/test",
+        mode: "build",
+        policy: policy ?? (s?.policy as Policy) ?? "auto",
+        mentions: [],
+      }).catch(() => undefined);
     window.addEventListener("keydown", onKey);
     window.addEventListener(RUN_TESTS_EVENT, onRunTests);
     return () => {
@@ -117,25 +154,39 @@ function Conversation({ sessionId, live }: { sessionId: string; live: Live }) {
   }, [running, doStop, post, policy, s?.policy]);
 
   const onClientCommand = (cmd: string) => {
-    if (cmd === "/cost") document.querySelector<HTMLButtonElement>("[data-testid=cost-chip]")?.click();
+    if (cmd === "/cost")
+      document
+        .querySelector<HTMLButtonElement>("[data-testid=cost-chip]")
+        ?.click();
     else if (cmd === "/undo") actions.undo();
     else if (cmd === "/clear" && s) {
-      useUi.getState().setLastProject(s.project_id);
+      useUi.getState().setLastProject(isChat ? CHAT : s.project_id);
       router.push("/");
     }
   };
 
   const reasonText = live.state.statusReason ?? s?.status_reason;
   const lastUser = useMemo(
-    () => [...live.state.items].reverse().find((i) => i.kind === "message" && i.role === "user"),
+    () =>
+      [...live.state.items]
+        .reverse()
+        .find((i) => i.kind === "message" && i.role === "user"),
     [live.state.items],
   );
 
   if (session.isError) {
-    const notFound = session.error instanceof ApiError && session.error.status === 404;
+    const notFound =
+      session.error instanceof ApiError && session.error.status === 404;
     return (
       <div className="mx-auto w-full max-w-xl p-6">
-        <ErrorState message={notFound ? "This session does not exist or was deleted." : errorMessage(session.error)} onRetry={notFound ? undefined : () => session.refetch()} />
+        <ErrorState
+          message={
+            notFound
+              ? "This session does not exist or was deleted."
+              : errorMessage(session.error)
+          }
+          onRetry={notFound ? undefined : () => session.refetch()}
+        />
       </div>
     );
   }
@@ -143,7 +194,11 @@ function Conversation({ sessionId, live }: { sessionId: string; live: Live }) {
   return (
     <div className="flex h-full min-h-0 flex-col">
       {s ? (
-        <SessionHeader session={{ ...s, status }} items={live.state.items} hasRun={hasRun} />
+        <SessionHeader
+          session={{ ...s, status }}
+          items={live.state.items}
+          hasRun={hasRun}
+        />
       ) : (
         <div className="h-[52px] shrink-0 border-b" />
       )}
@@ -151,11 +206,17 @@ function Conversation({ sessionId, live }: { sessionId: string; live: Live }) {
         {(live.connection === "reconnecting" || live.connection === "lost") && (
           <div className="mx-auto w-full max-w-[var(--reading-width)] px-4 pt-3 min-[900px]:px-6">
             {live.connection === "reconnecting" ? (
-              <Banner tone="info" icon={<Loader2 className="size-4 animate-spin" aria-hidden />}>
+              <Banner
+                tone="info"
+                icon={<Loader2 className="size-4 animate-spin" aria-hidden />}
+              >
                 Reconnecting...
               </Banner>
             ) : (
-              <Banner tone="danger" icon={<WifiOff className="size-4" aria-hidden />}>
+              <Banner
+                tone="danger"
+                icon={<WifiOff className="size-4" aria-hidden />}
+              >
                 Connection lost.
                 <Button size="xs" variant="outline" onClick={live.retry}>
                   Retry
@@ -173,16 +234,38 @@ function Conversation({ sessionId, live }: { sessionId: string; live: Live }) {
             state={live.state}
             running={running}
             actions={{
-              onRetry: lastUser && lastUser.kind === "message" ? () => void post({ text: lastUser.text, mode: (mode ?? s?.mode ?? "build") as Mode, policy: (policy ?? s?.policy ?? "auto") as Policy, mentions: [] }).catch(() => undefined) : undefined,
+              onRetry:
+                lastUser && lastUser.kind === "message"
+                  ? () =>
+                      void post({
+                        text: lastUser.text,
+                        mode: (mode ?? s?.mode ?? "build") as Mode,
+                        policy: (policy ?? s?.policy ?? "auto") as Policy,
+                        mentions: [],
+                      }).catch(() => undefined)
+                  : undefined,
               onMerge: actions.merge,
               onUndo: actions.undo,
               sessionId,
             }}
             footer={
               status === "interrupted" ? (
-                <Banner tone="warning" icon={<AlertTriangle className="size-4" aria-hidden />}>
-                  The agent was interrupted{reasonText ? ` (${reasonText})` : " (server restart)"}.
-                  <Button size="xs" variant="outline" onClick={() => resume.mutate(undefined, { onError: (err) => toast.error(errorMessage(err)) })} disabled={resume.isPending}>
+                <Banner
+                  tone="warning"
+                  icon={<AlertTriangle className="size-4" aria-hidden />}
+                >
+                  The agent was interrupted
+                  {reasonText ? ` (${reasonText})` : " (server restart)"}.
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={() =>
+                      resume.mutate(undefined, {
+                        onError: (err) => toast.error(errorMessage(err)),
+                      })
+                    }
+                    disabled={resume.isPending}
+                  >
                     <RotateCcw aria-hidden /> Resume
                   </Button>
                 </Banner>
@@ -192,10 +275,13 @@ function Conversation({ sessionId, live }: { sessionId: string; live: Live }) {
         )}
         <div className="mx-auto w-full max-w-[var(--reading-width)] shrink-0 px-3 pb-3 min-[900px]:px-6 min-[900px]:pb-4">
           <ProgressStrip state={live.state} />
+          <BudgetDialog state={live.state} loaded={live.loaded} />
           <Composer
             ref={composer}
             sessionId={sessionId}
             autoFocus
+            hideMode={isChat}
+            placeholder={isChat ? "Ask a follow-up..." : undefined}
             mode={(mode ?? s?.mode ?? "build") as Mode}
             policy={(policy ?? s?.policy ?? "auto") as Policy}
             onModeChange={setMode}
@@ -215,7 +301,11 @@ function Conversation({ sessionId, live }: { sessionId: string; live: Live }) {
               queued ? (
                 <span>
                   Will be sent when the agent finishes.{" "}
-                  <button type="button" className="underline" onClick={() => setQueued(null)}>
+                  <button
+                    type="button"
+                    className="underline"
+                    onClick={() => setQueued(null)}
+                  >
                     Cancel
                   </button>
                 </span>
@@ -241,11 +331,23 @@ export function SessionWorkspace({ sessionId }: { sessionId: string }) {
   const live = useSessionEvents(sessionId);
   const status = live.state.status ?? session.data?.status ?? "idle";
 
-  const panel = <RightPanel sessionId={sessionId} items={live.state.items} changeCount={changes.data?.files.length ?? 0} />;
-  const readingWidth = { "--reading-width": panelOpen && wide ? "100%" : "820px" } as CSSProperties;
+  const panel = (
+    <RightPanel
+      sessionId={sessionId}
+      items={live.state.items}
+      changeCount={changes.data?.files.length ?? 0}
+    />
+  );
+  const readingWidth = {
+    "--reading-width": panelOpen && wide ? "100%" : "820px",
+  } as CSSProperties;
 
   return (
-    <WorkspaceActionsProvider sessionId={sessionId} running={BUSY.has(status)} branch={session.data?.branch ?? "the session branch"}>
+    <WorkspaceActionsProvider
+      sessionId={sessionId}
+      running={BUSY.has(status)}
+      branch={session.data?.branch ?? "the session branch"}
+    >
       <div className="flex h-full min-h-0" style={readingWidth}>
         {wide ? (
           <Group
@@ -262,7 +364,13 @@ export function SessionWorkspace({ sessionId }: { sessionId: string }) {
             {panelOpen && (
               <>
                 <Separator className="w-px bg-border transition-colors outline-none hover:bg-brand focus-visible:w-1 focus-visible:bg-brand data-[separator=active]:bg-brand" />
-                <Panel id="panel" defaultSize={String(panelSize)} minSize={380} maxSize="70" className="h-full border-l">
+                <Panel
+                  id="panel"
+                  defaultSize={String(panelSize)}
+                  minSize={380}
+                  maxSize="70"
+                  className="h-full border-l"
+                >
                   {panel}
                 </Panel>
               </>

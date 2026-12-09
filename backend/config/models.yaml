@@ -7,7 +7,11 @@
 # - OpenAI, Gemini: OpenRouter's mirror of first-party prices (GET https://openrouter.ai/api/v1/models).
 # - DeepInfra: its own list (GET https://api.deepinfra.com/v1/openai/models).
 # - NVIDIA NIM: GET https://integrate.api.nvidia.com/v1/models. deepseek-v4.1-flash, glm-5.3 and kimi-k3 are NOT
-#   listed there; kimi-k3.1-pro and minimax-m3.1-flash are.
+#   listed there; kimi-k3.1-pro and minimax-m3.1-flash are. Live check 2026-12-09 with a real key: discovery
+#   lists nim-minimax-m3.1-flash, nim-glm-5.3-flash, nim-kimi-k3.1-pro, nim-nemotron-3-ultra and
+#   nim-nemotron-3.5-lightning as usable; the NIM smoke tests passed; NIM streams duplicate the final text in
+#   LiteLLM's stream_chunk_builder, so the client keeps the streamed pieces (ADR 0008).
+# - OpenAI: a live call on 2026-12-09 returned 429 insufficient_quota (no credits), now an endpoint failure.
 # - prompt_includes_cache: LiteLLM 1.112 adds cache reads and writes into prompt_tokens for every provider
 #   (Anthropic included), so the flag is true everywhere. Re-check with the live smoke test.
 # - data_training: Anthropic and OpenAI API data is not used for training; DeepInfra: "We do not use data you submit

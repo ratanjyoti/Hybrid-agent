@@ -13,7 +13,7 @@ async function tabTo(page: Page, target: Locator, max = 250) {
 
 /** M6 acceptance: the quick-edit flow without the mouse. */
 test("keyboard only: create a project, run the agent, review, revert and undo", async ({ page }) => {
-  const name = uniqueName("e2e-keys");
+  const name = uniqueName("Hello API by keyboard");
 
   await page.goto("/projects");
   // Skip the sidebar (it grows with every session) the way a keyboard user would.

@@ -10,6 +10,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import and_, or_, select
+from sqlalchemy.sql.elements import ColumnElement
 
 from app.api.deps import DB, CurrentUser, SettingsDep
 from app.api.pagination import PageParams, decode_cursor, encode_cursor, parse_dt
@@ -85,6 +86,7 @@ class ProjectOut(BaseModel):
     status: str
     error: str | None
     settings: dict[str, Any]
+    kind: str = "project"  # project | chat (the hidden "General chat" project)
     created_at: datetime
     updated_at: datetime
 
@@ -104,6 +106,7 @@ def to_out(p: Project) -> ProjectOut:
         status=p.status,
         error=p.error,
         settings=p.settings or {},
+        kind=str((p.settings or {}).get("kind") or "project"),
         created_at=p.created_at,
         updated_at=p.updated_at,
     )
@@ -118,7 +121,7 @@ async def get_owned_project(db: DB, user_id: str, project_id: str) -> Project:
 
 @router.get("", response_model=ProjectPage)
 async def list_projects(db: DB, user: CurrentUser, page: Annotated[PageParams, Depends()]) -> ProjectPage:
-    stmt = select(Project).where(Project.owner_id == user.id)
+    stmt = select(Project).where(Project.owner_id == user.id, not_chat())
     if page.cursor:
         ts, pid = decode_cursor(page.cursor)
         t = parse_dt(ts)
@@ -131,6 +134,41 @@ async def list_projects(db: DB, user: CurrentUser, page: Annotated[PageParams, D
     items = list(rows[: page.limit])
     nxt = encode_cursor([items[-1].updated_at, items[-1].id]) if len(rows) > page.limit else None
     return ProjectPage(items=[to_out(p) for p in items], next_cursor=nxt)
+
+
+CHAT_NAME = "General chat"
+
+
+def not_chat() -> ColumnElement[bool]:
+    """Projects lists leave out the hidden General chat project (it has its own entry on Home)."""
+    kind = Project.settings["kind"].astext
+    return or_(kind.is_(None), kind != "chat")
+
+
+@router.post("/chat", response_model=ProjectOut)
+async def ensure_chat_project(db: DB, user: CurrentUser) -> ProjectOut:
+    """The user's General chat project: an empty workspace for chats that are not about a project's code.
+    Created on first use (a blank template import that takes a few seconds), then reused."""
+    existing = (
+        await db.execute(
+            select(Project)
+            .where(Project.owner_id == user.id, Project.settings["kind"].astext == "chat")
+            .order_by(Project.created_at)
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        if existing.status == "failed":
+            return await retry_import(existing.id, db, user)
+        return to_out(existing)
+    body = ProjectCreate(name=CHAT_NAME, source=EmptySource(type="empty", template="blank"))
+    out = await create_project(body, db, user)
+    project = await db.get(Project, out.id)
+    assert project is not None
+    project.settings = {**(project.settings or {}), "kind": "chat"}
+    await db.commit()
+    await db.refresh(project)
+    return to_out(project)
 
 
 @router.post("", response_model=ProjectOut, status_code=201)

@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from app.core.settings import Settings, get_settings
+from app.registry.overrides import RoutingOverrides, apply_to_routing
 from app.registry.schema import Budget, RoutingDefaults, RoutingFile, Rule, When, cached_routing_file
 
 
@@ -89,6 +90,11 @@ def _reason(rule: Rule, f: TaskFeatures) -> str:
 class Router:
     def __init__(self, routing: RoutingFile) -> None:
         self.routing = routing
+
+    def with_overrides(self, overrides: RoutingOverrides | None) -> Router:
+        if overrides is None or overrides.defaults is None:
+            return self
+        return Router(apply_to_routing(self.routing, overrides))
 
     @property
     def defaults(self) -> RoutingDefaults:

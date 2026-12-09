@@ -39,6 +39,8 @@ OnDelta = Callable[[str], Awaitable[None]]
 OnRetry = Callable[[str, int, float], Awaitable[None]]  # (endpoint id, attempt, wait seconds)
 
 MAX_RETRIES = 5
+TEST_MAX_TOKENS = 10  # Models page connection test
+TEST_INPUT_TOKENS = 20  # its prompt, rounded up (used for the cost shown before running)
 REQUEST_TIMEOUT_S = 600
 OPENAI_SDK_PROVIDERS = frozenset(
     {"openai", "nvidia_nim", "deepinfra"}
@@ -137,8 +139,14 @@ class DbHealthStore:
         from app.db.session import get_sessionmaker
         from app.registry.health import mark_unhealthy
 
+        quota = is_out_of_credits(error)
         async with get_sessionmaker()() as db:
-            await mark_unhealthy(db, endpoint_id, error)
+            await mark_unhealthy(
+                db,
+                endpoint_id,
+                f"Out of credits: {error}" if quota else error,
+                minutes=QUOTA_UNHEALTHY_MINUTES if quota else 5,
+            )
 
     async def ok(self, endpoint_id: str, latency_ms: int) -> None:
         from app.db.session import get_sessionmaker
@@ -160,6 +168,22 @@ class _Fatal(Exception):
     """Endpoint cannot serve this request (auth, not found): no retry, try the next endpoint."""
 
 
+# A 429 that means "no credits" (OpenAI insufficient_quota / credit_balance_exhausted, Anthropic credit balance),
+# not "slow down".
+QUOTA_MARKERS = (
+    "insufficient_quota",
+    "credit_balance",
+    "credit balance is too low",
+    "exceeded your current quota",
+)
+QUOTA_UNHEALTHY_MINUTES = 60  # an account without credits stays out of routing for an hour, not 5 minutes
+
+
+def is_out_of_credits(error: str) -> bool:
+    text = error.lower()
+    return any(marker in text for marker in QUOTA_MARKERS)
+
+
 def classify_error(exc: BaseException) -> str:
     """retry | endpoint | context | bad_request"""
     from litellm import exceptions as litellm
@@ -167,6 +191,8 @@ def classify_error(exc: BaseException) -> str:
     if isinstance(exc, litellm.ContextWindowExceededError):
         return "context"
     status = getattr(exc, "status_code", None)
+    if is_out_of_credits(str(exc)):
+        return "endpoint"  # out of credits: waiting does not help, move to the next endpoint or model
     if isinstance(
         exc, litellm.RateLimitError | litellm.InternalServerError | litellm.ServiceUnavailableError
     ):
@@ -357,6 +383,30 @@ class ModelClient:
             await self.health.unhealthy(ep.id, last_error)
             health[ep.id] = HealthState("unhealthy", None)  # skip it for the rest of this request too
 
+    async def test_endpoint(self, endpoint_id: str) -> LlmResult:
+        """Models page "Test connection": one tiny request to one endpoint, no retries or fallback (about 10 tokens
+        out). Health is updated with the result. Raises LlmError when the endpoint has no key or the call fails."""
+        key, model, ep = self.registry.endpoint(endpoint_id)
+        if not self.registry.has_key(ep):
+            raise LlmError("no_key", f"{ep.key_env} is not set in .env")
+        sel = Selection("small", "test", key, model, ep)
+        req = LlmRequest(
+            role="small",
+            messages=[{"role": "user", "content": "Reply with the single word OK."}],
+            max_tokens=TEST_MAX_TOKENS,
+            run_key="connection-test",
+        )
+        try:
+            if not ep.is_fake:
+                await self.bucket.acquire(ep.id, ep.rpm)
+            result = await self._call_once(sel, req, None)
+        except Exception as exc:
+            message = f"{type(exc).__name__}: {redact_text(str(exc))[:300]}"
+            await self.health.unhealthy(ep.id, message)
+            raise LlmError("test_failed", message, retryable=True, details={"endpoint": ep.id}) from exc
+        await self.health.ok(ep.id, result.latency_ms)
+        return result
+
     async def _call_once(self, sel: Selection, req: LlmRequest, on_delta: OnDelta | None) -> LlmResult:
         if sel.endpoint.is_fake:
             return await self._call_fake(sel, req, on_delta)
@@ -478,6 +528,7 @@ class ModelClient:
         started = time.monotonic()
         ttft: float | None = None
         chunks: list[Any] = []
+        pieces: list[str] = []
         stream = await litellm.acompletion(**kwargs)
         async for chunk in stream:  # type: ignore[union-attr,unused-ignore]
             chunks.append(chunk)
@@ -485,6 +536,7 @@ class ModelClient:
             delta = getattr(choices[0], "delta", None) if choices else None
             piece = getattr(delta, "content", None) if delta is not None else None
             if piece:
+                pieces.append(piece)
                 if ttft is None:
                     ttft = time.monotonic()
                 if on_delta is not None:
@@ -499,6 +551,12 @@ class ModelClient:
         choice: Any = final.choices[0]
         message: Any = choice.message
         text = message.content or ""
+        streamed = "".join(pieces)
+        if streamed and text != streamed:
+            # The text is what the user saw stream. LiteLLM's chunk builder has returned it doubled for some hosts
+            # (seen with NVIDIA NIM, LiteLLM 1.112), so the streamed pieces win.
+            log.warning("llm.stream_text_mismatch", endpoint=ep.id, built=len(text), streamed=len(streamed))
+            text = streamed
         raw_calls = []
         for c in message.tool_calls or []:
             fn: Any = getattr(c, "function", None)

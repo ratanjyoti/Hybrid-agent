@@ -7,7 +7,7 @@ import { createProjectApi, PLAN_DEMO, uniqueName } from "./helpers";
  * by its acceptance check; the Tasks tab shows every task with its model and cost.
  */
 test("plan: propose, approve, three tasks pass, Tasks tab shows models and costs", async ({ page, request }) => {
-  const projectId = await createProjectApi(request, uniqueName("e2e-plan"), "blank");
+  const projectId = await createProjectApi(request, uniqueName("Greeter library plan"), "blank");
 
   const res = await request.post(`/api/v1/projects/${projectId}/sessions`, {
     data: { text: PLAN_DEMO, mode: "build", policy: "auto", mentions: [] },

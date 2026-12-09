@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from app.core.settings import Settings, env_value, get_settings
+from app.registry.overrides import RoutingOverrides, effective_bindings
 from app.registry.schema import (
     FRONTIER_ROLES,
     Endpoint,
@@ -64,6 +65,29 @@ class Registry:
     file: RegistryFile
     settings: Settings
     env: Mapping[str, str] = field(default_factory=lambda: os.environ)
+    overrides: RoutingOverrides | None = None  # saved on the Models page (settings table)
+
+    def with_overrides(self, overrides: RoutingOverrides | None) -> Registry:
+        return Registry(file=self.file, settings=self.settings, env=self.env, overrides=overrides)
+
+    @property
+    def confidential_mode(self) -> bool:
+        o = self.overrides
+        return (
+            o.confidential_mode if o and o.confidential_mode is not None else self.settings.CONFIDENTIAL_MODE
+        )
+
+    @property
+    def allow_trial_endpoints(self) -> bool:
+        o = self.overrides
+        if o and o.allow_trial_endpoints is not None:
+            return o.allow_trial_endpoints
+        return self.settings.ALLOW_TRIAL_ENDPOINTS
+
+    @property
+    def default_profile(self) -> str:
+        o = self.overrides
+        return o.profile if o and o.profile else self.settings.DEFAULT_PROFILE
 
     # ------------------------------------------------------------ lookup
     @property
@@ -88,14 +112,16 @@ class Registry:
     def active_profile(self, profile: str | None = None) -> str:
         if self.settings.LLM_MODE == "fake":
             return "fake"
-        return profile or self.settings.DEFAULT_PROFILE
+        return profile or self.default_profile
 
     def bindings(self, role: str, profile: str | None = None) -> list[str]:
         prof = self.active_profile(profile)
-        own = self.file.role_bindings.get(prof, {})
-        if role in own:
-            return list(own[role])
-        return list(self.file.role_bindings["hybrid"][role])  # type: ignore[index]
+        if prof == "fake":
+            own = self.file.role_bindings.get(prof, {})
+            if role in own:
+                return list(own[role])
+            return list(self.file.role_bindings["hybrid"][role])  # type: ignore[index]
+        return effective_bindings(self.file, self.overrides, prof)[role]
 
     def has_key(self, ep: Endpoint) -> bool:
         return ep.is_fake or (bool(ep.key_env) and bool(env_value(self.env.get(ep.key_env)).strip()))
@@ -118,14 +144,15 @@ class Registry:
         health: Mapping[str, HealthState] | None = None,
         now: datetime | None = None,
     ) -> str | None:
-        s = self.settings
         if self.settings.LLM_MODE == "fake" and not ep.is_fake:
             return "demo mode uses the scripted models"
         if not self.has_key(ep):
             return f"{ep.key_env} is not set"
-        if s.CONFIDENTIAL_MODE and (ep.terms == "trial" or ep.data_training is not False):
+        if self.overrides and ep.id in self.overrides.disabled_endpoints:
+            return "disabled on the Models page"
+        if self.confidential_mode and (ep.terms == "trial" or ep.data_training is not False):
             return "blocked by confidential mode"
-        if not s.ALLOW_TRIAL_ENDPOINTS and ep.terms == "trial":
+        if not self.allow_trial_endpoints and ep.terms == "trial":
             return "trial endpoints are disabled"
         state = (health or {}).get(ep.id)
         if state is not None:

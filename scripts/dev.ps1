@@ -48,7 +48,16 @@ switch ($Command) {
         docker compose run --rm --no-deps api sh -c "ruff check . && ruff format --check . && mypy"
         docker compose @dcDev run --rm --no-deps web sh -c "npm run lint && npm run typecheck && npm test"
     }
-    "e2e" { docker compose --profile e2e run --rm e2e @Rest }
+    "e2e" {
+        # Browser tests need scripted models: run api and worker in demo mode, test, then restore the .env mode.
+        $env:LLM_MODE = "fake"
+        docker compose up -d --wait --force-recreate api worker
+        Remove-Item Env:LLM_MODE
+        docker compose --profile e2e run --rm --no-deps e2e npx playwright test @Rest
+        $rc = $LASTEXITCODE
+        docker compose up -d --wait --force-recreate api worker
+        exit $rc
+    }
     "gen-api" { docker compose @dcDev run --rm web npm run gen:api }
     "smoke" { & (Join-Path $PSScriptRoot "smoke.ps1") }
     default { Write-Output "Usage: .\scripts\dev.ps1 {init|sandbox|up|dev|down|logs|ps|test|test-all|lint|e2e|gen-api|smoke}" }

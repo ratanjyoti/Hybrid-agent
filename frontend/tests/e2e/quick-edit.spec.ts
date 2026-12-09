@@ -7,7 +7,7 @@ import { QUICK_EDIT, uniqueName } from "./helpers";
  * collapsed tool lines, an edit card and a green command card; open Changes and the diff; revert the file; undo.
  */
 test("quick edit: create a project, run the agent, review, revert and undo", async ({ page }) => {
-  const name = uniqueName("e2e-quick");
+  const name = uniqueName("Hello API quick edit");
 
   // Create a project from the FastAPI template with the New project dialog.
   await page.goto("/projects");

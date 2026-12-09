@@ -16,7 +16,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { errorMessage } from "@/lib/api/client";
-import { useDeleteSession, usePatchSession, type Session } from "@/lib/api/hooks";
+import { useDeleteSession, usePatchSession, useUsage, type Session } from "@/lib/api/hooks";
 import { usd } from "@/lib/format";
 import { useUi } from "@/lib/store/ui";
 import { toMarkdown, type Item } from "@/lib/transcript/reducer";
@@ -25,11 +25,16 @@ import { useWorkspaceActions } from "./actions";
 
 /** Cost chip (plan 7.5). The full breakdown by role and model arrives with M8. */
 export function CostChip({ session, open, onOpenChange }: { session: Session; open?: boolean; onOpenChange?: (o: boolean) => void }) {
+  const [shown, setShown] = useState(false);
+  const isOpen = open ?? shown;
+  const setOpen = (o: boolean) => (onOpenChange ? onOpenChange(o) : setShown(o));
+  const usage = useUsage({ session_id: session.id, from: session.created_at.slice(0, 10) }, isOpen);
   const cost = Number(session.cost_usd);
   const frontier = Number(session.est_frontier_cost_usd);
   const saving = frontier > cost ? frontier - cost : 0;
+  const u = usage.data;
   return (
-    <Popover open={open} onOpenChange={onOpenChange}>
+    <Popover open={isOpen} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <button
           type="button"
@@ -40,21 +45,75 @@ export function CostChip({ session, open, onOpenChange }: { session: Session; op
           {usd(cost)}
         </button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-72 space-y-2 text-small">
+      <PopoverContent align="end" className="w-80 space-y-3 text-small" data-testid="cost-popover">
         <p className="font-medium">Session cost</p>
         <dl className="grid grid-cols-[1fr_auto] gap-y-1 tabular-nums">
           <dt className="text-text-muted">Spent</dt>
-          <dd>{usd(cost)}</dd>
-          <dt className="text-text-muted">Frontier-only estimate</dt>
-          <dd>{usd(frontier)}</dd>
+          <dd>{usd(cost, 4)}</dd>
+          <dt className="text-text-muted">Frontier-only cost (estimate)</dt>
+          <dd>{usd(frontier, 4)}</dd>
           <dt className="text-text-muted">Saving (estimate)</dt>
-          <dd className="text-success-text">{usd(saving)}</dd>
+          <dd className="text-success-text">{usd(saving, 4)}</dd>
+          {u && (
+            <>
+              <dt className="text-text-muted">Cache hits</dt>
+              <dd>{u.kpis.cache_hit_rate == null ? "-" : `${Math.round(u.kpis.cache_hit_rate * 100)} %`}</dd>
+            </>
+          )}
         </dl>
+        {usage.isPending ? (
+          <p className="text-caption text-text-muted">Loading the breakdown...</p>
+        ) : u && u.by_model.length > 0 ? (
+          <>
+            <table className="w-full tabular-nums" aria-label="Cost by model">
+              <thead className="text-left text-caption text-text-muted">
+                <tr>
+                  <th className="font-medium">Model</th>
+                  <th className="text-right font-medium">Tokens in / out</th>
+                  <th className="text-right font-medium">Cost</th>
+                </tr>
+              </thead>
+              <tbody>
+                {u.by_model.map((m) => (
+                  <tr key={m.model_id} className="border-t">
+                    <td className="max-w-32 truncate py-1" title={m.display_name}>
+                      {m.display_name}
+                    </td>
+                    <td className="py-1 text-right text-caption">
+                      {compact(m.input_tokens + m.cached_tokens)} / {compact(m.output_tokens)}
+                    </td>
+                    <td className="py-1 text-right">{usd(m.cost_usd, 4)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <table className="w-full tabular-nums" aria-label="Cost by role">
+              <thead className="text-left text-caption text-text-muted">
+                <tr>
+                  <th className="font-medium">Role</th>
+                  <th className="text-right font-medium">Calls</th>
+                  <th className="text-right font-medium">Cost</th>
+                </tr>
+              </thead>
+              <tbody>
+                {u.by_role.map((r) => (
+                  <tr key={r.role} className="border-t">
+                    <td className="py-1">{r.role.replace(/_/g, " ")}</td>
+                    <td className="py-1 text-right">{r.calls}</td>
+                    <td className="py-1 text-right">{usd(r.cost_usd, 4)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </>
+        ) : null}
         <p className="text-caption text-text-muted">The estimate prices the same tokens at the reference frontier model.</p>
       </PopoverContent>
     </Popover>
   );
 }
+
+const compact = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
 
 function Title({ session }: { session: Session }) {
   const patch = usePatchSession(session.id);

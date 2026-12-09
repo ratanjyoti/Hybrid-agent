@@ -13,9 +13,9 @@ let planDoneId = "";
 
 test.beforeAll(async ({ request }, info) => {
   info.setTimeout(300_000);
-  const projectId = await createProjectApi(request, uniqueName("e2e-screens"));
+  const projectId = await createProjectApi(request, uniqueName("Hello API screenshots"));
   sessionId = await createSessionApi(request, projectId, QUICK_EDIT);
-  const blank = await createProjectApi(request, uniqueName("e2e-plan-screens"), "blank");
+  const blank = await createProjectApi(request, uniqueName("Greeter plan screenshots"), "blank");
   planDraftId = await createPlanSessionApi(request, blank, false);
   planDoneId = await createPlanSessionApi(request, blank, true);
 });
@@ -27,7 +27,7 @@ const SCREENS: Screen[] = [
     name: "home",
     open: async (page) => {
       await page.goto("/");
-      await expect(page.getByRole("heading", { name: "What do you want to build?" })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "What do you want to build or ask?" })).toBeVisible();
       await expect(page.getByRole("heading", { name: "Recent sessions" })).toBeVisible();
     },
   },
@@ -36,7 +36,7 @@ const SCREENS: Screen[] = [
     open: async (page) => {
       await page.goto("/projects");
       await expect(page.getByRole("heading", { name: "Projects" })).toBeVisible();
-      await expect(page.getByRole("main").getByText(/e2e-/).filter({ visible: true }).first()).toBeVisible();
+      await expect(page.getByRole("main").getByText(/^Test: /).filter({ visible: true }).first()).toBeVisible();
     },
   },
   {
@@ -103,6 +103,40 @@ const SCREENS: Screen[] = [
       await expect(rows).toHaveCount(3);
       await rows.first().getByRole("button").first().click();
       await expect(page.getByTestId("task-detail")).toBeVisible();
+    },
+  },
+  {
+    name: "session-cost",
+    open: async (page) => {
+      await page.goto(`/s/${sessionId}`);
+      await expect(page.getByTestId("summary-card")).toBeVisible();
+      await page.getByTestId("cost-chip").click();
+      await expect(page.getByTestId("cost-popover")).toContainText(/Demo open model/);
+    },
+  },
+  {
+    name: "usage",
+    open: async (page) => {
+      await page.goto("/usage");
+      await expect(page.getByTestId("usage-models")).toContainText(/Demo open model/);
+      await page.waitForTimeout(800); // the chart animates in
+    },
+  },
+  {
+    name: "models",
+    open: async (page) => {
+      await page.goto("/models");
+      await expect(page.getByTestId("models-table")).toBeVisible();
+      await expect(page.getByTestId("routing-card")).toBeVisible();
+    },
+  },
+  {
+    name: "home-chat",
+    open: async (page) => {
+      await page.goto("/");
+      await page.getByRole("combobox", { name: "Project" }).click();
+      await page.getByRole("option", { name: "General chat (no project)" }).click();
+      await expect(page.getByText("General chat: ask anything.")).toBeVisible();
     },
   },
   {

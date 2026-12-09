@@ -2,10 +2,12 @@
 
 Source of truth: `project_development_plan.md`. This log says where the build stands so any agent can continue.
 
-## Current state (2026-12-08)
-- **M0 to M7 done** (acceptance checks passed, see log). **Current milestone: M8 Cost, usage, models and routing
-  UI.**
-- M3 live smoke tests are written but not run: no provider API key is set in `.env` yet (see open questions).
+## Current state (2026-12-09)
+- **M0 to M8 done** (acceptance checks passed, see log). **Current milestone: M9 Evaluation harness v1.**
+- The stack runs **live** (`LLM_MODE=live` in `.env`, owner's choice 2026-12-09) with the owner's NVIDIA key. The
+  NIM smoke tests passed. OpenAI's key has no credits, and there is no Anthropic key, so the frontier roles fall
+  back to open models with a warning (see open questions).
+- Browser tests switch the api and worker to demo mode and back again: use `scripts/dev.sh e2e [args]`.
 - Docker Desktop's engine crashed during the first `docker compose build` (drive C: had ~3.5 GB free; Docker's data
   disk lived on C:). **Resolved 2026-12-08: Docker's data disk now lives on E:** (owner's choice), see below.
 
@@ -18,14 +20,15 @@ Source of truth: `project_development_plan.md`. This log says where the build st
 - [x] M5 Session flow and streaming
 - [x] M6 Frontend core
 - [x] M7 Planner, tasks, verifier, router, escalation, review
-- [ ] M8 Cost, usage, models and routing UI
+- [x] M8 Cost, usage, models and routing UI (plus General chat, owner request)
 - [ ] M9 Evaluation harness v1
 - [ ] M10 Hardening and docs
 
 ## Open questions for the owner
-- Add at least one provider key to `.env` (the free NVIDIA key from build.nvidia.com is enough to start), then run
-  the live smoke tests (under USD 0.05 per provider at list price; capped by `LIVE_TEST_MAX_USD`, default 0.50):
-  `docker compose run --rm --no-deps -e LIVE_LLM_TESTS=1 worker pytest -m live tests/live -s`.
+- For real hybrid routing, frontier models need a working key: add `ANTHROPIC_API_KEY`, or add credits to the
+  OpenAI account (it returns `insufficient_quota`). Until then the planner, reviewer and frontier executor use
+  open models on NIM. The Models page shows each model's status.
+- The NVIDIA key was pasted into the chat on 2026-12-09. Rotating it at build.nvidia.com is recommended.
 - Optional: delete the old, unused Docker data disk on C:
   (`%LOCALAPPDATA%\Docker\wsl\disk\docker_data.vhdx`, 17 GB) to free space. The agent was not permitted to delete it.
 
@@ -127,7 +130,13 @@ Source of truth: `project_development_plan.md`. This log says where the build st
   The API's CSRF check needs `Origin: http://localhost:3400`, so `global-setup.ts` forwards `localhost:3400` inside the
   container to `proxy:80` and logs in with `ADMIN_EMAIL`/`ADMIN_PASSWORD` from `.env`. Screenshots go to
   `SCREENSHOT_DIR` (`/screenshots` = `docs/screenshots`; use `-e SCREENSHOT_DIR=test-results/shots` for scratch runs).
-- The e2e tests create `e2e-*` projects and leave them; they are harmless demo data.
+- e2e projects are named `Test: <label> (<time>)`; `global-setup.ts` deletes the ones made during the run (set
+  `E2E_KEEP=1` to keep them). Logs: Playwright clears `test-results`, so write run logs elsewhere.
+- Routing overrides (M8, ADR 0008): table `settings`, key `routing`, only the differences from the YAML files
+  (`app/registry/overrides.py`). They are applied per turn in `SessionTurn._load`.
+- General chat (M8): a hidden project per user with `settings.kind = "chat"` (`POST /projects/chat`); its turns
+  always use the ask loop.
+- `LLM_MODE` in compose is `${LLM_MODE:-fake}`, so a shell value overrides `.env`. `scripts/dev.sh e2e` uses it.
 - Orchestrator (M7, ADR 0007): `app/agent/orchestrator.py::TaskRunner.run_task` is the per-task loop (route, run,
   verify, review, reflect, escalate, switch, replan, stop). Plans: `app/agent/plans.py`, API `app/api/plans.py`.
   Plan tasks run inside `run_session_turn` (`plan_id` / `retry_task_id` in the payload). A stopped task becomes a
@@ -457,3 +466,73 @@ Acceptance (commands and results):
   task-failed card) because the script overwrote README.md without reading it; the e2e waits were too short for the
   FastAPI template's `pip install` setup (about 45 s); the summary card said "Done" for a plan with a stopped task;
   routing notes read "Routed to the small" and summary listed raw model ids.
+
+### 2026-12-09: M8 Cost, usage, models and routing UI (and General chat)
+- Backend:
+  - New endpoints:
+    - `GET /usage`: KPIs and spend per day by tier, by model, by role and by session, from SQL aggregates, with
+      project, session and date filters.
+    - `GET /models`: status per model and endpoint (available, no key, unhealthy, missing, trial only, disabled),
+      p50 latency and 5-minute error rate from `llm_calls`, and the cost of a connection test.
+    - `POST /models/{id}/test`, `POST /models/refresh` and `POST /models/{id}/enabled`.
+    - `GET|PUT|DELETE /routing`: overrides kept in the `settings` table, validated against the registry.
+    - `POST /projects/chat`.
+  - Budget errors carry `limit_usd` and `spent_usd`.
+  - "Out of credits" errors from a provider park the endpoint for 60 minutes instead of being retried.
+  - The final text of a streamed reply is built from the streamed pieces, because NIM duplicated it.
+  - Summary events carry model display names and a readable test line ("1 passed").
+- Frontend:
+  - Usage page: period and project filters, five KPI tiles, a stacked bar chart by tier (legend totals, tooltip,
+    table view), sortable model and session tables.
+  - Models page: status with icon and text, endpoints, a connection test that names its cost first, enable or
+    disable, and Check model lists.
+  - Routing card: profile, model order per role (drag or arrows), thresholds, run budgets, confidential and trial
+    toggles, Save, Discard and Reset.
+  - Cost popover: spend by model and by role, and cache hits.
+  - Budget dialog.
+  - General chat: "General chat (no project)" in the Home picker. Chat hides the mode picker and always asks.
+- Chart colours are violet-9 for frontier, grass-9 for open and cyan-9 for small. They pass the dataviz palette
+  validator in light and dark. See ADR 0008.
+
+VERIFY (2026-12-09, live, owner's NVIDIA key; also recorded in `backend/config/models.yaml`):
+- NIM discovery lists five usable endpoints: nim-minimax-m3.1-flash, nim-glm-5.3-flash, nim-kimi-k3.1-pro,
+  nim-nemotron-3-ultra and nim-nemotron-3.5-lightning. The NIM smoke tests passed (2). A General chat question was
+  answered by MiniMax M3.1 Flash.
+- OpenAI: the key is valid, but the account has no credits (429 `insufficient_quota`).
+- Anthropic: no key.
+
+Acceptance (commands and results):
+- Backend:
+  - `ruff` and `mypy` are clean (81 files).
+  - `pytest -q`: **262 passed, 12 deselected (live)**.
+  - New `test_m8_api.py` checks:
+    - usage figures against direct SQL sums
+    - model statuses in live and demo mode
+    - the connection test
+    - the routing round trip: only the differences are stored, and they reach the registry and the router
+    - the General chat project
+  - New unit tests cover quota classification, streamed text and the summary test line.
+- Frontend:
+  - `tsc` and `eslint` are clean.
+  - `vitest run`: **31 passed**. The new budget dialog tests check that:
+    - it does not open for a replayed error
+    - it opens for a new error, naming the budget, the spend and where to raise it
+    - a run budget links to Models
+- Playwright (`scripts/dev.sh e2e`): **68 passed** (7.5 min).
+  - New `cost-models.spec.ts` covers:
+    - the cost popover
+    - Usage KPIs, the chart's table view and the tables
+    - a Models connection test with its cost
+    - routing save, reload and reset
+    - a General chat question
+  - axe finds zero serious or critical violations on the new screens (`usage`, `models`, `session-cost`,
+    `home-chat`) in light and dark.
+  - Screenshots at 1440x900 and 390x844 in both themes are in `docs/screenshots/`.
+- Reviewing the screenshots found and fixed:
+  - repeated y-axis ticks ("$0.02" twice), and a clipped "$"
+  - the model and session tables clipped side by side at 1440 px (they now stack below 1600 px)
+  - the summary card showing a raw model id and the test result as JSON
+  - two icons in the General chat picker, and a Build mode shown for chat
+  - `/clear` in a chat session selecting the hidden chat project on Home
+- Some screenshots show sessions as "8 hr. ago" because the laptop slept during one background run. The host and
+  container clocks agree.

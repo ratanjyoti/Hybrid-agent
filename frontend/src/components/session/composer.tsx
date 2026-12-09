@@ -1,9 +1,24 @@
 "use client";
 
 import { ArrowUp, FileCode2, Square, Terminal } from "lucide-react";
-import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import {
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { useFileList, type Mode, type Policy } from "@/lib/api/hooks";
 import { extractMentions, fuzzyFilter } from "@/lib/fuzzy";
 import { cn } from "@/lib/utils";
@@ -20,17 +35,18 @@ export interface ComposerHandle {
   setText: (text: string) => void;
 }
 
-export const SLASH_COMMANDS: { cmd: string; hint: string; client?: boolean }[] = [
-  { cmd: "/build", hint: "Build: make the change" },
-  { cmd: "/plan", hint: "Plan first, then build after you approve" },
-  { cmd: "/ask", hint: "Ask about the code; no changes" },
-  { cmd: "/review", hint: "Review the uncommitted changes" },
-  { cmd: "/test", hint: "Run the checks now" },
-  { cmd: "/compact", hint: "Summarise the conversation to save tokens" },
-  { cmd: "/cost", hint: "Show what this session cost", client: true },
-  { cmd: "/undo", hint: "Undo the last task", client: true },
-  { cmd: "/clear", hint: "New session on the same project", client: true },
-];
+export const SLASH_COMMANDS: { cmd: string; hint: string; client?: boolean }[] =
+  [
+    { cmd: "/build", hint: "Build: make the change" },
+    { cmd: "/plan", hint: "Plan first, then build after you approve" },
+    { cmd: "/ask", hint: "Ask about the code; no changes" },
+    { cmd: "/review", hint: "Review the uncommitted changes" },
+    { cmd: "/test", hint: "Run the checks now" },
+    { cmd: "/compact", hint: "Summarise the conversation to save tokens" },
+    { cmd: "/cost", hint: "Show what this session cost", client: true },
+    { cmd: "/undo", hint: "Undo the last task", client: true },
+    { cmd: "/clear", hint: "New session on the same project", client: true },
+  ];
 
 const MODES: { value: Mode; label: string }[] = [
   { value: "ask", label: "Ask" },
@@ -46,7 +62,10 @@ const POLICIES: { value: Policy; label: string }[] = [
 const MAX_LINES = 12;
 const LINE_PX = 24;
 
-type Menu = { kind: "slash"; items: typeof SLASH_COMMANDS } | { kind: "file"; items: string[]; start: number } | null;
+type Menu =
+  | { kind: "slash"; items: typeof SLASH_COMMANDS }
+  | { kind: "file"; items: string[]; start: number }
+  | null;
 
 export const Composer = forwardRef<
   ComposerHandle,
@@ -64,6 +83,9 @@ export const Composer = forwardRef<
     left?: ReactNode;
     right?: ReactNode;
     hint?: ReactNode;
+    /** Hide the Ask / Plan / Build picker (General chat always asks). */
+    hideMode?: boolean;
+    placeholder?: string;
     autoFocus?: boolean;
     className?: string;
   }
@@ -107,7 +129,9 @@ export const Composer = forwardRef<
   const updateMenu = (value: string, caret: number) => {
     const before = value.slice(0, caret);
     if (/^\/\S*$/.test(before)) {
-      const items = SLASH_COMMANDS.filter((c) => c.cmd.startsWith(before.toLowerCase()));
+      const items = SLASH_COMMANDS.filter((c) =>
+        c.cmd.startsWith(before.toLowerCase()),
+      );
       setMenu(items.length ? { kind: "slash", items } : null);
       setActive(0);
       return;
@@ -137,7 +161,9 @@ export const Composer = forwardRef<
       const next = `${c.cmd} `;
       setText(next);
       setMenu(null);
-      requestAnimationFrame(() => el?.setSelectionRange(next.length, next.length));
+      requestAnimationFrame(() =>
+        el?.setSelectionRange(next.length, next.length),
+      );
     } else {
       const path = menu.items[i];
       if (!path || !el) return;
@@ -164,7 +190,12 @@ export const Composer = forwardRef<
     }
     setSending(true);
     try {
-      await props.onSubmit({ text: value, mode, policy, mentions: extractMentions(value, fileSet) });
+      await props.onSubmit({
+        text: value,
+        mode,
+        policy,
+        mentions: extractMentions(value, fileSet),
+      });
       setText("");
       requestAnimationFrame(resize);
     } catch {
@@ -222,11 +253,16 @@ export const Composer = forwardRef<
                     choose(i);
                   }}
                   onMouseEnter={() => setActive(i)}
-                  className={cn("flex cursor-pointer items-center gap-3 rounded-md px-2.5 py-1.5", i === active && "bg-surface-2")}
+                  className={cn(
+                    "flex cursor-pointer items-center gap-3 rounded-md px-2.5 py-1.5",
+                    i === active && "bg-surface-2",
+                  )}
                 >
                   <Terminal className="size-4 text-text-muted" aria-hidden />
                   <span className="font-mono text-code">{c.cmd}</span>
-                  <span className="truncate text-small text-text-muted">{c.hint}</span>
+                  <span className="truncate text-small text-text-muted">
+                    {c.hint}
+                  </span>
                 </li>
               ))
             : menu.items.map((p, i) => (
@@ -240,9 +276,15 @@ export const Composer = forwardRef<
                     choose(i);
                   }}
                   onMouseEnter={() => setActive(i)}
-                  className={cn("flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5", i === active && "bg-surface-2")}
+                  className={cn(
+                    "flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5",
+                    i === active && "bg-surface-2",
+                  )}
                 >
-                  <FileCode2 className="size-4 shrink-0 text-text-muted" aria-hidden />
+                  <FileCode2
+                    className="size-4 shrink-0 text-text-muted"
+                    aria-hidden
+                  />
                   <span className="truncate font-mono text-code">{p}</span>
                 </li>
               ))}
@@ -263,10 +305,15 @@ export const Composer = forwardRef<
           value={text}
           rows={1}
           disabled={disabled}
-          placeholder="Ask, plan or build... (/ for commands, @ for files)"
+          placeholder={
+            props.placeholder ??
+            "Ask, plan or build... (/ for commands, @ for files)"
+          }
           aria-controls={menu ? menuId : undefined}
           aria-autocomplete="list"
-          aria-activedescendant={menu && menu.items.length ? `${menuId}-${active}` : undefined}
+          aria-activedescendant={
+            menu && menu.items.length ? `${menuId}-${active}` : undefined
+          }
           onChange={(e) => {
             setText(e.target.value);
             resize();
@@ -278,20 +325,34 @@ export const Composer = forwardRef<
         />
         <div className="flex flex-wrap items-center gap-1.5 pt-1">
           {props.left}
-          <Select value={mode} onValueChange={(v) => props.onModeChange(v as Mode)}>
-            <SelectTrigger className="h-8 w-auto gap-1.5 border-none bg-surface-2 text-small shadow-none" aria-label="Mode">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {MODES.map((m) => (
-                <SelectItem key={m.value} value={m.value}>
-                  {m.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <Select value={policy} onValueChange={(v) => props.onPolicyChange(v as Policy)}>
-            <SelectTrigger className="h-8 w-auto gap-1.5 border-none bg-surface-2 text-small shadow-none" aria-label="Model policy">
+          {!props.hideMode && (
+            <Select
+              value={mode}
+              onValueChange={(v) => props.onModeChange(v as Mode)}
+            >
+              <SelectTrigger
+                className="h-8 w-auto gap-1.5 border-none bg-surface-2 text-small shadow-none"
+                aria-label="Mode"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {MODES.map((m) => (
+                  <SelectItem key={m.value} value={m.value}>
+                    {m.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+          <Select
+            value={policy}
+            onValueChange={(v) => props.onPolicyChange(v as Policy)}
+          >
+            <SelectTrigger
+              className="h-8 w-auto gap-1.5 border-none bg-surface-2 text-small shadow-none"
+              aria-label="Model policy"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -320,7 +381,9 @@ export const Composer = forwardRef<
               onClick={() => void submit()}
               disabled={!canSend}
               aria-label={running ? "Queue the message" : "Send"}
-              title={running ? "Queue: sent when the agent finishes" : "Send (Enter)"}
+              title={
+                running ? "Queue: sent when the agent finishes" : "Send (Enter)"
+              }
               className="flex size-10 items-center justify-center rounded-full bg-brand text-primary-foreground transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:bg-surface-3 disabled:text-text-muted"
             >
               <ArrowUp className="size-[18px]" aria-hidden />
@@ -328,7 +391,11 @@ export const Composer = forwardRef<
           )}
         </div>
       </div>
-      {props.hint && <div className="px-3 pt-1.5 text-caption text-text-muted">{props.hint}</div>}
+      {props.hint && (
+        <div className="px-3 pt-1.5 text-caption text-text-muted">
+          {props.hint}
+        </div>
+      )}
     </div>
   );
 });

@@ -462,7 +462,7 @@ export function SummaryCard({
   const openTab = useUi((s) => s.openTab);
   const d = note.data;
   const files = (d.changed_files as { path: string; status: string; additions: number; deletions: number }[]) ?? [];
-  const mix = (d.model_mix as { model_id: string; cost_usd: string; calls: number }[]) ?? [];
+  const mix = (d.model_mix as { model_id: string; display_name?: string; cost_usd: string; calls: number }[]) ?? [];
   const outcome = String(d.outcome ?? "");
   const planTasks = (d.plan_tasks as Record<string, number> | null) ?? null;
   const total = planTasks ? Object.values(planTasks).reduce((n, v) => n + v, 0) : 0;
@@ -506,7 +506,7 @@ export function SummaryCard({
         )}
         {mix.length > 0 && (
           <li className="text-caption text-text-muted">
-            Models: {mix.map((m) => `${names?.[m.model_id] ?? m.model_id} (${plural(m.calls, "call")})`).join(", ")}
+            Models: {mix.map((m) => `${m.display_name ?? names?.[m.model_id] ?? m.model_id} (${plural(m.calls, "call")})`).join(", ")}
           </li>
         )}
       </ul>

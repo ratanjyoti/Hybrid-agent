@@ -12,6 +12,8 @@ x-backend: &backend
     DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-coding_agent}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-coding_agent}
     REDIS_URL: redis://redis:6379/0
     APP_BIND: ${APP_BIND:-127.0.0.1}
+    # From .env; a shell value wins, so `scripts/dev.sh e2e` can run the stack in demo mode for the browser tests.
+    LLM_MODE: ${LLM_MODE:-fake}
   volumes:
     - ca_uploads:/data/uploads
   restart: unless-stopped

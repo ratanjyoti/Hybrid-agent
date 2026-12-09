@@ -185,6 +185,7 @@ async def test_scenario_7_budget_reached_stops(stack: Stack, monkeypatch: pytest
     events = await events_of(sid)
     err = next(e.payload for e in events if e.type == "error")
     assert err["code"] == "budget_reached" and err["budget"] == "task"
+    assert Decimal(err["limit_usd"]) > 0 and Decimal(err["spent_usd"]) >= Decimal(err["limit_usd"])
     assert await _db_rows(Escalation, Escalation.task_id == task.id) == []  # a budget stop does not escalate
     runs = await _db_rows(Run, Run.task_id == task.id, Run.kind == "executor")
     assert len(runs) == 1 and runs[0].steps == 1

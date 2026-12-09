@@ -48,9 +48,17 @@ case "${1:-help}" in
     $DC run --rm --no-deps api sh -c "ruff check . && ruff format --check . && mypy"
     $DC_DEV run --rm --no-deps web sh -c "npm run lint && npm run typecheck && npm test"
     ;;
-  e2e) $DC --profile e2e run --rm e2e "${@:2}" ;;
   gen-api) $DC_DEV run --rm web npm run gen:api ;;
   smoke) scripts/smoke.sh ;;
+  e2e)
+    # Browser tests need scripted models: run api and worker in demo mode, test, then restore the .env mode.
+    LLM_MODE=fake $DC up -d --wait --force-recreate api worker
+    set +e
+    $DC --profile e2e run --rm --no-deps e2e npx playwright test "${@:2}"
+    rc=$?
+    set -e
+    $DC up -d --wait --force-recreate api worker
+    exit $rc ;;
   *)
     echo "Usage: scripts/dev.sh {init|sandbox|up|dev|down|logs|ps|test|test-all|lint|e2e|gen-api|smoke}"
     ;;

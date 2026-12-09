@@ -171,7 +171,15 @@ async def executor_loop(state: RunState, deps: LoopDeps) -> Outcome:
             return Outcome(OutcomeKind.BUDGET, reason=f"run cost budget of ${state.budget.max_usd} reached")
         reached = await deps.store.check_budgets(state)
         if reached is not None:
-            await _emit_error(deps.events, "budget_reached", str(reached), False, budget=reached.status.name)
+            await _emit_error(
+                deps.events,
+                "budget_reached",
+                str(reached),
+                False,
+                budget=reached.status.name,
+                limit_usd=str(reached.status.limit_usd),
+                spent_usd=str(reached.status.spent_usd),
+            )
             return Outcome(OutcomeKind.BUDGET_STOP, reason=str(reached), error_code="budget_reached")
         if state.context_tokens > state.effective_window * defaults.compaction_at:
             if state.compacted:

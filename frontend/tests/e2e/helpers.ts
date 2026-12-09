@@ -7,8 +7,13 @@ export async function useTheme(page: Page, theme: Theme) {
   await page.addInitScript((t) => window.localStorage.setItem("ca-theme", t), theme);
 }
 
-export function uniqueName(prefix: string) {
-  return `${prefix}-${Date.now().toString(36)}`;
+/** Every project a test creates starts with this, so the teardown can find and delete it. */
+export const TEST_PREFIX = "Test: ";
+
+/** A readable, unique project name, e.g. "Test: Greeter library (14:05:12)". */
+export function uniqueName(label: string) {
+  const t = new Date().toISOString().slice(11, 19);
+  return `${TEST_PREFIX}${label} (${t}.${Math.floor(Math.random() * 1000)})`;
 }
 
 /** Create a project from a template (default fastapi) through the API and wait until it is ready. */
