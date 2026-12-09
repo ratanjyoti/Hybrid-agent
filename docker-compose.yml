@@ -8,6 +8,10 @@ x-backend: &backend
   env_file:
     - path: .env
       required: true
+  extra_hosts:
+    # Lets OLLAMA_API_BASE=http://host.docker.internal:11434 reach a local Ollama server on Linux too (ADR 0010);
+    # Docker Desktop already provides the name.
+    - "host.docker.internal:host-gateway"
   environment:
     DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-coding_agent}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-coding_agent}
     REDIS_URL: redis://redis:6379/0
@@ -16,6 +20,8 @@ x-backend: &backend
     LLM_MODE: ${LLM_MODE:-fake}
   volumes:
     - ca_uploads:/data/uploads
+    # Evaluation tasks, repos and hidden tests (read-only): the Evals page and runner read them.
+    - ./evals:/evals:ro
   restart: unless-stopped
 
 services:
@@ -84,6 +90,9 @@ services:
     volumes:
       - ca_uploads:/data/uploads
       - /var/run/docker.sock:/var/run/docker.sock
+      - ./evals:/evals:ro
+      # `python -m app.evals.run --report /eval_reports` writes evaluation reports here.
+      - ./docs/eval_reports:/eval_reports
     depends_on:
       api:
         condition: service_healthy

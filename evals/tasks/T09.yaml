@@ -1,0 +1,11 @@
+id: T09
+repo: evals/fixtures/repos/py-cli
+setup: ["pip install -q -e .[dev]"]
+prompt: >-
+  Make bookmarks sync retry when bookmarks.client.push_bookmarks raises bookmarks.client.NetworkError: at most 3 attempts in total, waiting 1 s after the first failure and 2 s after the second (exponential backoff), using bookmarks.client.sleep for the waits so tests can patch it. Any other error (for example client.ServerRejected) is not retried and is reported as today. If all attempts fail, print an error that starts with "sync failed" and exit with code 1; on success keep the current output.
+hidden_tests: evals/fixtures/hidden/T09
+solution: evals/fixtures/solutions/T09
+test_command: "pytest -q tests/hidden"
+timeout_s: 1800
+difficulty: medium
+tags: [python, typer, cli, retry]

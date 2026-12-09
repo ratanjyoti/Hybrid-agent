@@ -67,8 +67,10 @@ async def open_sandbox(session_id: str, manager: SandboxManager | None = None) -
         project = await db.get(Project, session.project_id)
         if project is None or project.status != "ready":
             raise RpcError(409, "project_not_ready", "The project is not ready")
-        network = (project.settings or {}).get("network")
-        container = await m.ensure_session_container(project.id, session.id, network=network)
+        settings = project.settings or {}
+        container = await m.ensure_session_container(
+            project.id, session.id, network=settings.get("network"), cache_volume=settings.get("cache_volume")
+        )
         ws = Workspace(m, project.id)
         info = await ws.create_worktree(container, session.id)
         if not session.base_commit or not session.worktree_path:

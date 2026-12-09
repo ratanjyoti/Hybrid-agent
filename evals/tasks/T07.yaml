@@ -1,0 +1,11 @@
+id: T07
+repo: evals/fixtures/repos/ts-utils
+setup: ["npm install --no-audit --no-fund"]
+prompt: >-
+  Add parseDuration(input: string): number to ts-utils (src/parseDuration.ts, exported from src/index.ts) that returns milliseconds for strings like "1h30m". Accept one or more <non-negative integer><unit> parts with the lowercase units d, h, m, s and ms, written without spaces, each unit at most once and in that order (d before h before m before s before ms); values do not have to be normalised, so "90m" is valid. Anything else (empty string, missing number or unit, unknown or uppercase units, signs, decimals, whitespace, repeated or out-of-order units) must throw a RangeError whose message contains the input.
+hidden_tests: evals/fixtures/hidden/T07
+solution: evals/fixtures/solutions/T07
+test_command: "npx tsc --noEmit && npx vitest run tests/hidden"
+timeout_s: 1800
+difficulty: medium
+tags: [typescript, vitest, parsing]

@@ -1,0 +1,3 @@
+setup: ["npm install --no-audit --no-fund"]
+test: ["npx vitest run"]
+typecheck: ["npx tsc --noEmit"]

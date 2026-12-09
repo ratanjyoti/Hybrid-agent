@@ -12,7 +12,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.ids import new_id
-from app.db.models import Job, Session
+from app.db.models import EvalRun, Job, Session
 
 STALE_AFTER = timedelta(seconds=120)
 HEARTBEAT_EVERY_S = 20
@@ -161,9 +161,17 @@ async def _interrupt(db: AsyncSession, *conditions: Any, reason: str) -> list[tu
             update(Job)
             .where(Job.status == "running", *conditions)
             .values(status="interrupted", finished_at=datetime.now(UTC), last_error=reason)
-            .returning(Job.id, Job.session_id)
+            .returning(Job.id, Job.session_id, Job.kind, Job.payload)
         )
     ).all()
+    # An evaluation run dies with its job: mark it failed so it does not block the next run.
+    eval_ids = [str(r.payload.get("eval_run_id")) for r in rows if r.kind == "run_eval" and r.payload]
+    if eval_ids:
+        await db.execute(
+            update(EvalRun)
+            .where(EvalRun.id.in_(eval_ids), EvalRun.status.in_(["queued", "running", "cancelling"]))
+            .values(status="failed")
+        )
     session_ids = [r.session_id for r in rows if r.session_id]
     if session_ids:
         await db.execute(

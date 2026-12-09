@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "todo-api"
+version = "0.1.0"
+description = "A small todo list API built with FastAPI and SQLite."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = ["fastapi==0.166.0"]
+
+[project.optional-dependencies]
+dev = ["pytest==9.2.0", "httpx2==2.18.1"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-p no:cacheprovider"

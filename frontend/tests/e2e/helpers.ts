@@ -72,3 +72,20 @@ export async function createPlanSessionApi(request: APIRequestContext, projectId
   }
   return session.id;
 }
+
+/** The newest finished evaluation run, or a new demo run (two tasks, hybrid vs frontier only) once it is done. */
+export async function finishedEvalRunApi(request: APIRequestContext): Promise<string> {
+  const runs = (await (await request.get("/api/v1/evals")).json()) as { items: { id: string; status: string }[] };
+  const done = runs.items.find((r) => r.status === "done");
+  if (done) return done.id;
+  const res = await request.post("/api/v1/evals", { data: { profiles: ["hybrid", "frontier_only"], limit: 2, max_usd: "1" } });
+  expect(res.ok(), await res.text()).toBeTruthy();
+  const { id } = (await res.json()) as { id: string };
+  await expect
+    .poll(async () => ((await (await request.get(`/api/v1/evals/${id}`)).json()) as { status: string }).status, {
+      timeout: 840_000,
+      intervals: [5_000],
+    })
+    .toBe("done");
+  return id;
+}

@@ -2,14 +2,7 @@
 
 import { AlertTriangle, Loader2, RotateCcw, WifiOff } from "lucide-react";
 import { useRouter } from "next/navigation";
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type CSSProperties,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
 import { toast } from "sonner";
 
@@ -98,11 +91,7 @@ function Conversation({ sessionId, live }: { sessionId: string; live: Live }) {
   // Waiting for approval: move focus to the approval card (plan 7.7).
   useEffect(() => {
     if (status === "waiting_approval") {
-      const t = setTimeout(
-        () =>
-          document.querySelector<HTMLElement>("[data-approval-focus]")?.focus(),
-        50,
-      );
+      const t = setTimeout(() => document.querySelector<HTMLElement>("[data-approval-focus]")?.focus(), 50);
       return () => clearTimeout(t);
     }
   }, [status, live.state.items.length]);
@@ -126,13 +115,8 @@ function Conversation({ sessionId, live }: { sessionId: string; live: Live }) {
         ui.openTab(PANEL_TABS[Number(e.key) - 1]);
       } else if (e.key === "Escape" && running && !e.defaultPrevented) {
         const el = e.target as HTMLElement | null;
-        const inOverlay = el?.closest(
-          "[role=dialog],[role=menu],[role=listbox],[data-radix-popper-content-wrapper]",
-        );
-        if (
-          !inOverlay &&
-          (!isTyping(e.target) || el?.id === "composer-input")
-        ) {
+        const inOverlay = el?.closest("[role=dialog],[role=menu],[role=listbox],[data-radix-popper-content-wrapper]");
+        if (!inOverlay && (!isTyping(e.target) || el?.id === "composer-input")) {
           e.preventDefault();
           doStop();
         }
@@ -154,10 +138,7 @@ function Conversation({ sessionId, live }: { sessionId: string; live: Live }) {
   }, [running, doStop, post, policy, s?.policy]);
 
   const onClientCommand = (cmd: string) => {
-    if (cmd === "/cost")
-      document
-        .querySelector<HTMLButtonElement>("[data-testid=cost-chip]")
-        ?.click();
+    if (cmd === "/cost") document.querySelector<HTMLButtonElement>("[data-testid=cost-chip]")?.click();
     else if (cmd === "/undo") actions.undo();
     else if (cmd === "/clear" && s) {
       useUi.getState().setLastProject(isChat ? CHAT : s.project_id);
@@ -167,24 +148,16 @@ function Conversation({ sessionId, live }: { sessionId: string; live: Live }) {
 
   const reasonText = live.state.statusReason ?? s?.status_reason;
   const lastUser = useMemo(
-    () =>
-      [...live.state.items]
-        .reverse()
-        .find((i) => i.kind === "message" && i.role === "user"),
+    () => [...live.state.items].reverse().find((i) => i.kind === "message" && i.role === "user"),
     [live.state.items],
   );
 
   if (session.isError) {
-    const notFound =
-      session.error instanceof ApiError && session.error.status === 404;
+    const notFound = session.error instanceof ApiError && session.error.status === 404;
     return (
       <div className="mx-auto w-full max-w-xl p-6">
         <ErrorState
-          message={
-            notFound
-              ? "This session does not exist or was deleted."
-              : errorMessage(session.error)
-          }
+          message={notFound ? "This session does not exist or was deleted." : errorMessage(session.error)}
           onRetry={notFound ? undefined : () => session.refetch()}
         />
       </div>
@@ -194,11 +167,7 @@ function Conversation({ sessionId, live }: { sessionId: string; live: Live }) {
   return (
     <div className="flex h-full min-h-0 flex-col">
       {s ? (
-        <SessionHeader
-          session={{ ...s, status }}
-          items={live.state.items}
-          hasRun={hasRun}
-        />
+        <SessionHeader session={{ ...s, status }} items={live.state.items} hasRun={hasRun} />
       ) : (
         <div className="h-[52px] shrink-0 border-b" />
       )}
@@ -206,17 +175,11 @@ function Conversation({ sessionId, live }: { sessionId: string; live: Live }) {
         {(live.connection === "reconnecting" || live.connection === "lost") && (
           <div className="mx-auto w-full max-w-[var(--reading-width)] px-4 pt-3 min-[900px]:px-6">
             {live.connection === "reconnecting" ? (
-              <Banner
-                tone="info"
-                icon={<Loader2 className="size-4 animate-spin" aria-hidden />}
-              >
+              <Banner tone="info" icon={<Loader2 className="size-4 animate-spin" aria-hidden />}>
                 Reconnecting...
               </Banner>
             ) : (
-              <Banner
-                tone="danger"
-                icon={<WifiOff className="size-4" aria-hidden />}
-              >
+              <Banner tone="danger" icon={<WifiOff className="size-4" aria-hidden />}>
                 Connection lost.
                 <Button size="xs" variant="outline" onClick={live.retry}>
                   Retry
@@ -250,10 +213,7 @@ function Conversation({ sessionId, live }: { sessionId: string; live: Live }) {
             }}
             footer={
               status === "interrupted" ? (
-                <Banner
-                  tone="warning"
-                  icon={<AlertTriangle className="size-4" aria-hidden />}
-                >
+                <Banner tone="warning" icon={<AlertTriangle className="size-4" aria-hidden />}>
                   The agent was interrupted
                   {reasonText ? ` (${reasonText})` : " (server restart)"}.
                   <Button
@@ -301,11 +261,7 @@ function Conversation({ sessionId, live }: { sessionId: string; live: Live }) {
               queued ? (
                 <span>
                   Will be sent when the agent finishes.{" "}
-                  <button
-                    type="button"
-                    className="underline"
-                    onClick={() => setQueued(null)}
-                  >
+                  <button type="button" className="underline" onClick={() => setQueued(null)}>
                     Cancel
                   </button>
                 </span>
@@ -331,23 +287,13 @@ export function SessionWorkspace({ sessionId }: { sessionId: string }) {
   const live = useSessionEvents(sessionId);
   const status = live.state.status ?? session.data?.status ?? "idle";
 
-  const panel = (
-    <RightPanel
-      sessionId={sessionId}
-      items={live.state.items}
-      changeCount={changes.data?.files.length ?? 0}
-    />
-  );
+  const panel = <RightPanel sessionId={sessionId} items={live.state.items} changeCount={changes.data?.files.length ?? 0} />;
   const readingWidth = {
     "--reading-width": panelOpen && wide ? "100%" : "820px",
   } as CSSProperties;
 
   return (
-    <WorkspaceActionsProvider
-      sessionId={sessionId}
-      running={BUSY.has(status)}
-      branch={session.data?.branch ?? "the session branch"}
-    >
+    <WorkspaceActionsProvider sessionId={sessionId} running={BUSY.has(status)} branch={session.data?.branch ?? "the session branch"}>
       <div className="flex h-full min-h-0" style={readingWidth}>
         {wide ? (
           <Group
@@ -364,13 +310,7 @@ export function SessionWorkspace({ sessionId }: { sessionId: string }) {
             {panelOpen && (
               <>
                 <Separator className="w-px bg-border transition-colors outline-none hover:bg-brand focus-visible:w-1 focus-visible:bg-brand data-[separator=active]:bg-brand" />
-                <Panel
-                  id="panel"
-                  defaultSize={String(panelSize)}
-                  minSize={380}
-                  maxSize="70"
-                  className="h-full border-l"
-                >
+                <Panel id="panel" defaultSize={String(panelSize)} minSize={380} maxSize="70" className="h-full border-l">
                   {panel}
                 </Panel>
               </>

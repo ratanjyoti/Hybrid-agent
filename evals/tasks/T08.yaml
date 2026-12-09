@@ -1,0 +1,11 @@
+id: T08
+repo: evals/fixtures/repos/py-cli
+setup: ["pip install -q -e .[dev]"]
+prompt: >-
+  Add a --format option to the bookmarks export command that accepts json (the default, current output unchanged) and csv. CSV output has the header id,url,title,tags, one row per bookmark in id order, tags joined with ";", standard CSV quoting (fields that contain commas, quotes or newlines are quoted, quotes are doubled) and "\n" line endings. An unknown format must fail with a non-zero exit code.
+hidden_tests: evals/fixtures/hidden/T08
+solution: evals/fixtures/solutions/T08
+test_command: "pytest -q tests/hidden"
+timeout_s: 1800
+difficulty: medium
+tags: [python, typer, cli, csv]

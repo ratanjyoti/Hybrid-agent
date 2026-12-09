@@ -1,0 +1,2 @@
+setup: ["pip install -q -e .[dev]"]
+test: ["pytest -q"]

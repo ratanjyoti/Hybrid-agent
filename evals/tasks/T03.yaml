@@ -1,0 +1,11 @@
+id: T03
+repo: evals/fixtures/repos/py-todo-api
+setup: ["pip install -q -e .[dev]"]
+prompt: >-
+  Bug: PATCH /todos/{id} with a body that has no "tags" field (for example {"done": true}) wipes all tags of that todo. Fix it so that omitting tags keeps the current tags, while sending tags (including an empty list) still replaces them. Add a regression test.
+hidden_tests: evals/fixtures/hidden/T03
+solution: evals/fixtures/solutions/T03
+test_command: "pytest -q tests/hidden"
+timeout_s: 1200
+difficulty: easy
+tags: [python, fastapi, bugfix]

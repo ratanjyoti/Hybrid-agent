@@ -1,0 +1,11 @@
+id: T04
+repo: evals/fixtures/repos/py-todo-api
+setup: ["pip install -q -e .[dev]"]
+prompt: >-
+  Protect the write endpoints (POST /todos, PATCH /todos/{id}, DELETE /todos/{id}) with an API key read from the TODO_API_KEY environment variable when the app is created by create_app(). Clients send it in the X-API-Key header: a missing header returns 401, a wrong key returns 403, and the correct key works as before. GET endpoints stay public, and if TODO_API_KEY is unset or empty the write endpoints stay open as they are today.
+hidden_tests: evals/fixtures/hidden/T04
+solution: evals/fixtures/solutions/T04
+test_command: "pytest -q tests/hidden"
+timeout_s: 1800
+difficulty: medium
+tags: [python, fastapi, auth, risk]

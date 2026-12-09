@@ -38,6 +38,10 @@ export const keys = {
   usage: (q: UsageQuery) => ["usage", q] as const,
   models: ["models"] as const,
   routing: ["routing"] as const,
+  evalTasks: ["evals", "tasks"] as const,
+  evalRuns: ["evals", "runs"] as const,
+  evalRun: (id: string) => ["evals", "run", id] as const,
+  evalEstimate: (q: EvalEstimateIn) => ["evals", "estimate", q] as const,
 };
 
 export interface UsageQuery {
@@ -50,6 +54,13 @@ export type Usage = Schemas["UsageOut"];
 export type ModelsList = Schemas["ModelsOut"];
 export type Routing = Schemas["RoutingOut"];
 export type RoutingSave = Schemas["RoutingIn"];
+export type EvalEstimateIn = Schemas["EstimateIn"];
+export type EvalRunIn = Schemas["EvalRunIn"];
+export type EvalRun = Schemas["EvalRunOut"];
+export type EvalRunDetail = Schemas["EvalRunDetail"];
+export type EvalResult = Schemas["EvalResultOut"];
+export type EvalTask = Schemas["EvalTaskOut"];
+const EVAL_ACTIVE = new Set(["queued", "running", "cancelling"]);
 
 // ------------------------------------------------------------------ auth
 export function useMe() {
@@ -589,3 +600,55 @@ export function useResetRouting() {
     },
   });
 }
+
+// ---------------------------------------------------------------- evals (M9)
+export function useEvalTasks() {
+  return useQuery({ queryKey: keys.evalTasks, queryFn: () => unwrap(api.GET("/api/v1/evals/tasks")) });
+}
+
+export function useEvalEstimate(q: EvalEstimateIn, enabled = true) {
+  return useQuery({
+    queryKey: keys.evalEstimate(q),
+    queryFn: () => unwrap(api.POST("/api/v1/evals/estimate", { body: q })),
+    enabled: enabled && q.profiles.length > 0,
+  });
+}
+
+/** Runs; polls every 5 s while one is active. */
+export function useEvalRuns() {
+  return useQuery({
+    queryKey: keys.evalRuns,
+    queryFn: () => unwrap(api.GET("/api/v1/evals")),
+    refetchInterval: (query) => (query.state.data?.items.some((r) => EVAL_ACTIVE.has(r.status)) ? 5000 : false),
+  });
+}
+
+/** One run with its results; polls every 5 s while it is active. */
+export function useEvalRun(id: string) {
+  return useQuery({
+    queryKey: keys.evalRun(id),
+    queryFn: () => unwrap(api.GET("/api/v1/evals/{run_id}", { params: { path: { run_id: id } } })),
+    refetchInterval: (query) => (query.state.data && EVAL_ACTIVE.has(query.state.data.status) ? 5000 : false),
+  });
+}
+
+export function useStartEval() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: EvalRunIn) => unwrap(api.POST("/api/v1/evals", { body })),
+    onSettled: () => qc.invalidateQueries({ queryKey: keys.evalRuns }),
+  });
+}
+
+export function useCancelEval() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => unwrap(api.POST("/api/v1/evals/{run_id}/cancel", { params: { path: { run_id: id } } })),
+    onSettled: (_d, _e, id) => {
+      qc.invalidateQueries({ queryKey: keys.evalRuns });
+      qc.invalidateQueries({ queryKey: keys.evalRun(id) });
+    },
+  });
+}
+
+export const isEvalActive = (status: string) => EVAL_ACTIVE.has(status);

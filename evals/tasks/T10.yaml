@@ -1,0 +1,11 @@
+id: T10
+repo: evals/fixtures/repos/py-todo-api
+setup: ["pip install -q -e .[dev]"]
+prompt: >-
+  Add GET /tags that returns a JSON array of {"name": str, "todo_count": int} for every tag, sorted by name, where todo_count is the number of todos that currently have that tag (tags no longer used by any todo are included with 0). The endpoint must run a constant number of SQL queries, at most 2 SELECTs no matter how many tags exist (no N+1; app.state.db.statements records them, see README), and add an index on todo_tags(tag_id) to the schema.
+hidden_tests: evals/fixtures/hidden/T10
+solution: evals/fixtures/solutions/T10
+test_command: "pytest -q tests/hidden"
+timeout_s: 2400
+difficulty: hard
+tags: [python, fastapi, sql, performance]

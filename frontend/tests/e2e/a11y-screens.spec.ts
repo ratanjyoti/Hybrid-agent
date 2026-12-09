@@ -1,7 +1,16 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 
-import { createPlanSessionApi, createProjectApi, createSessionApi, QUICK_EDIT, uniqueName, useTheme, type Theme } from "./helpers";
+import {
+  createPlanSessionApi,
+  createProjectApi,
+  createSessionApi,
+  finishedEvalRunApi,
+  QUICK_EDIT,
+  uniqueName,
+  useTheme,
+  type Theme,
+} from "./helpers";
 
 /**
  * Axe on every main screen in light and dark (plan 7.9: zero serious or critical violations), and the screenshots at
@@ -10,17 +19,29 @@ import { createPlanSessionApi, createProjectApi, createSessionApi, QUICK_EDIT, u
 let sessionId = "";
 let planDraftId = "";
 let planDoneId = "";
+let evalRunId = "";
 
-test.beforeAll(async ({ request }, info) => {
-  info.setTimeout(300_000);
-  const projectId = await createProjectApi(request, uniqueName("Hello API screenshots"));
-  sessionId = await createSessionApi(request, projectId, QUICK_EDIT);
-  const blank = await createProjectApi(request, uniqueName("Greeter plan screenshots"), "blank");
-  planDraftId = await createPlanSessionApi(request, blank, false);
-  planDoneId = await createPlanSessionApi(request, blank, true);
-});
+type Need = "session" | "plan" | "eval";
+const prepared: Partial<Record<Need, Promise<void>>> = {};
 
-type Screen = { name: string; open: (page: Page) => Promise<void>; signedOut?: boolean };
+/** Create a screen's data the first time a selected screen needs it (`-g eval` never builds the template project). */
+async function prepare(request: APIRequestContext, need: Need): Promise<void> {
+  prepared[need] ??= (async () => {
+    if (need === "session") {
+      const projectId = await createProjectApi(request, uniqueName("Hello API screenshots"));
+      sessionId = await createSessionApi(request, projectId, QUICK_EDIT);
+    } else if (need === "plan") {
+      const blank = await createProjectApi(request, uniqueName("Greeter plan screenshots"), "blank");
+      planDraftId = await createPlanSessionApi(request, blank, false);
+      planDoneId = await createPlanSessionApi(request, blank, true);
+    } else {
+      evalRunId = await finishedEvalRunApi(request);
+    }
+  })();
+  await prepared[need];
+}
+
+type Screen = { name: string; open: (page: Page) => Promise<void>; signedOut?: boolean; needs?: Need[] };
 
 const SCREENS: Screen[] = [
   {
@@ -36,7 +57,13 @@ const SCREENS: Screen[] = [
     open: async (page) => {
       await page.goto("/projects");
       await expect(page.getByRole("heading", { name: "Projects" })).toBeVisible();
-      await expect(page.getByRole("main").getByText(/^Test: /).filter({ visible: true }).first()).toBeVisible();
+      await expect(
+        page
+          .getByRole("main")
+          .getByText(/^Test: /)
+          .filter({ visible: true })
+          .first(),
+      ).toBeVisible();
     },
   },
   {
@@ -49,6 +76,7 @@ const SCREENS: Screen[] = [
   },
   {
     name: "session",
+    needs: ["session"],
     open: async (page) => {
       await page.goto(`/s/${sessionId}`);
       await expect(page.getByTestId("summary-card")).toBeVisible();
@@ -56,6 +84,7 @@ const SCREENS: Screen[] = [
   },
   {
     name: "session-changes",
+    needs: ["session"],
     open: async (page) => {
       await page.goto(`/s/${sessionId}`);
       await expect(page.getByTestId("summary-card")).toBeVisible();
@@ -66,6 +95,7 @@ const SCREENS: Screen[] = [
   },
   {
     name: "session-files",
+    needs: ["session"],
     open: async (page) => {
       await page.goto(`/s/${sessionId}`);
       await expect(page.getByTestId("summary-card")).toBeVisible();
@@ -78,6 +108,7 @@ const SCREENS: Screen[] = [
   },
   {
     name: "session-terminal",
+    needs: ["session"],
     open: async (page) => {
       await page.goto(`/s/${sessionId}`);
       await expect(page.getByTestId("summary-card")).toBeVisible();
@@ -87,6 +118,7 @@ const SCREENS: Screen[] = [
   },
   {
     name: "session-plan",
+    needs: ["plan"],
     open: async (page) => {
       await page.goto(`/s/${planDraftId}`);
       await expect(page.getByTestId("plan-card")).toHaveAttribute("data-status", "draft");
@@ -94,6 +126,7 @@ const SCREENS: Screen[] = [
   },
   {
     name: "session-tasks",
+    needs: ["plan"],
     open: async (page) => {
       await page.goto(`/s/${planDoneId}`);
       await expect(page.getByTestId("summary-card")).toBeVisible();
@@ -107,6 +140,7 @@ const SCREENS: Screen[] = [
   },
   {
     name: "session-cost",
+    needs: ["session"],
     open: async (page) => {
       await page.goto(`/s/${sessionId}`);
       await expect(page.getByTestId("summary-card")).toBeVisible();
@@ -140,6 +174,30 @@ const SCREENS: Screen[] = [
     },
   },
   {
+    name: "evals",
+    needs: ["eval"],
+    open: async (page) => {
+      await page.goto("/evals");
+      await expect(page.getByTestId("eval-run-row").first()).toBeVisible();
+    },
+  },
+  {
+    name: "eval-new",
+    open: async (page) => {
+      await page.goto("/evals");
+      await page.getByRole("button", { name: "New run" }).first().click();
+      await expect(page.getByTestId("eval-estimate")).toContainText("task runs");
+    },
+  },
+  {
+    name: "eval-run",
+    needs: ["eval"],
+    open: async (page) => {
+      await page.goto(`/evals/${evalRunId}`);
+      await expect(page.getByTestId("eval-comparison")).toBeVisible();
+    },
+  },
+  {
     name: "settings",
     open: async (page) => {
       await page.goto("/settings");
@@ -167,7 +225,11 @@ for (const theme of THEMES) {
   for (const vp of VIEWPORTS) {
     test.describe(`${theme} ${vp.w}x${vp.h}`, () => {
       for (const screen of SCREENS) {
-        test(screen.name, async ({ browser }) => {
+        test(screen.name, async ({ browser, request }) => {
+          if (screen.needs) {
+            test.setTimeout(900_000);
+            for (const need of screen.needs) await prepare(request, need);
+          }
           const context = await browser.newContext({
             viewport: { width: vp.w, height: vp.h },
             storageState: screen.signedOut ? { cookies: [], origins: [] } : "test-results/.auth.json",
@@ -179,6 +241,10 @@ for (const theme of THEMES) {
           // The narrow layout keeps the panel closed; open it where the screen is about the panel.
           await screen.open(page);
           await expect(page.locator("html")).toHaveClass(new RegExp(theme));
+          // Rows fade in as their data arrives: wait for running animations so nothing is captured half-drawn.
+          await page.waitForFunction(() =>
+            document.getAnimations().every((a) => a.playState !== "running" || a.effect?.getComputedTiming().iterations === Infinity),
+          );
           await page.screenshot({ path: `${DIR}/${screen.name}-${vp.w}x${vp.h}-${theme}.png` });
           if (vp.w === 1440) {
             const result = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze();

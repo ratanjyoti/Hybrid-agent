@@ -47,6 +47,19 @@ GIT_ENV = {
     "GIT_COMMITTER_EMAIL": "agent@local",
     "GIT_TERMINAL_PROMPT": "0",
 }
+# Package caches live on the project volume, so a new session container reuses what earlier sessions downloaded
+# (a slow link made every session fetch the same wheels again). They go with the project when it is deleted.
+CACHE = "/workspace/.cache"
+CACHE_ENV = {
+    "XDG_CACHE_HOME": CACHE,
+    "PIP_CACHE_DIR": f"{CACHE}/pip",
+    "PIP_NO_CACHE_DIR": "",  # the image sets it to 1; pip reads an empty value as unset ("0"/"false" keep it off)
+    "UV_CACHE_DIR": f"{CACHE}/uv",
+    "npm_config_cache": f"{CACHE}/npm",
+    # Slow networks: wait longer before a download counts as failed (defaults are 15 s for pip, 30 s for uv).
+    "PIP_DEFAULT_TIMEOUT": "60",
+    "UV_HTTP_TIMEOUT": "120",
+}
 
 # Runs the command in its own process group (set -m) and records the group id so kill() can stop it.
 _GROUP_WRAPPER = (
@@ -139,6 +152,33 @@ class SandboxManager:
         await self._run(_ensure)
         return name
 
+    async def ensure_cache_volume(self, name: str) -> str:
+        """Create a shared package-cache volume if needed and give it to the sandbox user.
+
+        A new named volume belongs to root, so a short root container (no network, only the ownership capabilities)
+        hands it to the agent user once. Used by evaluation runs, whose projects are fixed fixtures.
+        """
+
+        def _ensure() -> None:
+            try:
+                self.client.volumes.get(name)
+            except docker.errors.NotFound:
+                self.client.volumes.create(name=name, labels={LABEL_KIND: "cache"})
+            self.client.containers.run(
+                self.settings.SANDBOX_IMAGE,
+                ["sh", "-c", f'[ "$(stat -c %u:%g /c)" = {AGENT_USER} ] || chown -R {AGENT_USER} /c'],
+                user="0:0",
+                volumes={name: {"bind": "/c", "mode": "rw"}},
+                network_mode="none",
+                cap_drop=["ALL"],
+                cap_add=["CHOWN", "DAC_OVERRIDE", "FOWNER", "DAC_READ_SEARCH"],
+                security_opt=["no-new-privileges"],
+                remove=True,
+            )
+
+        await self._run(_ensure)
+        return name
+
     async def remove_volume(self, name: str) -> bool:
         def _remove() -> bool:
             for c in self.client.containers.list(all=True, filters={"volume": name}):
@@ -154,19 +194,29 @@ class SandboxManager:
 
     # ------------------------------------------------------------------ containers
     def _create_kwargs(
-        self, *, name: str, volume: str, workdir: str, labels: dict[str, str], network: str | None
+        self,
+        *,
+        name: str,
+        volume: str,
+        workdir: str,
+        labels: dict[str, str],
+        network: str | None,
+        cache_volume: str | None = None,
     ) -> dict[str, Any]:
         s = self.settings
+        volumes = {volume: {"bind": WORKSPACE, "mode": "rw"}}
+        if cache_volume:  # a shared cache mounted over the project's own /workspace/.cache (evaluation runs)
+            volumes[cache_volume] = {"bind": CACHE, "mode": "rw"}
         return {
             "image": s.SANDBOX_IMAGE,
             "name": name,
             "command": ["sleep", "infinity"],
             "detach": True,
             "labels": {**labels, LABEL_KIND: labels.get(LABEL_KIND, "session")},
-            "volumes": {volume: {"bind": WORKSPACE, "mode": "rw"}},
+            "volumes": volumes,
             "working_dir": workdir,
             "user": AGENT_USER,
-            "environment": {"HOME": "/home/agent", **GIT_ENV},
+            "environment": {"HOME": "/home/agent", **GIT_ENV, **CACHE_ENV},
             "nano_cpus": int(float(s.SANDBOX_CPUS) * 1_000_000_000),
             "mem_limit": s.SANDBOX_MEMORY,
             "pids_limit": 512,
@@ -186,10 +236,16 @@ class SandboxManager:
         workdir: str = WORKSPACE,
         labels: dict[str, str] | None = None,
         network: str | None = None,
+        cache_volume: str | None = None,
     ) -> Container:
         """Return a running container with this name, creating or starting it as needed."""
         kwargs = self._create_kwargs(
-            name=name, volume=volume, workdir=workdir, labels=labels or {}, network=network
+            name=name,
+            volume=volume,
+            workdir=workdir,
+            labels=labels or {},
+            network=network,
+            cache_volume=cache_volume,
         )
 
         def _ensure() -> Container:
@@ -213,7 +269,12 @@ class SandboxManager:
         return container
 
     async def ensure_session_container(
-        self, project_id: str, session_id: str, *, network: str | None = None
+        self,
+        project_id: str,
+        session_id: str,
+        *,
+        network: str | None = None,
+        cache_volume: str | None = None,
     ) -> Container:
         # The workdir stays /workspace: Docker would create a missing workdir as root, and the worktree does not exist
         # until create_worktree() runs. Every exec passes the worktree as its own workdir.
@@ -223,6 +284,7 @@ class SandboxManager:
             workdir=WORKSPACE,
             labels={LABEL_PROJECT: project_id, LABEL_SESSION: session_id, LABEL_KIND: "session"},
             network=network,
+            cache_volume=cache_volume,
         )
 
     async def get_container(self, name: str) -> Container | None:

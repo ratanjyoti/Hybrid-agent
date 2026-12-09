@@ -1,0 +1,11 @@
+id: T01
+repo: evals/fixtures/repos/py-todo-api
+setup: ["pip install -q -e .[dev]"]
+prompt: >-
+  Add filtering by completion state to GET /todos using a query parameter done=true|false: done=true returns only completed todos, done=false only open ones, both still in id order. Keep the existing behaviour when the parameter is absent; an invalid value such as done=maybe must return 422.
+hidden_tests: evals/fixtures/hidden/T01
+solution: evals/fixtures/solutions/T01
+test_command: "pytest -q tests/hidden"
+timeout_s: 1200
+difficulty: easy
+tags: [python, fastapi, feature]

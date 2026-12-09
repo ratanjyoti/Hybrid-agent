@@ -1,0 +1,16 @@
+{
+  "name": "ts-utils",
+  "version": "0.1.0",
+  "description": "Small, dependency-free TypeScript helpers.",
+  "private": true,
+  "type": "module",
+  "main": "src/index.ts",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  }
+}

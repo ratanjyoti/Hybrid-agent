@@ -19,7 +19,7 @@ from app.agent import slash
 from app.agent.control import clear_stop, request_stop
 from app.api.deps import DB, CurrentUser
 from app.api.pagination import PageParams, decode_cursor, encode_cursor, parse_dt
-from app.api.projects import get_owned_project
+from app.api.projects import get_owned_project, not_eval
 from app.core.errors import bad_request, conflict, not_found
 from app.core.logging import get_logger
 from app.core.redis import get_redis
@@ -377,7 +377,7 @@ async def search_sessions(
     stmt = (
         select(SessionRow, Project.name)
         .join(Project, Project.id == SessionRow.project_id)
-        .where(Project.owner_id == user.id)
+        .where(Project.owner_id == user.id, not_eval())
     )
     q = query.strip()
     if q:

@@ -1,0 +1,11 @@
+id: T06
+repo: evals/fixtures/repos/ts-utils
+setup: ["npm install --no-audit --no-fund"]
+prompt: >-
+  deepMerge concatenates arrays: deepMerge({ tags: ["a"] }, { tags: ["b"] }) returns ["a", "b"], but an array in the source must replace the array in the target ({ tags: ["b"] }). Fix it while keeping the rest of the behaviour (nested plain objects merge recursively, inputs are not mutated, the result type still describes both inputs) and make sure npx tsc --noEmit passes.
+hidden_tests: evals/fixtures/hidden/T06
+solution: evals/fixtures/solutions/T06
+test_command: "npx tsc --noEmit && npx vitest run tests/hidden"
+timeout_s: 1200
+difficulty: easy
+tags: [typescript, vitest, bugfix, types]

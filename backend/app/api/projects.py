@@ -140,9 +140,16 @@ CHAT_NAME = "General chat"
 
 
 def not_chat() -> ColumnElement[bool]:
-    """Projects lists leave out the hidden General chat project (it has its own entry on Home)."""
+    """Projects lists leave out the hidden General chat project (it has its own entry on Home) and evaluation
+    projects (they belong to their run on the Evals page)."""
     kind = Project.settings["kind"].astext
-    return or_(kind.is_(None), kind != "chat")
+    return or_(kind.is_(None), kind.not_in(("chat", "eval")))
+
+
+def not_eval() -> ColumnElement[bool]:
+    """Session lists leave out evaluation sessions; the Evals page links to them."""
+    kind = Project.settings["kind"].astext
+    return or_(kind.is_(None), kind != "eval")
 
 
 @router.post("/chat", response_model=ProjectOut)

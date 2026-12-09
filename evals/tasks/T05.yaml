@@ -1,0 +1,11 @@
+id: T05
+repo: evals/fixtures/repos/ts-utils
+setup: ["npm install --no-audit --no-fund"]
+prompt: >-
+  Add debounce(fn, waitMs, options?) to ts-utils (src/debounce.ts, exported from src/index.ts). options is { leading?: boolean; trailing?: boolean } with defaults leading=false, trailing=true; every call restarts the wait timer; with leading, fn runs immediately with the first call of a burst; with trailing, fn runs waitMs after the last call with the latest arguments, but not a second time if leading already ran and there were no further calls in that burst. The returned function also has a cancel() method that drops any pending trailing call and resets the state; keep the argument types of fn.
+hidden_tests: evals/fixtures/hidden/T05
+solution: evals/fixtures/solutions/T05
+test_command: "npx tsc --noEmit && npx vitest run tests/hidden"
+timeout_s: 1800
+difficulty: medium
+tags: [typescript, vitest, feature]

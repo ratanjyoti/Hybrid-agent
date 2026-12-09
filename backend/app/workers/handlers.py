@@ -162,3 +162,11 @@ async def terminal_command(job: ClaimedJob) -> None:
     await run_terminal_command(
         str(job.payload["session_id"]), str(job.payload["call_id"]), str(job.payload["command"]), get_redis()
     )
+
+
+@handler("run_eval")
+async def run_eval(job: ClaimedJob) -> None:
+    """An evaluation run started from the Evals page (plan section 15). Runs its sessions in-process."""
+    from app.evals.runner import EvalRunner
+
+    await EvalRunner(str(job.payload["eval_run_id"])).run()

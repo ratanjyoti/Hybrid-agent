@@ -737,6 +737,115 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/evals/tasks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Tasks */
+        get: operations["list_tasks_api_v1_evals_tasks_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/evals/estimate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Estimate */
+        post: operations["estimate_api_v1_evals_estimate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/evals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Runs */
+        get: operations["list_runs_api_v1_evals_get"];
+        put?: never;
+        /** Start Run */
+        post: operations["start_run_api_v1_evals_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/evals/{run_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Run */
+        get: operations["get_run_api_v1_evals__run_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/evals/{run_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel Run
+         * @description Stops after the task that is running now; the rest is skipped.
+         */
+        post: operations["cancel_run_api_v1_evals__run_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/evals/{run_id}/report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Report
+         * @description The Markdown report (the same as the CLI writes to docs/eval_reports/).
+         */
+        get: operations["report_api_v1_evals__run_id__report_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -966,6 +1075,198 @@ export interface components {
              */
             created_at: string;
         };
+        /** EstimateIn */
+        EstimateIn: {
+            /**
+             * Dataset
+             * @default evals/tasks
+             */
+            dataset: string;
+            /** Profiles */
+            profiles: ("hybrid" | "frontier_only" | "open_only")[];
+            /**
+             * Limit
+             * @default 10
+             */
+            limit: number;
+            /**
+             * Repeats
+             * @default 1
+             */
+            repeats: number;
+        };
+        /** EstimateOut */
+        EstimateOut: {
+            /** Llm Mode */
+            llm_mode: string;
+            /** Tasks */
+            tasks: number;
+            /** Runs */
+            runs: number;
+            /** Estimate Usd */
+            estimate_usd: string;
+            /** Per Profile Usd */
+            per_profile_usd: {
+                [key: string]: string;
+            };
+        };
+        /** EvalResultOut */
+        EvalResultOut: {
+            /** Id */
+            id: string;
+            /** Task Ref */
+            task_ref: string;
+            /** Profile */
+            profile: string;
+            /** Repeat */
+            repeat: number;
+            /** Status */
+            status: string;
+            /** Resolved */
+            resolved: boolean;
+            /** Own Verifier Passed */
+            own_verifier_passed: boolean;
+            /** False Pass */
+            false_pass: boolean;
+            /** Cost Usd */
+            cost_usd: string;
+            /** Latency S */
+            latency_s: number;
+            /** Escalations */
+            escalations: number;
+            /** Frontier Token Share */
+            frontier_token_share: number;
+            /** Session Id */
+            session_id: string | null;
+            /** Error */
+            error: string | null;
+        };
+        /** EvalRunDetail */
+        EvalRunDetail: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Dataset */
+            dataset: string;
+            /** Profiles */
+            profiles: string[];
+            /** Limit */
+            limit: number;
+            /** Repeats */
+            repeats: number;
+            /** Status */
+            status: string;
+            /** Max Usd */
+            max_usd: string;
+            /** Estimate Usd */
+            estimate_usd: string;
+            /** Cost Usd */
+            cost_usd: string;
+            /** Llm Mode */
+            llm_mode: string | null;
+            /** Done */
+            done: number;
+            /** Total */
+            total: number;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Summary */
+            summary: {
+                [key: string]: unknown;
+            };
+            /** Results */
+            results: components["schemas"]["EvalResultOut"][];
+            /** Tasks */
+            tasks: components["schemas"]["EvalTaskOut"][];
+        };
+        /** EvalRunIn */
+        EvalRunIn: {
+            /**
+             * Dataset
+             * @default evals/tasks
+             */
+            dataset: string;
+            /** Profiles */
+            profiles: ("hybrid" | "frontier_only" | "open_only")[];
+            /**
+             * Limit
+             * @default 10
+             */
+            limit: number;
+            /**
+             * Repeats
+             * @default 1
+             */
+            repeats: number;
+            /** Name */
+            name?: string | null;
+            /** Max Usd */
+            max_usd: number | string;
+            /** Approved Estimate Usd */
+            approved_estimate_usd?: number | string | null;
+        };
+        /** EvalRunList */
+        EvalRunList: {
+            /** Items */
+            items: components["schemas"]["EvalRunOut"][];
+        };
+        /** EvalRunOut */
+        EvalRunOut: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Dataset */
+            dataset: string;
+            /** Profiles */
+            profiles: string[];
+            /** Limit */
+            limit: number;
+            /** Repeats */
+            repeats: number;
+            /** Status */
+            status: string;
+            /** Max Usd */
+            max_usd: string;
+            /** Estimate Usd */
+            estimate_usd: string;
+            /** Cost Usd */
+            cost_usd: string;
+            /** Llm Mode */
+            llm_mode: string | null;
+            /** Done */
+            done: number;
+            /** Total */
+            total: number;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Summary */
+            summary: {
+                [key: string]: unknown;
+            };
+        };
+        /** EvalTaskOut */
+        EvalTaskOut: {
+            /** Id */
+            id: string;
+            /** Prompt */
+            prompt: string;
+            /** Difficulty */
+            difficulty: string;
+            /** Tags */
+            tags: string[];
+            /** Repo */
+            repo: string;
+            /** Timeout S */
+            timeout_s: number;
+        };
         /** FileChangeOut */
         FileChangeOut: {
             /** Path */
@@ -1079,6 +1380,30 @@ export interface components {
             escalation_rate: number | null;
             /** Cache Hit Rate */
             cache_hit_rate: number | null;
+            /**
+             * Tokens
+             * @default 0
+             */
+            tokens: number;
+            /** Tokens Per Resolved Task */
+            tokens_per_resolved_task?: number | null;
+            /**
+             * Wasted Tokens
+             * @default 0
+             */
+            wasted_tokens: number;
+            /**
+             * Wasted Cost Usd
+             * @default 0
+             */
+            wasted_cost_usd: string;
+            /** Wasted Share */
+            wasted_share?: number | null;
+            /**
+             * Cached Responses
+             * @default 0
+             */
+            cached_responses: number;
         };
         /** LoginIn */
         LoginIn: {
@@ -1648,6 +1973,13 @@ export interface components {
             started_at: string | null;
             /** Ended At */
             ended_at: string | null;
+        };
+        /** TasksOut */
+        TasksOut: {
+            /** Dataset */
+            dataset: string;
+            /** Tasks */
+            tasks: components["schemas"]["EvalTaskOut"][];
         };
         /** TerminalIn */
         TerminalIn: {
@@ -3345,6 +3677,216 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UsageOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_tasks_api_v1_evals_tasks_get: {
+        parameters: {
+            query?: {
+                dataset?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TasksOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    estimate_api_v1_evals_estimate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EstimateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EstimateOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_runs_api_v1_evals_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvalRunList"];
+                };
+            };
+        };
+    };
+    start_run_api_v1_evals_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EvalRunIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvalRunOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_run_api_v1_evals__run_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvalRunDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_run_api_v1_evals__run_id__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvalRunOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    report_api_v1_evals__run_id__report_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
                 };
             };
             /** @description Validation Error */

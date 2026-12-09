@@ -1,0 +1,11 @@
+id: T02
+repo: evals/fixtures/repos/py-todo-api
+setup: ["pip install -q -e .[dev]"]
+prompt: >-
+  Add cursor pagination to GET /todos with two optional query parameters, limit (an integer from 1 to 100; other values return 422) and cursor. Results are ordered by id ascending and the response body stays a JSON array; when more todos exist after the returned page, set an X-Next-Cursor response header whose value, passed as cursor, returns the next page, and omit the header on the last page (including an empty result). Without limit, return all todos after the cursor as today; an invalid cursor returns 400, and paging must stay correct if todos are deleted between requests.
+hidden_tests: evals/fixtures/hidden/T02
+solution: evals/fixtures/solutions/T02
+test_command: "pytest -q tests/hidden"
+timeout_s: 1800
+difficulty: medium
+tags: [python, fastapi, pagination]
