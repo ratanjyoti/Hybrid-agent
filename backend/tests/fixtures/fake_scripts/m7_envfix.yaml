@@ -1,0 +1,13 @@
+# ADR 0012: the code imports a package that is not installed. The environment check sees a missing dependency and
+# gives one guided retry (trigger ENV) on the same model; no escalation.
+name: m7_envfix
+roles:
+  intake:
+    - json: { type: bugfix, needs_plan: false, risk_tags: [], est_files: 1, hard: false, summary: "Fix the calculator" }
+  open_executor:
+    - tools: [ { name: read_file, args: { path: "calc.py" } } ]
+    - tools: [ { name: str_replace, args: { path: "calc.py", old_str: "def add(a, b):\n    return a - b", new_str: "import missing_pkg_xyz\n\n\ndef add(a, b):\n    return a + b" } } ]
+    - tools: [ { name: finish, args: { status: done, summary: "Fixed add()." } } ]
+    # after the ENV feedback
+    - tools: [ { name: str_replace, args: { path: "calc.py", old_str: "import missing_pkg_xyz\n\n\ndef add", new_str: "def add" } } ]
+    - tools: [ { name: finish, args: { status: done, summary: "Removed the unused import." } } ]

@@ -70,6 +70,65 @@ def first_app_frame(output: str) -> str:
     return ""
 
 
+_EXC_FAMILY = {
+    "AssertionError": "assertion",
+    "AssertionFailure": "assertion",
+    "ImportError": "import",
+    "ModuleNotFoundError": "import",
+    "SyntaxError": "syntax",
+    "IndentationError": "syntax",
+    "TabError": "syntax",
+    "TypeError": "type",
+    "AttributeError": "type",
+    "NameError": "name",
+    "ReferenceError": "name",
+    "KeyError": "lookup",
+    "IndexError": "lookup",
+    "ValueError": "value",
+    "RangeError": "value",
+    "TimeoutError": "timeout",
+}
+_ERROR_LINE = re.compile(
+    r"^\s*(?:E\s+)?(?:[A-Za-z_][\w.]*(?:Error|Exception|Failure)\b.*|error[:\s].*|FAILED .*|.*\berror TS\d+.*)$",
+    re.M | re.I,
+)
+CORE_LINES = 8
+
+
+def exception_family(output: str) -> str:
+    """A coarse class of the failure (assertion, import, syntax ...) so that changing details still match."""
+    exc = top_exception(output)
+    if not exc:
+        return ""
+    return _EXC_FAMILY.get(exc, exc.lower())
+
+
+def error_core(stage: str, failing_tests: list[str], output: str) -> str:
+    """The few normalised lines that say what went wrong, for similarity checks (not the whole log)."""
+    lines = [normalise(m.group(0)) for m in _ERROR_LINE.finditer(output)]
+    seen: list[str] = []
+    for ln in lines:
+        if ln and ln not in seen:
+            seen.append(ln)
+    head = [f"stage {stage}", "exception " + top_exception(output), "frame " + first_app_frame(output)]
+    tests = sorted({t.strip() for t in failing_tests if t.strip()})[:20]
+    if tests:
+        head.append("tests " + " ".join(tests))
+    body = seen[-CORE_LINES:] or [
+        normalise(ln) for ln in output.strip().splitlines()[-CORE_LINES:] if ln.strip()
+    ]
+    return "\n".join(head + body)
+
+
+def loose_signature(stage: str, output: str) -> str:
+    """Stage + exception family + the file of the first application frame: the same kind of problem in the same
+    place, even when the message, the failing test or the function differ."""
+    frame = first_app_frame(output)
+    file_ = frame.split("::", 1)[0] if frame else ""
+    key = f"stage={stage}|family={exception_family(output)}|file={file_}"
+    return hashlib.sha1(key.encode("utf-8"), usedforsecurity=False).hexdigest()
+
+
 def error_signature(stage: str, failing_tests: list[str], output: str) -> str:
     """sha1 of the normalised failure. Without tests, exception or frame, the last output lines stand in."""
     tests = sorted({t.strip() for t in failing_tests if t.strip()})

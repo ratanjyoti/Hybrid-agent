@@ -1,0 +1,17 @@
+# ADR 0012: the open model keeps editing add() but the same test keeps failing with a similar error. The second
+# failed check is "stalled" (a similar error core), so the task escalates on E2 instead of using every attempt.
+name: m7_churn
+roles:
+  intake:
+    - json: { type: bugfix, needs_plan: false, risk_tags: [], est_files: 1, hard: false, summary: "Fix the calculator" }
+  open_executor:
+    - tools: [ { name: read_file, args: { path: "calc.py" } } ]
+    - tools: [ { name: str_replace, args: { path: "calc.py", old_str: "return a - b", new_str: "return b - a" } } ]
+    - tools: [ { name: finish, args: { status: done, summary: "Swapped the operands." } } ]
+    # after the first failed check (E1 reflect)
+    - tools: [ { name: str_replace, args: { path: "calc.py", old_str: "return b - a", new_str: "return a + b + 1" } } ]
+    - tools: [ { name: finish, args: { status: done, summary: "Now it adds." } } ]
+  frontier_executor:
+    - tools: [ { name: read_file, args: { path: "calc.py" } } ]
+    - tools: [ { name: str_replace, args: { path: "calc.py", old_str: "return a + b + 1", new_str: "return a + b" } } ]
+    - tools: [ { name: finish, args: { status: done, summary: "Removed the off-by-one." } } ]

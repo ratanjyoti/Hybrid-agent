@@ -1,0 +1,18 @@
+# ADR 0012: the second failure is a different kind of error (TypeError after an AssertionError) with no progress and
+# no regression ("changed"), so the judge is asked. It says escalate, and the task moves to the frontier executor.
+name: m7_judge
+roles:
+  intake:
+    - json: { type: bugfix, needs_plan: false, risk_tags: [], est_files: 1, hard: false, summary: "Fix the calculator" }
+  open_executor:
+    - tools: [ { name: read_file, args: { path: "calc.py" } } ]
+    - tools: [ { name: finish, args: { status: done, summary: "Looks fine." } } ]
+    # after the first failed check (E1 reflect)
+    - tools: [ { name: str_replace, args: { path: "calc.py", old_str: "return a - b", new_str: "return a + str(b)" } } ]
+    - tools: [ { name: finish, args: { status: done, summary: "Changed add()." } } ]
+  judge:
+    - json: { action: escalate, reason: "A new kind of error and no test fixed; the model is guessing.", confidence: 0.9 }
+  frontier_executor:
+    - tools: [ { name: read_file, args: { path: "calc.py" } } ]
+    - tools: [ { name: str_replace, args: { path: "calc.py", old_str: "return a + str(b)", new_str: "return a + b" } } ]
+    - tools: [ { name: finish, args: { status: done, summary: "Fixed add()." } } ]
