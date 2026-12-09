@@ -35,3 +35,18 @@ def test_out_of_credits_text() -> None:
 
     assert is_out_of_credits("RateLimitError: ... 'code': 'credit_balance_exhausted'")
     assert not is_out_of_credits("RateLimitError: Too many requests")
+
+
+def test_errors_wrapped_while_streaming_are_classified_by_their_cause() -> None:
+    """LiteLLM wraps errors raised mid-stream in MidStreamFallbackError (a 503). An OpenAI insufficient_quota 429
+    arrived that way and was retried 5 times as a 503 instead of moving on."""
+    from app.llm.client import root_error
+
+    quota = le.RateLimitError("insufficient_quota: no credits", llm_provider="openai", model="gpt-5.5")
+    wrapped = le.MidStreamFallbackError(
+        "stream failed", model="gpt-5.5", llm_provider="openai", original_exception=quota
+    )
+    assert root_error(wrapped) is quota
+    assert classify_error(wrapped) == "endpoint"
+    bare = le.MidStreamFallbackError("stream failed", model="gpt-5.5", llm_provider="openai")
+    assert classify_error(bare) == "retry"  # a real mid-stream 503 is still retried

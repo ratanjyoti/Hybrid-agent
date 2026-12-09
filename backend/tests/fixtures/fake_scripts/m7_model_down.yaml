@@ -1,0 +1,13 @@
+# The open model stops answering on its first call (auth error: the endpoint is parked), so the pinned run ends with
+# model_unavailable. E7 switches model within the role; the role has no other model, so the task escalates to the
+# frontier executor with a handoff, which fixes the bug.
+name: m7_model_down
+roles:
+  intake:
+    - json: { type: bugfix, needs_plan: false, risk_tags: [], est_files: 1, hard: false, summary: "Fix the calculator" }
+  open_executor:
+    - error: auth
+  frontier_executor:
+    - tools: [ { name: read_file, args: { path: "calc.py" } } ]
+    - tools: [ { name: str_replace, args: { path: "calc.py", old_str: "return a - b", new_str: "return a + b" } } ]
+    - tools: [ { name: finish, args: { status: done, summary: "Fixed add() on the frontier model." } } ]

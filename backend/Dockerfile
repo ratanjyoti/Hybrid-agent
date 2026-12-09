@@ -23,7 +23,8 @@ COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-install-project --all-groups
 
 COPY . .
-RUN chown -R app:app /app
+# /data/uploads belongs to the api user, so a new ca_uploads volume starts writable for it (zip imports).
+RUN mkdir -p /data/uploads && chown -R app:app /app /data/uploads
 
 USER app
 EXPOSE 8000
