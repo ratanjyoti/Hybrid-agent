@@ -23,10 +23,75 @@ strict = true
     assert cfg.source == "detected"
     assert cfg.languages == ["python"]
     assert cfg.setup == ['pip install -e ".[dev]"']
-    assert cfg.lint == ["ruff check ."]
-    assert cfg.typecheck == ["mypy ."]
+    assert cfg.lint == ["ruff check --no-fix ."]
+    # mypy is configured but setup does not install it: `mypy .` would fail on the untouched repo (ADR 0015).
+    assert cfg.typecheck == []
     assert cfg.test[0].startswith("pytest")
     assert cfg.test_narrow and "{target}" in cfg.test_narrow
+
+
+def test_python_test_group_apart_from_dev() -> None:
+    """click's layout: dev has ruff and tox, pytest is in a `tests` group, mypy in a `typing` group."""
+    pyproject = """
+[project]
+name = "click"
+dependencies = []
+[dependency-groups]
+dev = ["ruff", "tox"]
+tests = ["pytest"]
+typing = ["mypy", "pyright"]
+[tool.mypy]
+files = ["src"]
+[tool.ruff]
+fix = true
+"""
+    cfg = detect(RepoSnapshot({"pyproject.toml", "src", "tests"}, has_tests_dir=True, pyproject=pyproject))
+    assert cfg.setup == ["pip install -e .", "pip install --group dev", "pip install --group tests"]
+    assert cfg.lint == ["ruff check --no-fix ."]
+    assert cfg.typecheck == []
+    assert cfg.test[0].startswith("pytest")
+
+
+def test_python_mypy_installed_uses_its_files_list() -> None:
+    pyproject = """
+[project]
+name = "x"
+[project.optional-dependencies]
+dev = ["pytest", "mypy>=1"]
+[tool.mypy]
+files = ["src"]
+"""
+    cfg = detect(RepoSnapshot({"pyproject.toml"}, has_tests_dir=True, pyproject=pyproject))
+    assert cfg.typecheck == ["mypy"]
+    assert cfg.lint == []
+
+
+def test_python_tests_without_declared_pytest() -> None:
+    pyproject = '[project]\nname = "x"\ndependencies = ["requests"]\n'
+    cfg = detect(RepoSnapshot({"pyproject.toml"}, has_test_files=True, pyproject=pyproject))
+    assert cfg.setup == ["pip install -e .", "pip install pytest"]
+
+
+def test_python_extra_and_group_references_are_followed() -> None:
+    extra = """
+[project]
+name = "My_Pkg"
+[project.optional-dependencies]
+test = ["PyTest>=8"]
+dev = ["my-pkg[test]", "Ruff"]
+"""
+    cfg = detect(RepoSnapshot({"pyproject.toml"}, has_tests_dir=True, pyproject=extra))
+    assert cfg.setup == ['pip install -e ".[dev]"']
+    assert cfg.lint == ["ruff check --no-fix ."]
+    group = """
+[project]
+name = "x"
+[dependency-groups]
+tests = ["pytest"]
+dev = [{include-group = "tests"}, "ruff"]
+"""
+    cfg = detect(RepoSnapshot({"pyproject.toml"}, has_tests_dir=True, pyproject=group))
+    assert cfg.setup == ["pip install -e .", "pip install --group dev"]
 
 
 def test_python_requirements_only() -> None:

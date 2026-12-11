@@ -7,6 +7,7 @@ package.json / pyproject.toml / .agent/agent.yaml. Pure logic, unit-tested.
 from __future__ import annotations
 
 import json
+import re
 import tomllib
 from dataclasses import dataclass, field
 from typing import Any
@@ -15,6 +16,8 @@ import yaml
 
 STAGES = ("setup", "build", "lint", "typecheck", "test")
 DEFAULT_TIMEOUTS = {"setup": 900, "build": 600, "lint": 300, "typecheck": 600, "test": 900}
+# Extras or dependency groups that hold a project's test tools when dev does not (ADR 0015).
+TEST_SETS = ("test", "tests", "testing")
 
 
 @dataclass
@@ -57,6 +60,42 @@ class VerifyConfig:
         return not any(getattr(self, s) for s in STAGES)
 
 
+def _req_name(spec: str) -> str:
+    """The normalized distribution name of a requirement string (PEP 503), e.g. "Foo_Bar[x]>=1" -> "foo-bar"."""
+    name = re.split(r"[\s\[<>=!~;@(]", spec.strip(), maxsplit=1)[0]
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _group_names(groups: dict[str, Any], name: str, seen: frozenset[str] = frozenset()) -> set[str]:
+    """Package names in a PEP 735 dependency group, following `{include-group = ...}` entries."""
+    out: set[str] = set()
+    if name in seen:
+        return out
+    for item in groups.get(name) or []:
+        if isinstance(item, str):
+            out.add(_req_name(item))
+        elif isinstance(item, dict) and isinstance(item.get("include-group"), str):
+            out |= _group_names(groups, item["include-group"], seen | {name})
+    return out
+
+
+def _extra_names(extras: dict[str, Any], name: str, own: str, seen: frozenset[str] = frozenset()) -> set[str]:
+    """Package names in an optional-dependencies extra, following self-references such as "pkg[test]"."""
+    out: set[str] = set()
+    if name in seen:
+        return out
+    for spec in extras.get(name) or []:
+        if not isinstance(spec, str):
+            continue
+        req = _req_name(spec)
+        if req == own and (m := re.search(r"\[([^\]]*)\]", spec)):
+            for sub in m.group(1).split(","):
+                out |= _extra_names(extras, sub.strip(), own, seen | {name})
+        else:
+            out.add(req)
+    return out
+
+
 def _python(snap: RepoSnapshot, cfg: VerifyConfig) -> None:
     pyproject: dict[str, Any] = {}
     if snap.pyproject:
@@ -65,15 +104,37 @@ def _python(snap: RepoSnapshot, cfg: VerifyConfig) -> None:
         except tomllib.TOMLDecodeError:
             pyproject = {}
     reqs = sorted(f for f in snap.root_files if f.startswith("requirements") and f.endswith(".txt"))
-    if "pyproject.toml" in snap.root_files and pyproject.get("project"):
-        extras = (pyproject.get("project") or {}).get("optional-dependencies") or {}
+    has_tests = snap.has_tests_dir or snap.has_test_files
+    # Packages that setup installs, when the pyproject says (ADR 0015). None: unknown (requirement files are not read).
+    installed: set[str] | None = None
+    project = pyproject.get("project") or {}
+    if "pyproject.toml" in snap.root_files and project:
+        extras = project.get("optional-dependencies") or {}
         groups = pyproject.get("dependency-groups") or {}
+        own = _req_name(str(project.get("name") or ""))
+        installed = {_req_name(d) for d in project.get("dependencies") or [] if isinstance(d, str)}
         if "dev" in extras:
             cfg.setup.append('pip install -e ".[dev]"')
+            installed |= _extra_names(extras, "dev", own)
         else:
             cfg.setup.append("pip install -e .")
             if "dev" in groups:
                 cfg.setup.append("pip install --group dev")
+                installed |= _group_names(groups, "dev")
+        if has_tests and "pytest" not in installed:
+            # Test tools kept apart from dev (click: [dependency-groups] tests = ["pytest"]).
+            for name in TEST_SETS:
+                if name in extras:
+                    cfg.setup.append(f'pip install -e ".[{name}]"')
+                    installed |= _extra_names(extras, name, own)
+                    break
+                if name in groups:
+                    cfg.setup.append(f"pip install --group {name}")
+                    installed |= _group_names(groups, name)
+                    break
+            if "pytest" not in installed:
+                cfg.setup.append("pip install pytest")
+                installed.add("pytest")
     elif reqs:
         main = "requirements.txt" if "requirements.txt" in reqs else reqs[0]
         cfg.setup.append(f"pip install -r {main}")
@@ -81,16 +142,26 @@ def _python(snap: RepoSnapshot, cfg: VerifyConfig) -> None:
             if extra != main and ("dev" in extra or "test" in extra):
                 cfg.setup.append(f"pip install -r {extra}")
     tool = pyproject.get("tool") or {}
-    deps_text = (snap.pyproject or "") + " ".join(reqs)
-    if (
-        "ruff" in tool
-        or "ruff.toml" in snap.root_files
-        or ".ruff.toml" in snap.root_files
-        or "ruff" in deps_text
-    ):
-        cfg.lint.append("ruff check .")
-    if "mypy" in tool or "mypy.ini" in snap.root_files:
-        cfg.typecheck.append("mypy .")
+    mypy_configured = "mypy" in tool or "mypy.ini" in snap.root_files
+    if installed is None:
+        deps_text = (snap.pyproject or "") + " ".join(reqs)
+        use_ruff = (
+            "ruff" in tool
+            or "ruff.toml" in snap.root_files
+            or ".ruff.toml" in snap.root_files
+            or "ruff" in deps_text
+        )
+        use_mypy = mypy_configured
+    else:
+        # A check whose tool setup does not install fails before the agent changes anything (ADR 0015).
+        use_ruff = "ruff" in installed
+        use_mypy = mypy_configured and "mypy" in installed
+    if use_ruff:
+        # --no-fix: a project's `fix = true` must not let a check rewrite the user's files.
+        cfg.lint.append("ruff check --no-fix .")
+    if use_mypy:
+        # `mypy .` would replace the project's own `files` list.
+        cfg.typecheck.append("mypy" if (tool.get("mypy") or {}).get("files") else "mypy .")
     if snap.has_tests_dir or snap.has_test_files:
         cfg.test.append("pytest -q -rA --junitxml=/tmp/ca-junit.xml")
         cfg.test_narrow = "pytest -q -rA --junitxml=/tmp/ca-junit.xml {target}"

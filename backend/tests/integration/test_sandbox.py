@@ -98,7 +98,7 @@ async def test_import_zip_skips_junk_and_strips_top_folder(
 async def test_template_import(project: Workspace) -> None:
     result = await project.import_template("pylib")
     assert result.verify.setup == ['pip install -e ".[dev]"']
-    assert result.verify.lint == ["ruff check ."]
+    assert result.verify.lint == ["ruff check --no-fix ."]
     assert result.verify.test
 
 
@@ -196,6 +196,42 @@ async def test_bash_streams_output(manager: SandboxManager, project: Workspace) 
     stdout_chunks = [ch for ch in chunks if ch[1] == "stdout"]
     assert len(stdout_chunks) >= 2, chunks  # streamed, not delivered at the end
     assert stdout_chunks[-1][0] - stdout_chunks[0][0] > 0.4
+
+
+async def test_package_caches_live_on_the_project_volume(manager: SandboxManager, project: Workspace) -> None:
+    await project.import_template("blank")
+    sid, c, _ = await _session(manager, project)
+    res = await manager.exec_stream(
+        c,
+        "pip cache dir && echo uv=$UV_CACHE_DIR npm=$npm_config_cache",
+        workdir=worktree_path(sid),
+        timeout_s=30,
+    )
+    assert res.exit_code == 0, res.stderr  # the image disables pip's cache; the session turns it back on
+    assert "/workspace/.cache/pip" in res.stdout
+    assert "uv=/workspace/.cache/uv npm=/workspace/.cache/npm" in res.stdout
+
+
+async def test_shared_cache_volume_is_mounted_and_writable(
+    manager: SandboxManager, project: Workspace
+) -> None:
+    await project.import_template("blank")
+    cache = f"ca-test-cache-{new_id().lower()}"
+    try:
+        assert await manager.ensure_cache_volume(cache) == cache
+        sid = new_id()
+        c = await manager.ensure_session_container(project.project_id, sid, cache_volume=cache)
+        await project.create_worktree(c, sid)
+        res = await manager.exec_stream(
+            c,
+            "touch /workspace/.cache/probe && stat -c %u /workspace/.cache/probe",
+            workdir=worktree_path(sid),
+        )
+        assert res.exit_code == 0, res.stderr
+        assert res.stdout.strip() == "1000"
+        await manager.remove_container(session_container_name(sid))
+    finally:
+        await manager.remove_volume(cache)
 
 
 async def test_timeout_kills_command(manager: SandboxManager, project: Workspace) -> None:
