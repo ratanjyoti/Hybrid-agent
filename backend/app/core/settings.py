@@ -18,12 +18,15 @@ PROVIDER_KEY_ENVS = (
     "ANTHROPIC_API_KEY",
     "OPENAI_API_KEY",
     "NVIDIA_API_KEY",
+    "NVIDIA_API_KEY_2",  # spare keys (ADR 0017)
+    "NVIDIA_API_KEY_3",
     "DEEPINFRA_API_KEY",
     "OPENROUTER_API_KEY",
     "GEMINI_API_KEY",
     "TOGETHER_API_KEY",
     "FIREWORKS_API_KEY",
     "DEEPSEEK_API_KEY",
+    "OLLAMA_API_BASE",  # a local Ollama server (ADR 0010): the URL is the "key" of the local endpoint
 )
 
 
@@ -65,6 +68,8 @@ class Settings(BaseSettings):
     MODELS_CONFIG: Path = BACKEND_DIR / "config" / "models.yaml"
     ROUTING_CONFIG: Path = BACKEND_DIR / "config" / "routing.yaml"
     FAKE_SCRIPTS_DIR: Path = BACKEND_DIR / "app" / "llm" / "fake_scripts"
+    # Exact-match cache for small one-shot calls (intake, titles, handoff summaries), ADR 0010. 0 turns it off.
+    RESPONSE_CACHE_TTL_S: int = Field(default=86_400, ge=0)
 
     # Budgets (USD)
     TASK_BUDGET_USD: Decimal = Decimal("2.00")
@@ -80,6 +85,8 @@ class Settings(BaseSettings):
     SANDBOX_MEMORY: str = "4g"
     SANDBOX_NETWORK: Literal["bridge", "none"] = "bridge"
     SANDBOX_IDLE_MINUTES: int = 30
+    # Package cache shared by evaluation runs (their projects are fixed fixtures); empty turns it off.
+    EVAL_CACHE_VOLUME: str = "coding-agent-evals-cache"
     MAX_UPLOAD_MB: int = 200
     UPLOAD_DIR: Path = Path("/data/uploads")
 

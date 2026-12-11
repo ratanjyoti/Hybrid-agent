@@ -8,6 +8,19 @@
           "title": "Max Attempts",
           "type": "integer"
         },
+        "max_input_tokens": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Input Tokens"
+        },
         "max_steps": {
           "exclusiveMinimum": 0,
           "title": "Max Steps",
@@ -34,9 +47,73 @@
       "title": "Budget",
       "type": "object"
     },
+    "LogicCheckSettings": {
+      "additionalProperties": false,
+      "description": "ADR 0016: after the checks pass, an independent model tries to break the change with tests it writes.",
+      "properties": {
+        "install_property_lib": {
+          "default": true,
+          "title": "Install Property Lib",
+          "type": "boolean"
+        },
+        "max_hunts": {
+          "default": 1,
+          "maximum": 3,
+          "minimum": 1,
+          "title": "Max Hunts",
+          "type": "integer"
+        },
+        "max_tests": {
+          "default": 3,
+          "maximum": 5,
+          "minimum": 1,
+          "title": "Max Tests",
+          "type": "integer"
+        },
+        "mode": {
+          "default": "auto",
+          "enum": [
+            "auto",
+            "always",
+            "off"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "on_insufficient": {
+          "default": "review",
+          "enum": [
+            "review",
+            "accept"
+          ],
+          "title": "On Insufficient",
+          "type": "string"
+        },
+        "task_types": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Task Types",
+          "type": "array"
+        },
+        "test_timeout_s": {
+          "default": 180,
+          "exclusiveMinimum": 0,
+          "title": "Test Timeout S",
+          "type": "integer"
+        }
+      },
+      "title": "LogicCheckSettings",
+      "type": "object"
+    },
     "RoutingDefaults": {
       "additionalProperties": false,
       "properties": {
+        "advisor": {
+          "default": true,
+          "title": "Advisor",
+          "type": "boolean"
+        },
         "compaction_at": {
           "exclusiveMaximum": 1,
           "exclusiveMinimum": 0,
@@ -49,12 +126,38 @@
           "title": "Escalate Context At",
           "type": "number"
         },
+        "fresh_retry_tokens": {
+          "default": 12000,
+          "exclusiveMinimum": 0,
+          "title": "Fresh Retry Tokens",
+          "type": "integer"
+        },
         "frontier_budget": {
           "$ref": "#/$defs/Budget"
+        },
+        "lateral_before_frontier": {
+          "default": true,
+          "title": "Lateral Before Frontier",
+          "type": "boolean"
+        },
+        "logic_check": {
+          "$ref": "#/$defs/LogicCheckSettings"
         },
         "loop_repeat_threshold": {
           "exclusiveMinimum": 1,
           "title": "Loop Repeat Threshold",
+          "type": "integer"
+        },
+        "mask_batch_cached": {
+          "default": 10,
+          "minimum": 1,
+          "title": "Mask Batch Cached",
+          "type": "integer"
+        },
+        "mask_keep_results": {
+          "default": 3,
+          "minimum": 1,
+          "title": "Mask Keep Results",
           "type": "integer"
         },
         "no_progress_steps": {
@@ -64,6 +167,17 @@
         },
         "open_budget": {
           "$ref": "#/$defs/Budget"
+        },
+        "planner_budget": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Budget"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "review_diff_lines_over": {
           "exclusiveMinimum": 0,
@@ -135,6 +249,15 @@
           ],
           "default": null
         },
+        "mode": {
+          "default": "execute",
+          "enum": [
+            "execute",
+            "advise_then_open"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
         "review": {
           "anyOf": [
             {
@@ -162,7 +285,13 @@
             "open_executor",
             "small",
             "ask",
-            "rescue"
+            "rescue",
+            "judge",
+            "planner_deep",
+            "reviewer_lite",
+            "advisor",
+            "checker",
+            "checker_deep"
           ],
           "title": "Role",
           "type": "string"

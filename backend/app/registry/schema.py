@@ -26,9 +26,24 @@ Role = Literal[
     "small",
     "ask",
     "rescue",
+    "judge",
+    "planner_deep",  # ADR 0013: the top model for new projects and hard plans; `planner` takes the rest
+    "reviewer_lite",  # ADR 0013: sampled and large-diff reviews (required and risky reviews stay on `reviewer`)
+    "advisor",  # ADR 0013: one tool-free frontier call that writes a fix plan for the open executor
+    "checker",  # ADR 0016: the logic check (contract, tests that try to break the change, second look)
+    "checker_deep",  # ADR 0016: the logic check for risky tasks and required reviews
 ]
 ROLES: tuple[str, ...] = Role.__args__  # type: ignore[attr-defined]
-FRONTIER_ROLES = {"planner", "reviewer", "frontier_executor", "devops_executor", "rescue"}
+FRONTIER_ROLES = {
+    "planner",
+    "planner_deep",
+    "reviewer",
+    "frontier_executor",
+    "devops_executor",
+    "rescue",
+    "advisor",
+    "checker_deep",
+}
 PROFILES = ("hybrid", "frontier_only", "open_only")
 
 
@@ -53,7 +68,13 @@ class Endpoint(_Strict):
     id: str = Field(pattern=r"^[a-z0-9][a-z0-9.\-]*$")
     litellm_model: str = Field(min_length=3)
     key_env: str = ""  # empty = no key needed (fake)
+    # More keys for the same host (ADR 0017), such as a second free NVIDIA account. The client uses key_env first and
+    # moves to a spare key when the current one is out of its rpm budget or is refused (429, 401/403, no credits).
+    spare_key_envs: list[str] = Field(default_factory=list)
     api_base: str | None = None
+    # The base URL comes from this env var (local servers such as Ollama, ADR 0010); the endpoint is skipped while
+    # it is empty. Such an endpoint needs no key unless key_env is set too.
+    api_base_env: str | None = None
     price: Price
     long_context_price: LongContextPrice | None = None
     reference_price: Price | None = None  # list price for honest cost display on free trial endpoints
@@ -63,6 +84,28 @@ class Endpoint(_Strict):
     prompt_includes_cache: bool = True
     extra_body: dict[str, Any] | None = None
     params: dict[str, Any] | None = None  # extra LiteLLM kwargs, e.g. {"reasoning_effort": "high"}
+    # Caching as measured on this endpoint (ADR 0013); overrides the model's `supports.prompt_cache`. The same model
+    # can cache on one provider and not on another (MiniMax on NIM: 0 cached tokens in 249k).
+    prompt_cache: Literal["explicit", "auto", "none"] | None = None
+    # Extra LiteLLM kwargs that switch the model's thinking off, sent only for roles whose limit says
+    # `thinking: false` (ADR 0013). VERIFY per provider before setting it.
+    no_thinking_params: dict[str, Any] | None = None
+
+    @model_validator(mode="after")
+    def _spare_keys(self) -> Endpoint:
+        if not self.spare_key_envs:
+            return self
+        names = [self.key_env, *self.spare_key_envs]
+        if not self.key_env:
+            raise ValueError(f"{self.id}: spare_key_envs needs key_env")
+        if len(set(names)) != len(names) or not all(names):
+            raise ValueError(f"{self.id}: key env names must be distinct and not empty")
+        return self
+
+    @property
+    def key_envs(self) -> list[str]:
+        """Every key env var of the endpoint, main key first."""
+        return [self.key_env, *self.spare_key_envs] if self.key_env else []
 
     @property
     def provider(self) -> str:
@@ -82,6 +125,9 @@ class Supports(_Strict):
     parallel_tools: bool = True
     vision: bool = False
     prompt_cache: Literal["explicit", "auto", "none"] = "auto"
+    # The model reasons by default and accepts LiteLLM's `reasoning_effort` (ADR 0010). Leave false for models
+    # where sending it would switch reasoning on (Claude): there, no reasoning is the cheaper default.
+    reasoning_effort: bool = False
 
 
 class Quirks(_Strict):
@@ -114,11 +160,26 @@ class ModelSpec(_Strict):
         return min(half, 200_000) if self.tier == "open" else half
 
 
+def cache_mode(model: ModelSpec, endpoint: Endpoint) -> str:
+    """explicit, auto or none: the endpoint's measured value (ADR 0013), else the model's."""
+    return endpoint.prompt_cache or model.supports.prompt_cache
+
+
+class RoleLimit(_Strict):
+    """Output limits per role (ADR 0010): fewer output and reasoning tokens where a role does not need them."""
+
+    max_output_tokens: int | None = Field(default=None, gt=0)  # used when the call sets no max_tokens itself
+    reasoning_effort: Literal["minimal", "low", "medium", "high"] | None = None
+    # false: send the endpoint's `no_thinking_params` (ADR 0013); tiny jobs do not need hidden reasoning.
+    thinking: bool = True
+
+
 class RegistryFile(_Strict):
     version: Literal[1]
     verified_at: str | None = None
     models: dict[str, ModelSpec]
     role_bindings: dict[str, dict[Role, list[str]]]
+    role_limits: dict[Role, RoleLimit] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _check(self) -> RegistryFile:
@@ -156,6 +217,9 @@ class Budget(_Strict):
     max_steps: int = Field(gt=0)
     max_attempts: int = Field(gt=0)
     max_usd: Decimal = Field(gt=0)
+    # Input tokens one run may send in total (ADR 0013). Free endpoints cost USD 0, so the USD budget alone never
+    # stops a long run there.
+    max_input_tokens: int | None = Field(default=None, gt=0)
 
 
 class When(_Strict):
@@ -177,6 +241,9 @@ class Then(_Strict):
     role: Role
     review: Literal["required", "sampled", "none"] | None = None
     budget: Budget | None = None
+    # advise_then_open (ADR 0013): the advisor writes the approach in one call, the open executor does the work and
+    # the frontier reviewer checks the diff. Only for frontier_executor rules.
+    mode: Literal["execute", "advise_then_open"] = "execute"
 
 
 class Rule(_Strict):
@@ -190,10 +257,23 @@ class ToolParseWindow(_Strict):
     steps: int = Field(gt=0)
 
 
+class LogicCheckSettings(_Strict):
+    """ADR 0016: after the checks pass, an independent model tries to break the change with tests it writes."""
+
+    mode: Literal["auto", "always", "off"] = "auto"  # auto: the task types below and risky tasks
+    task_types: list[str] = Field(default_factory=lambda: ["feature", "bugfix", "new_project"])
+    max_tests: int = Field(default=3, ge=1, le=5)  # test files per hunt
+    max_hunts: int = Field(default=1, ge=1, le=3)  # later rounds re-run the confirmed failing tests first
+    test_timeout_s: int = Field(default=180, gt=0)
+    install_property_lib: bool = True  # pip install hypothesis in the sandbox when it is missing (Python)
+    on_insufficient: Literal["review", "accept"] = "review"  # nothing could be tested: ask for a review
+
+
 class RoutingDefaults(_Strict):
     open_budget: Budget
     frontier_budget: Budget
     small_budget: Budget
+    planner_budget: Budget | None = None  # ADR 0013; frontier_budget when not set
     review_sample_rate: float = Field(ge=0, le=1)
     review_diff_lines_over: int = Field(gt=0)
     compaction_at: float = Field(gt=0, lt=1)
@@ -201,6 +281,13 @@ class RoutingDefaults(_Strict):
     loop_repeat_threshold: int = Field(gt=1)
     no_progress_steps: int = Field(gt=0)
     tool_parse_errors_window: ToolParseWindow
+    # ADR 0013 token savings
+    mask_keep_results: int = Field(default=3, ge=1)  # tool results kept in full; older ones become one line
+    mask_batch_cached: int = Field(default=10, ge=1)  # on caching endpoints, hide in batches of this size
+    fresh_retry_tokens: int = Field(default=12_000, gt=0)  # a longer retry starts a new, short conversation
+    lateral_before_frontier: bool = True  # an advised retry runs on another open model family
+    advisor: bool = True  # escalation from the open executor: an advisor call and an open retry first
+    logic_check: LogicCheckSettings = Field(default_factory=LogicCheckSettings)  # ADR 0016
 
 
 class RoutingFile(_Strict):

@@ -15,6 +15,18 @@
           "default": null,
           "title": "Api Base"
         },
+        "api_base_env": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Api Base Env"
+        },
         "data_training": {
           "anyOf": [
             {
@@ -67,6 +79,19 @@
           ],
           "default": null
         },
+        "no_thinking_params": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "No Thinking Params"
+        },
         "params": {
           "anyOf": [
             {
@@ -82,6 +107,23 @@
         },
         "price": {
           "$ref": "#/$defs/Price"
+        },
+        "prompt_cache": {
+          "anyOf": [
+            {
+              "enum": [
+                "explicit",
+                "auto",
+                "none"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Prompt Cache"
         },
         "prompt_includes_cache": {
           "default": true,
@@ -104,6 +146,13 @@
           "exclusiveMinimum": 0,
           "title": "Rpm",
           "type": "integer"
+        },
+        "spare_key_envs": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Spare Key Envs",
+          "type": "array"
         },
         "terms": {
           "default": "commercial",
@@ -266,6 +315,7 @@
           "default": {
             "parallel_tools": true,
             "prompt_cache": "auto",
+            "reasoning_effort": false,
             "tools": true,
             "vision": false
           }
@@ -390,6 +440,50 @@
       "title": "Quirks",
       "type": "object"
     },
+    "RoleLimit": {
+      "additionalProperties": false,
+      "description": "Output limits per role (ADR 0010): fewer output and reasoning tokens where a role does not need them.",
+      "properties": {
+        "max_output_tokens": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Output Tokens"
+        },
+        "reasoning_effort": {
+          "anyOf": [
+            {
+              "enum": [
+                "minimal",
+                "low",
+                "medium",
+                "high"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reasoning Effort"
+        },
+        "thinking": {
+          "default": true,
+          "title": "Thinking",
+          "type": "boolean"
+        }
+      },
+      "title": "RoleLimit",
+      "type": "object"
+    },
     "Supports": {
       "additionalProperties": false,
       "properties": {
@@ -407,6 +501,11 @@
           ],
           "title": "Prompt Cache",
           "type": "string"
+        },
+        "reasoning_effort": {
+          "default": false,
+          "title": "Reasoning Effort",
+          "type": "boolean"
         },
         "tools": {
           "default": true,
@@ -450,12 +549,44 @@
             "open_executor",
             "small",
             "ask",
-            "rescue"
+            "rescue",
+            "judge",
+            "planner_deep",
+            "reviewer_lite",
+            "advisor",
+            "checker",
+            "checker_deep"
           ]
         },
         "type": "object"
       },
       "title": "Role Bindings",
+      "type": "object"
+    },
+    "role_limits": {
+      "additionalProperties": {
+        "$ref": "#/$defs/RoleLimit"
+      },
+      "propertyNames": {
+        "enum": [
+          "intake",
+          "planner",
+          "reviewer",
+          "frontier_executor",
+          "devops_executor",
+          "open_executor",
+          "small",
+          "ask",
+          "rescue",
+          "judge",
+          "planner_deep",
+          "reviewer_lite",
+          "advisor",
+          "checker",
+          "checker_deep"
+        ]
+      },
+      "title": "Role Limits",
       "type": "object"
     },
     "verified_at": {

@@ -100,7 +100,9 @@ models:
     context: 1050000
     effective_context: 400000
     max_output: 32000
-    supports: { tools: true, parallel_tools: true, vision: true, prompt_cache: auto }
+    # reasoning_effort: LiteLLM 1.112 lists it for openai/gpt-5.5 and gemini/gemini-3.5-flash (checked 2026-12-09
+    # with get_supported_openai_params); no live call yet (OpenAI key has no credits). ADR 0010.
+    supports: { tools: true, parallel_tools: true, vision: true, prompt_cache: auto, reasoning_effort: true }
     endpoints:
       - id: openai-gpt-5.5
         litellm_model: openai/gpt-5.5
@@ -117,7 +119,7 @@ models:
     context: 1048576
     effective_context: 200000
     max_output: 16000
-    supports: { tools: true, parallel_tools: true, vision: true, prompt_cache: auto }
+    supports: { tools: true, parallel_tools: true, vision: true, prompt_cache: auto, reasoning_effort: true }
     endpoints:
       - id: gemini-3.5-flash
         litellm_model: gemini/gemini-3.5-flash
@@ -192,12 +194,14 @@ models:
       - id: nim-minimax-m3.1-flash
         litellm_model: nvidia_nim/minimaxai/minimax-m3.1-flash
         key_env: NVIDIA_API_KEY
+        spare_key_envs: [NVIDIA_API_KEY_2, NVIDIA_API_KEY_3]  # more free accounts (ADR 0017)
         price: { input: 0, cache_read: 0, cache_write: 0, output: 0 }
         reference_price: { input: 0.15, cache_read: 0.015, cache_write: 0, output: 0.60 }
         rpm: 40
         terms: trial
         data_training: unknown
         prompt_includes_cache: true
+        prompt_cache: none  # measured 2026-12-09: 79 calls, 249k input tokens, 0 cached (ADR 0013)
       - id: openrouter-minimax-m3.1-flash
         litellm_model: openrouter/minimax/minimax-m3.1-flash
         key_env: OPENROUTER_API_KEY
@@ -237,6 +241,7 @@ models:
       - id: nim-glm-5.3-flash
         litellm_model: nvidia_nim/z-ai/glm-5.3-flash
         key_env: NVIDIA_API_KEY
+        spare_key_envs: [NVIDIA_API_KEY_2, NVIDIA_API_KEY_3]  # more free accounts (ADR 0017)
         price: { input: 0, cache_read: 0, cache_write: 0, output: 0 }
         reference_price: { input: 0.15, cache_read: 0.03, cache_write: 0, output: 0.50 }
         rpm: 40
@@ -264,6 +269,7 @@ models:
       - id: nim-kimi-k3.1-pro
         litellm_model: nvidia_nim/moonshotai/kimi-k3.1-pro
         key_env: NVIDIA_API_KEY
+        spare_key_envs: [NVIDIA_API_KEY_2, NVIDIA_API_KEY_3]  # more free accounts (ADR 0017)
         price: { input: 0, cache_read: 0, cache_write: 0, output: 0 }
         reference_price: { input: 2.0, cache_read: 0.20, cache_write: 0, output: 10.0 }
         rpm: 40
@@ -290,6 +296,7 @@ models:
       - id: nim-nemotron-3-ultra
         litellm_model: nvidia_nim/nvidia/nemotron-3-ultra-550b-a55b
         key_env: NVIDIA_API_KEY
+        spare_key_envs: [NVIDIA_API_KEY_2, NVIDIA_API_KEY_3]  # more free accounts (ADR 0017)
         price: { input: 0, cache_read: 0, cache_write: 0, output: 0 }
         reference_price: { input: 0.50, cache_read: 0.10, cache_write: 0, output: 2.20 }
         rpm: 40
@@ -316,9 +323,13 @@ models:
       - id: nim-nemotron-3.5-lightning
         litellm_model: nvidia_nim/nvidia/nemotron-3.5-lightning-30b-a3b
         key_env: NVIDIA_API_KEY
+        spare_key_envs: [NVIDIA_API_KEY_2, NVIDIA_API_KEY_3]  # more free accounts (ADR 0017)
         price: { input: 0, cache_read: 0, cache_write: 0, output: 0 }
         reference_price: { input: 0.06, cache_read: 0.03, cache_write: 0, output: 0.16 }
         rpm: 40
+        # VERIFY 2026-12-09 (live): with thinking on, titles and intake spent the whole token limit on reasoning
+        # and returned no text. Thinking off: 0.4 s and a clean answer. This model only serves small and intake.
+        extra_body: { chat_template_kwargs: { enable_thinking: false } }
         terms: trial
         data_training: unknown
         prompt_includes_cache: true
@@ -330,6 +341,30 @@ models:
         terms: commercial
         data_training: false
         prompt_includes_cache: true
+
+  # A local open-weight model through Ollama (ADR 0010). Used only when OLLAMA_API_BASE is set in .env, e.g.
+  # http://host.docker.internal:11434 (Docker Desktop). Pull the model first: `ollama pull qwen3:8b`; another tag
+  # works if you change litellm_model. Free and private, but small: bound to the intake and small roles only,
+  # after the hosted models (move it first on the Routing page to prefer it).
+  # VERIFY when first used: Ollama's default context is a few thousand tokens, so num_ctx is set explicitly.
+  ollama-local:
+    display_name: Local model (Ollama)
+    tier: small
+    context: 32768
+    effective_context: 24000
+    max_output: 4000
+    licence: Apache-2.0
+    supports: { tools: true, parallel_tools: false, vision: false, prompt_cache: auto }
+    endpoints:
+      - id: ollama-local
+        litellm_model: ollama_chat/qwen3:8b
+        api_base_env: OLLAMA_API_BASE
+        price: { input: 0, cache_read: 0, cache_write: 0, output: 0 }
+        rpm: 30
+        terms: commercial
+        data_training: false
+        prompt_includes_cache: true
+        params: { num_ctx: 32768 }
 
   # Demo mode and tests (LLM_MODE=fake): scripted, no network, nothing is paid. Plausible fake prices (copied from
   # Opus 5.5, DeepSeek V4.1 Flash on DeepInfra and GLM-5.3 Flash) so the cost and usage views have data (plan 14).
@@ -364,39 +399,86 @@ models:
       - { id: fake-small, litellm_model: fake/small, key_env: "", terms: commercial, data_training: false,
           price: { input: 0.15, cache_read: 0.03, cache_write: 0, output: 0.50 } }
 
+# Output limits per role (ADR 0010). max_output_tokens applies when a call sets no limit itself (intake, titles,
+# handoff summaries, compaction and reviews set their own). reasoning_effort is sent only to models with
+# supports.reasoning_effort (models that reason by default); a reasoning token is billed as an output token.
+# ADR 0013: `thinking: false` sends an endpoint's no_thinking_params (none set yet: VERIFY per provider first); the
+# frontier executors get 8k output per call (output costs 5x input on Claude; edits are small).
+role_limits:
+  intake:            { reasoning_effort: low, thinking: false }
+  small:             { reasoning_effort: low, thinking: false }
+  ask:               { max_output_tokens: 8000, reasoning_effort: low }
+  planner:           { max_output_tokens: 16000, reasoning_effort: medium }
+  planner_deep:      { max_output_tokens: 16000, reasoning_effort: high }
+  reviewer:          { max_output_tokens: 2000, reasoning_effort: low }
+  reviewer_lite:     { max_output_tokens: 2000, reasoning_effort: low, thinking: false }
+  advisor:           { max_output_tokens: 2000, reasoning_effort: medium }
+  open_executor:     { max_output_tokens: 16000 }
+  frontier_executor: { max_output_tokens: 8000, reasoning_effort: medium }
+  devops_executor:   { max_output_tokens: 8000, reasoning_effort: medium }
+  rescue:            { max_output_tokens: 32000, reasoning_effort: high }
+  judge:             { max_output_tokens: 600, reasoning_effort: low, thinking: false }
+  # ADR 0016: the logic check writes up to 3 test files per call.
+  checker:           { max_output_tokens: 8000, reasoning_effort: low }
+  checker_deep:      { max_output_tokens: 8000, reasoning_effort: medium }
+
 # A profile inherits from hybrid and overrides only the roles it lists (plan C.1).
 role_bindings:
   hybrid:
-    intake:            [glm-5.3-flash, claude-haiku-5-5, nemotron-3.5-lightning]
-    planner:           [claude-opus-5-5, gpt-5.5]
-    reviewer:          [claude-opus-5-5, claude-sonnet-5-5]
+    intake:            [glm-5.3-flash, claude-haiku-5-5, nemotron-3.5-lightning, ollama-local]
+    # ADR 0013: Sonnet plans and reviews (half Opus's price); Opus is kept for deep plans and the advisor, whose one
+    # call decides whether a whole frontier loop is needed. Sampled reviews go to a strong open model.
+    planner:           [claude-sonnet-5-5, gpt-5.5, claude-opus-5-5]
+    planner_deep:      [claude-opus-5-5, gpt-5.5]
+    reviewer:          [claude-sonnet-5-5, claude-opus-5-5]
+    reviewer_lite:     [kimi-k3.1-pro, glm-5.3, claude-haiku-5-5]
+    advisor:           [claude-opus-5-5, claude-sonnet-5-5, gpt-5.5]
     frontier_executor: [claude-sonnet-5-5, gpt-5.5]
     devops_executor:   [gpt-5.5, claude-sonnet-5-5]
     open_executor:     [deepseek-v4.1-flash, minimax-m3, glm-5.3, minimax-m3.1-flash, kimi-k3.1-pro]
-    small:             [glm-5.3-flash, claude-haiku-5-5, nemotron-3.5-lightning]
+    small:             [glm-5.3-flash, claude-haiku-5-5, nemotron-3.5-lightning, ollama-local]
     ask:               [deepseek-v4.1-flash, claude-haiku-5-5, minimax-m3.1-flash]
     rescue:            [claude-fable-5-2]
+    # The escalation judge (ADR 0012): a local model first (free, private), then free small endpoints.
+    judge:             [ollama-local, nemotron-3.5-lightning, glm-5.3-flash, claude-haiku-5-5]
+    # ADR 0016: the logic check. Several families, so it can leave out the executor's own family.
+    checker:           [kimi-k3.1-pro, glm-5.3, deepseek-v4.1-flash, nemotron-3-ultra, minimax-m3.1-flash, claude-haiku-5-5]
+    checker_deep:      [claude-sonnet-5-5, gpt-5.5, claude-opus-5-5]
   frontier_only:
     open_executor:     [claude-sonnet-5-5, gpt-5.5]
     planner:           [claude-opus-5-5]
+    reviewer_lite:     [claude-sonnet-5-5, claude-haiku-5-5]
     ask:               [claude-sonnet-5-5, claude-haiku-5-5]
+    checker:           [claude-sonnet-5-5, gpt-5.5, claude-haiku-5-5]
   open_only:
     planner:           [glm-5.3, deepseek-v4.1-flash, kimi-k3.1-pro]
+    planner_deep:      [glm-5.3, deepseek-v4.1-flash, kimi-k3.1-pro]
     reviewer:          [glm-5.3, kimi-k3.1-pro]
+    reviewer_lite:     [kimi-k3.1-pro, glm-5.3]
+    advisor:           [kimi-k3.1-pro, glm-5.3, deepseek-v4.1-flash]
     frontier_executor: [glm-5.3, deepseek-v4.1-flash, nemotron-3-ultra]
     devops_executor:   [glm-5.3, nemotron-3-ultra]
-    small:             [glm-5.3-flash, nemotron-3.5-lightning]
-    intake:            [glm-5.3-flash, nemotron-3.5-lightning]
+    small:             [glm-5.3-flash, nemotron-3.5-lightning, ollama-local]
+    intake:            [glm-5.3-flash, nemotron-3.5-lightning, ollama-local]
     ask:               [deepseek-v4.1-flash, minimax-m3.1-flash]
     rescue:            [kimi-k3.1-pro]
+    judge:             [ollama-local, nemotron-3.5-lightning, glm-5.3-flash]
+    checker:           [kimi-k3.1-pro, glm-5.3, deepseek-v4.1-flash, nemotron-3-ultra, minimax-m3.1-flash]
+    checker_deep:      [kimi-k3.1-pro, glm-5.3, deepseek-v4.1-flash, nemotron-3-ultra]
   # LLM_MODE=fake replaces every profile with this one.
   fake:
     intake:            [fake-small]
     planner:           [fake-frontier]
+    planner_deep:      [fake-frontier]
     reviewer:          [fake-frontier]
+    reviewer_lite:     [fake-open]
+    advisor:           [fake-frontier]
     frontier_executor: [fake-frontier]
     devops_executor:   [fake-frontier]
     open_executor:     [fake-open]
     small:             [fake-small]
     ask:               [fake-open]
     rescue:            [fake-frontier]
+    judge:             [fake-small]
+    checker:           [fake-open]
+    checker_deep:      [fake-frontier]

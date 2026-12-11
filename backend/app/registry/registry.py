@@ -16,6 +16,7 @@ from app.registry.schema import (
     ModelSpec,
     Price,
     RegistryFile,
+    RoleLimit,
     cached_registry_file,
 )
 
@@ -60,6 +61,9 @@ class NoModelAvailable(Exception):
         super().__init__(f"No model available for role {role!r} ({detail})")
 
 
+FAKE_FRONTIER_ONLY_ROLES = {"open_executor", "ask"}  # the roles frontier_only moves to frontier models
+
+
 @dataclass
 class Registry:
     file: RegistryFile
@@ -69,6 +73,11 @@ class Registry:
 
     def with_overrides(self, overrides: RoutingOverrides | None) -> Registry:
         return Registry(file=self.file, settings=self.settings, env=self.env, overrides=overrides)
+
+    def with_profile(self, profile: str) -> Registry:
+        """The same registry with another active profile (evaluation runs compare profiles side by side)."""
+        base = self.overrides or RoutingOverrides()
+        return self.with_overrides(base.model_copy(update={"profile": profile}))
 
     @property
     def confidential_mode(self) -> bool:
@@ -97,6 +106,12 @@ class Registry:
     def model(self, key: str) -> ModelSpec:
         return self.file.models[key]
 
+    def role_limit(self, role: str) -> RoleLimit | None:
+        for name, limit in self.file.role_limits.items():
+            if name == role:
+                return limit
+        return None
+
     def endpoint(self, endpoint_id: str) -> tuple[str, ModelSpec, Endpoint]:
         for key, model in self.file.models.items():
             for ep in model.endpoints:
@@ -117,6 +132,9 @@ class Registry:
     def bindings(self, role: str, profile: str | None = None) -> list[str]:
         prof = self.active_profile(profile)
         if prof == "fake":
+            # Demo mode keeps the profiles apart: frontier_only runs the executors on the demo frontier model.
+            if self.default_profile == "frontier_only" and role in FAKE_FRONTIER_ONLY_ROLES:
+                return ["fake-frontier"]
             own = self.file.role_bindings.get(prof, {})
             if role in own:
                 return list(own[role])
@@ -124,12 +142,37 @@ class Registry:
         return effective_bindings(self.file, self.overrides, prof)[role]
 
     def has_key(self, ep: Endpoint) -> bool:
-        return ep.is_fake or (bool(ep.key_env) and bool(env_value(self.env.get(ep.key_env)).strip()))
+        """Everything the endpoint needs from the environment is set (its key, and its base URL if it reads one)."""
+        return self.missing_env(ep) is None
 
-    def key_for(self, ep: Endpoint) -> str | None:
-        if ep.is_fake or not ep.key_env:
+    def missing_env(self, ep: Endpoint) -> str | None:
+        if ep.is_fake:
             return None
-        return env_value(self.env.get(ep.key_env)).strip() or None
+        if ep.api_base_env and not self.api_base_for(ep):
+            return ep.api_base_env
+        if ep.key_env:
+            return None if self.key_envs(ep) else ep.key_env
+        return None if ep.api_base_env else "an API key"
+
+    def key_envs(self, ep: Endpoint) -> list[str]:
+        """The names of the endpoint's keys that are set, main key first (spare keys: ADR 0017)."""
+        if ep.is_fake:
+            return []
+        return [name for name in ep.key_envs if env_value(self.env.get(name)).strip()]
+
+    def api_base_for(self, ep: Endpoint) -> str | None:
+        if ep.api_base:
+            return ep.api_base
+        if ep.api_base_env:
+            return env_value(self.env.get(ep.api_base_env)).strip() or None
+        return None
+
+    def key_for(self, ep: Endpoint, name: str | None = None) -> str | None:
+        """The value of key `name` (one of the endpoint's own), or of its first key that is set."""
+        names = self.key_envs(ep)
+        if name is not None:
+            names = [name] if name in names else []
+        return env_value(self.env.get(names[0])).strip() if names else None
 
     def reference_price(self) -> Price | None:
         key = self.settings.REFERENCE_MODEL
@@ -146,8 +189,9 @@ class Registry:
     ) -> str | None:
         if self.settings.LLM_MODE == "fake" and not ep.is_fake:
             return "demo mode uses the scripted models"
-        if not self.has_key(ep):
-            return f"{ep.key_env} is not set"
+        missing = self.missing_env(ep)
+        if missing:
+            return f"{missing} is not set"
         if self.overrides and ep.id in self.overrides.disabled_endpoints:
             return "disabled on the Models page"
         if self.confidential_mode and (ep.terms == "trial" or ep.data_training is not False):

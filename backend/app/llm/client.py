@@ -20,9 +20,10 @@ import json
 import random
 import secrets
 import time
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any, Protocol
 
 from app.core.logging import get_logger, redact_text
@@ -30,8 +31,10 @@ from app.core.settings import get_settings
 from app.llm.fake import FakeModel
 from app.llm.pricing import Costs, costs_for
 from app.llm.ratelimit import TokenBucket
+from app.llm.response_cache import ResponseCache, cache_key
 from app.llm.usage import TokenUsage, normalize_usage
 from app.registry.registry import HealthState, NoModelAvailable, Registry, Selection, get_registry
+from app.registry.schema import Endpoint, ModelSpec, cache_mode
 
 log = get_logger(__name__)
 
@@ -42,6 +45,12 @@ MAX_RETRIES = 5
 TEST_MAX_TOKENS = 10  # Models page connection test
 TEST_INPUT_TOKENS = 20  # its prompt, rounded up (used for the cost shown before running)
 REQUEST_TIMEOUT_S = 600
+# No first byte for this long: the host is stalled (seen live: an NVIDIA NIM model accepted calls and never
+# answered), so the call moves to the next endpoint instead of waiting 600 s up to 6 times (ADR 0015 D2).
+# Not applied to models that may think for minutes before they send anything (see `first_chunk_limit`).
+FIRST_CHUNK_TIMEOUT_S = 180.0
+# Once a stream has started, a gap this long between chunks is a stalled stream: give up and retry or move on.
+STREAM_IDLE_TIMEOUT_S = 120.0
 OPENAI_SDK_PROVIDERS = frozenset(
     {"openai", "nvidia_nim", "deepinfra"}
 )  # LiteLLM calls these through the OpenAI SDK
@@ -59,6 +68,14 @@ class LlmRequest:
     profile: str | None = None
     pin_model: str | None = None
     run_key: str = ""  # identifies the run for logs and for FakeModel error injection
+    # A short limit for quick calls: on timeout the endpoint is parked and the next one is tried (no retries).
+    timeout_s: float | None = None
+    # One-shot calls whose answer depends only on the request (intake, titles, summaries) may be answered from the
+    # response cache (ADR 0010). Never set it for agent steps.
+    cacheable: bool = False
+    # For cacheable calls: an answer is stored, and a stored answer reused, only when this returns True (a schema
+    # call passes its parser, so an invalid answer is not replayed for a day: ADR 0015). Not part of the cache key.
+    cache_check: Callable[[str], bool] | None = None
 
 
 @dataclass
@@ -88,6 +105,7 @@ class LlmResult:
     attempts: int = 1
     failed_endpoints: list[tuple[str, str]] = field(default_factory=list)
     warning: str | None = None
+    cached: bool = False  # answered from the response cache: no tokens, no cost
 
 
 class LlmError(Exception):
@@ -160,6 +178,9 @@ class NullBucket:
     async def acquire(self, endpoint_id: str, rpm: int, timeout_s: float = 120.0) -> float:
         return 0.0
 
+    async def try_acquire(self, endpoint_id: str, rpm: int) -> float:
+        return 0.0
+
 
 # ---------------------------------------------------------------- error classes
 
@@ -184,10 +205,65 @@ def is_out_of_credits(error: str) -> bool:
     return any(marker in text for marker in QUOTA_MARKERS)
 
 
+# Spare keys (ADR 0017): how long a refused key is left out when its endpoint has another key.
+KEY_REST_S = 60.0  # 429: the key's rate limit
+KEY_REST_LONG_S = 3600.0  # 401/403 or no credits: waiting minutes does not help
+
+
+def key_rest_s(root: BaseException, error: str) -> float | None:
+    """How long the key rests after this error; None when the error is not about the key (a 5xx or a timeout is
+    the model's or the host's, and another key of the same host would not help)."""
+    from litellm import exceptions as litellm
+
+    status = getattr(root, "status_code", None)
+    if is_out_of_credits(error):
+        return KEY_REST_LONG_S
+    if isinstance(root, litellm.AuthenticationError | litellm.PermissionDeniedError) or status in (401, 403):
+        return KEY_REST_LONG_S
+    if isinstance(root, litellm.RateLimitError) or status == 429:
+        return KEY_REST_S
+    return None
+
+
+def key_bucket(ep: Endpoint, key_env: str) -> str:
+    """The rpm bucket of one key: the main key keeps the endpoint's own bucket."""
+    return ep.id if key_env == ep.key_env else f"{ep.id}:{key_env.lower()}"
+
+
+# Anthropic's 400 for a thinking block whose earlier history changed ("preserved thinking" on Claude 5.5 models).
+THINKING_BINDING_MARKERS = ("bound to a different conversation", "invalid `signature` in `thinking` block")
+
+
+def is_thinking_binding_error(error: str) -> bool:
+    text = error.lower()
+    return any(marker in text for marker in THINKING_BINDING_MARKERS)
+
+
+def has_thinking(messages: list[dict[str, Any]]) -> bool:
+    return any(m.get("thinking_blocks") for m in messages)
+
+
+def without_thinking(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [{k: v for k, v in m.items() if k != "thinking_blocks"} for m in messages]
+
+
+def root_error(exc: BaseException) -> BaseException:
+    """The provider's own error. LiteLLM wraps an error raised while streaming in MidStreamFallbackError (a 503) and
+    keeps the real one in `original_exception`: an OpenAI "insufficient_quota" 429 arrived that way, was retried 5
+    times as a 503, and was never recognised as "out of credits"."""
+    for _ in range(5):
+        inner = getattr(exc, "original_exception", None)
+        if not isinstance(inner, BaseException) or inner is exc:
+            break
+        exc = inner
+    return exc
+
+
 def classify_error(exc: BaseException) -> str:
     """retry | endpoint | context | bad_request"""
     from litellm import exceptions as litellm
 
+    exc = root_error(exc)
     if isinstance(exc, litellm.ContextWindowExceededError):
         return "context"
     status = getattr(exc, "status_code", None)
@@ -211,6 +287,51 @@ def classify_error(exc: BaseException) -> str:
         if 400 <= status < 500:
             return "bad_request"
     return "retry"
+
+
+class StalledEndpoint(TimeoutError):
+    """The host sent nothing at all within FIRST_CHUNK_TIMEOUT_S: it is stalled, so the next endpoint is tried."""
+
+
+def first_chunk_limit(model: ModelSpec) -> float | None:
+    """How long a call waits for its first chunk before the host counts as stalled (ADR 0015 D2). None (only the
+    request timeout applies) for models that may reason for minutes before they send anything, as ADR 0011 point 5
+    intended: models that take `reasoning_effort` (GPT-5.5 streams no reasoning on Chat Completions) and Claude
+    (thinking is on by default). Models that stream their reasoning, or do not reason, start within seconds."""
+    if model.supports.reasoning_effort or model.quirks.keep_thinking_blocks:
+        return None
+    return FIRST_CHUNK_TIMEOUT_S
+
+
+async def iter_with_idle_limit(
+    stream: Any, idle_s: float, first_s: float | None = None
+) -> AsyncIterator[Any]:
+    """The stream's chunks; after the first one, `TimeoutError` when the next does not come within `idle_s`.
+    `first_s` limits the wait for the first chunk (StalledEndpoint)."""
+    iterator = stream.__aiter__()
+    started = False
+    while True:
+        try:
+            if started:
+                chunk = await asyncio.wait_for(iterator.__anext__(), idle_s)
+            elif first_s is not None:
+                chunk = await asyncio.wait_for(iterator.__anext__(), first_s)
+            else:
+                chunk = await iterator.__anext__()
+        except StopAsyncIteration:
+            return
+        except TimeoutError as exc:
+            if not started:
+                raise StalledEndpoint(f"the stream sent nothing for {first_s or 0:.0f} s") from exc
+            raise TimeoutError(f"the stream sent nothing for {idle_s:.0f} s") from exc
+        started = True
+        yield chunk
+
+
+def is_timeout(exc: BaseException) -> bool:
+    from litellm import exceptions as litellm
+
+    return isinstance(exc, TimeoutError | litellm.Timeout)
 
 
 def backoff_s(attempt: int, rng: random.Random | None = None) -> float:
@@ -301,14 +422,22 @@ class ModelClient:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         max_retries: int = MAX_RETRIES,
         rng: random.Random | None = None,
+        response_cache: ResponseCache | None = None,
+        response_cache_ttl_s: int | None = None,
     ) -> None:
         self.registry = registry or get_registry()
+        self.response_cache = response_cache
+        self.response_cache_ttl_s = (
+            get_settings().RESPONSE_CACHE_TTL_S if response_cache_ttl_s is None else response_cache_ttl_s
+        )
         self.health: HealthStore = health or MemoryHealthStore()
         self.bucket = bucket or NullBucket()
         self._fake = fake
         self.sleep = sleep
         self.max_retries = max_retries
         self.rng = rng
+        # (endpoint id, key env) -> monotonic time until which a refused key is left out (ADR 0017)
+        self._key_rest: dict[tuple[str, str], float] = {}
 
     @property
     def fake(self) -> FakeModel:
@@ -341,19 +470,44 @@ class ModelClient:
         health = await self.health.load()
         failed: list[tuple[str, str]] = []
         attempts_total = 0
+        cache_key_: str | None = None
         while True:
             sel = self.select(req, health, [eid for eid, _ in failed])
             ep = sel.endpoint
             last_error = ""
-            for attempt in range(self.max_retries + 1):
+            if self._cache_on(req, sel):
+                cache_key_ = cache_key(
+                    model_key=sel.model_key,
+                    role=req.role,
+                    messages=req.messages,
+                    tools=sort_tools(req.tools),
+                    max_tokens=req.max_tokens,
+                )
+                hit = await self.response_cache.get(cache_key_)  # type: ignore[union-attr]
+                if hit is not None:
+                    cached = self._from_cache(sel, req, hit)
+                    if cached is not None and (req.cache_check is None or req.cache_check(cached.text)):
+                        return cached
+            attempt = 0
+            while attempt <= self.max_retries:
                 attempts_total += 1
+                key_env: str | None = None
                 try:
                     if not ep.is_fake:
-                        await self.bucket.acquire(ep.id, ep.rpm)
-                    result = await self._call_once(sel, req, on_delta)
+                        key_env = await self._take_key(ep)
+                    if req.timeout_s and not ep.is_fake:
+                        result = await asyncio.wait_for(
+                            self._call_once(sel, req, on_delta, key_env), req.timeout_s + 5
+                        )
+                    else:
+                        result = await self._call_once(sel, req, on_delta, key_env)
                 except Exception as exc:
                     kind = classify_error(exc)
-                    last_error = f"{type(exc).__name__}: {redact_text(str(exc))[:300]}"
+                    root = root_error(exc)
+                    if (req.timeout_s and is_timeout(exc)) or isinstance(root, StalledEndpoint):
+                        # Too slow for a quick call, or no first byte at all: move on instead of waiting again.
+                        kind = "endpoint"
+                    last_error = f"{type(root).__name__}: {redact_text(str(root))[:300]}"
                     log.warning(
                         "llm.call_failed",
                         endpoint=ep.id,
@@ -361,11 +515,27 @@ class ModelClient:
                         attempt=attempt,
                         error_type=type(exc).__name__,
                     )
+                    if key_env is not None and self._rest_key(ep, key_env, root, last_error):
+                        # This key was refused (429, 401/403, no credits) and another key of the host is ready:
+                        # use it at once. Not a retry: the request itself did nothing wrong (ADR 0017).
+                        log.info("llm.key_switch", endpoint=ep.id, key_env=key_env)
+                        continue
                     if kind == "context":
                         raise LlmError(
                             "context_too_long", "The conversation is longer than the model's context"
                         ) from exc
                     if kind == "bad_request":
+                        if (
+                            is_thinking_binding_error(str(root))
+                            and has_thinking(req.messages)
+                            and attempt < self.max_retries
+                        ):
+                            # Claude 5.5 binds each thinking block to the history before it, and masking or
+                            # compaction edited that history. A history with no thinking blocks is valid: retry once.
+                            log.warning("llm.thinking_binding_mismatch", endpoint=ep.id, attempt=attempt)
+                            req = replace(req, messages=without_thinking(req.messages))
+                            attempt += 1
+                            continue
                         raise LlmError("bad_request", last_error, details={"endpoint": ep.id}) from exc
                     if kind == "endpoint" or attempt >= self.max_retries:
                         break
@@ -373,22 +543,75 @@ class ModelClient:
                     if on_retry is not None:
                         await on_retry(ep.id, attempt + 1, wait)
                     await self.sleep(wait)
+                    attempt += 1
                     continue
                 result.attempts = attempts_total
                 result.failed_endpoints = list(failed)
                 result.warning = sel.warning
                 await self.health.ok(ep.id, result.latency_ms)
+                if (
+                    cache_key_ is not None
+                    and self._cache_on(req, sel)
+                    and (req.cache_check is None or req.cache_check(result.text))
+                ):
+                    await self._to_cache(cache_key_, result)
                 return result
             failed.append((ep.id, last_error))
             await self.health.unhealthy(ep.id, last_error)
             health[ep.id] = HealthState("unhealthy", None)  # skip it for the rest of this request too
+
+    # ------------------------------------------------------------ response cache (ADR 0010)
+    def _cache_on(self, req: LlmRequest, sel: Selection) -> bool:
+        return (
+            req.cacheable
+            and self.response_cache is not None
+            and self.response_cache_ttl_s > 0
+            and not sel.endpoint.is_fake
+            and not req.tools
+        )
+
+    def _from_cache(self, sel: Selection, req: LlmRequest, hit: dict[str, Any]) -> LlmResult | None:
+        try:
+            text = str(hit["text"])
+            assistant = dict(hit["assistant_message"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        zero = Decimal(0)
+        log.info("llm.cache_hit", role=req.role, model=sel.model_key)
+        return LlmResult(
+            role=req.role,
+            model_key=sel.model_key,
+            endpoint_id=sel.endpoint.id,
+            tier=sel.model.tier,
+            display_name=sel.model.display_name,
+            text=text,
+            tool_calls=[],
+            assistant_message=assistant,
+            finish_reason="stop",
+            usage=TokenUsage(),
+            costs=Costs(zero, zero, zero),
+            latency_ms=0,
+            ttft_ms=None,
+            attempts=0,
+            warning=sel.warning,
+            cached=True,
+        )
+
+    async def _to_cache(self, key: str, result: LlmResult) -> None:
+        # Only complete answers: a reply cut off at the token limit, or with tool calls, is not stored.
+        if result.finish_reason != "stop" or result.tool_calls or not result.text.strip():
+            return
+        assistant = {k: v for k, v in result.assistant_message.items() if k in {"role", "content"}}
+        await self.response_cache.set(  # type: ignore[union-attr]
+            key, {"text": result.text, "assistant_message": assistant}, self.response_cache_ttl_s
+        )
 
     async def test_endpoint(self, endpoint_id: str) -> LlmResult:
         """Models page "Test connection": one tiny request to one endpoint, no retries or fallback (about 10 tokens
         out). Health is updated with the result. Raises LlmError when the endpoint has no key or the call fails."""
         key, model, ep = self.registry.endpoint(endpoint_id)
         if not self.registry.has_key(ep):
-            raise LlmError("no_key", f"{ep.key_env} is not set in .env")
+            raise LlmError("no_key", f"{self.registry.missing_env(ep)} is not set in .env")
         sel = Selection("small", "test", key, model, ep)
         req = LlmRequest(
             role="small",
@@ -407,10 +630,38 @@ class ModelClient:
         await self.health.ok(ep.id, result.latency_ms)
         return result
 
-    async def _call_once(self, sel: Selection, req: LlmRequest, on_delta: OnDelta | None) -> LlmResult:
+    # ------------------------------------------------------------ spare keys (ADR 0017)
+    async def _take_key(self, ep: Endpoint) -> str | None:
+        """The key for the next call: the first key that is not resting and has room in its rpm budget, main key
+        first, so a spare key is used only when needed. With one key: wait for its budget, as before."""
+        names = self.registry.key_envs(ep)
+        if len(names) <= 1:
+            await self.bucket.acquire(ep.id, ep.rpm)
+            return names[0] if names else None
+        now = time.monotonic()
+        ready = [n for n in names if self._key_rest.get((ep.id, n), 0.0) <= now] or names
+        for name in ready:
+            if await self.bucket.try_acquire(key_bucket(ep, name), ep.rpm) <= 0:
+                return name
+        await self.bucket.acquire(key_bucket(ep, ready[0]), ep.rpm)
+        return ready[0]
+
+    def _rest_key(self, ep: Endpoint, key_env: str, root: BaseException, error: str) -> bool:
+        """Rest a key the host refused; True when another key of the endpoint is ready to take the call."""
+        rest_s = key_rest_s(root, error)
+        names = self.registry.key_envs(ep)
+        if rest_s is None or len(names) < 2:
+            return False
+        now = time.monotonic()
+        self._key_rest[(ep.id, key_env)] = now + rest_s
+        return any(self._key_rest.get((ep.id, n), 0.0) <= now for n in names if n != key_env)
+
+    async def _call_once(
+        self, sel: Selection, req: LlmRequest, on_delta: OnDelta | None, key_env: str | None = None
+    ) -> LlmResult:
         if sel.endpoint.is_fake:
             return await self._call_fake(sel, req, on_delta)
-        return await self._call_live(sel, req, on_delta)
+        return await self._call_live(sel, req, on_delta, key_env)
 
     def _result(
         self,
@@ -448,7 +699,7 @@ class ModelClient:
             role=req.role,
             messages=req.messages,
             tools=req.tools,
-            cache_mode=sel.model.supports.prompt_cache,
+            cache_mode=cache_mode(sel.model, sel.endpoint),
             run_key=req.run_key,
         )
         if resp.error:
@@ -485,17 +736,20 @@ class ModelClient:
             ttft=ttft,
         )
 
-    def request_kwargs(self, sel: Selection, req: LlmRequest) -> dict[str, Any]:
-        """The LiteLLM call for a live endpoint (also used by tests to check the cache prefix bytes)."""
+    def request_kwargs(self, sel: Selection, req: LlmRequest, key_env: str | None = None) -> dict[str, Any]:
+        """The LiteLLM call for a live endpoint (also used by tests to check the cache prefix bytes). `key_env`:
+        which of the endpoint's keys to send (default: its first key that is set)."""
         model, ep = sel.model, sel.endpoint
-        messages = prepare_messages(req.messages, explicit_cache=model.supports.prompt_cache == "explicit")
+        messages = prepare_messages(req.messages, explicit_cache=cache_mode(model, ep) == "explicit")
+        limit = self.registry.role_limit(req.role)
+        role_max = limit.max_output_tokens if limit else None
         kwargs: dict[str, Any] = {
             "model": ep.litellm_model,
             "messages": messages,
             "stream": True,
             "stream_options": {"include_usage": True},
-            "max_tokens": min(req.max_tokens or model.max_output, model.max_output),
-            "timeout": REQUEST_TIMEOUT_S,
+            "max_tokens": min(req.max_tokens or role_max or model.max_output, model.max_output),
+            "timeout": req.timeout_s or REQUEST_TIMEOUT_S,
             "num_retries": 0,  # LiteLLM's own retry wrapper: off, this client retries
         }
         if ep.provider in OPENAI_SDK_PROVIDERS:
@@ -503,34 +757,55 @@ class ModelClient:
             # max_retries on to the SDK client when it is an allowed param (checked with LiteLLM 1.112.2).
             kwargs["max_retries"] = 0
             kwargs["allowed_openai_params"] = ["max_retries"]
-        key = self.registry.key_for(ep)
+        key = self.registry.key_for(ep, key_env) or self.registry.key_for(ep)
         if key:
             kwargs["api_key"] = key
-        if ep.api_base:
-            kwargs["api_base"] = ep.api_base
+        api_base = self.registry.api_base_for(ep)
+        if api_base:
+            kwargs["api_base"] = api_base
         tools = sort_tools(req.tools)
         if tools:
             kwargs["tools"] = tools
             kwargs["tool_choice"] = "auto"
         if ep.extra_body:
             kwargs["extra_body"] = ep.extra_body
+        if limit and limit.reasoning_effort and model.supports.reasoning_effort:
+            kwargs["reasoning_effort"] = limit.reasoning_effort  # an endpoint's own params (below) still win
+        if limit and not limit.thinking and ep.no_thinking_params:
+            # ADR 0013: tiny jobs need no hidden reasoning. extra_body is merged with the endpoint's own.
+            for k, v in ep.no_thinking_params.items():
+                if k == "extra_body" and isinstance(v, dict):
+                    kwargs["extra_body"] = {**kwargs.get("extra_body", {}), **v}
+                else:
+                    kwargs[k] = v
         if ep.params:
             kwargs.update(ep.params)
         return kwargs
 
-    async def _call_live(self, sel: Selection, req: LlmRequest, on_delta: OnDelta | None) -> LlmResult:
+    async def _call_live(
+        self, sel: Selection, req: LlmRequest, on_delta: OnDelta | None, key_env: str | None = None
+    ) -> LlmResult:
         import litellm
 
         model, ep = sel.model, sel.endpoint
-        kwargs = self.request_kwargs(sel, req)
+        kwargs = self.request_kwargs(sel, req, key_env)
         messages = kwargs["messages"]
 
         started = time.monotonic()
         ttft: float | None = None
         chunks: list[Any] = []
         pieces: list[str] = []
-        stream = await litellm.acompletion(**kwargs)
-        async for chunk in stream:  # type: ignore[union-attr,unused-ignore]
+        limit_s = first_chunk_limit(model)
+        first_s: float | None = None
+        if limit_s is None:
+            stream = await litellm.acompletion(**kwargs)
+        else:
+            try:
+                stream = await asyncio.wait_for(litellm.acompletion(**kwargs), limit_s)
+            except TimeoutError as exc:
+                raise StalledEndpoint(f"no response within {limit_s:.0f} s") from exc
+            first_s = max(1.0, limit_s - (time.monotonic() - started))
+        async for chunk in iter_with_idle_limit(stream, STREAM_IDLE_TIMEOUT_S, first_s=first_s):
             chunks.append(chunk)
             choices = getattr(chunk, "choices", None) or []
             delta = getattr(choices[0], "delta", None) if choices else None

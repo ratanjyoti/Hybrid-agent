@@ -405,3 +405,244 @@ async def test_fake_resilience_script_retry_parse_error_and_fallback() -> None:
     res2 = await client.complete(LlmRequest(role="frontier_executor", messages=msgs, run_key="r2"))
     assert res2.model_key == "fake-open" and res2.warning
     assert health.states["fake-frontier"].status == "unhealthy"
+
+
+@respx.mock
+async def test_quick_call_timeout_moves_to_the_next_endpoint() -> None:
+    """A utility call with timeout_s: a stalled endpoint is parked at once (no retries), the next one answers."""
+    import asyncio
+
+    usage = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+
+    async def stall(_request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(30)
+        return httpx.Response(500)
+
+    respx.post(DEEPINFRA_URL).mock(side_effect=stall)
+    respx.post(OPENROUTER_URL).mock(
+        return_value=stream_response(openai_stream("deepseek/deepseek-v4.1-flash", usage))
+    )
+    client, health, sleeps = client_for({"DEEPINFRA_API_KEY": "di-test", "OPENROUTER_API_KEY": "or-test"})
+    started = asyncio.get_running_loop().time()
+    res = await client.complete(LlmRequest(role="open_executor", messages=MESSAGES, timeout_s=0.5))
+    assert asyncio.get_running_loop().time() - started < 10
+    assert res.endpoint_id == "openrouter-deepseek-v4.1-flash"
+    assert [eid for eid, _ in res.failed_endpoints] == ["deepinfra-deepseek-v4.1-flash"]
+    assert health.states["deepinfra-deepseek-v4.1-flash"].status == "unhealthy"
+    assert sleeps == []  # a timeout on a quick call is not retried on the same endpoint
+
+
+@respx.mock
+async def test_thinking_binding_error_retries_without_thinking_blocks() -> None:
+    """Claude 5.5 rejects a thinking block whose earlier history changed (masking edits old tool results). The client
+    retries once with no thinking blocks, which is a valid history."""
+    error = (
+        "messages.1.content.0: Invalid `signature` in `thinking` block. The block is bound to a different "
+        'conversation. Remove the block, or set `thinking.block_binding.prefix_mismatch_behavior` to "drop_block".'
+    )
+    route = respx.post(ANTHROPIC_URL).mock(
+        side_effect=[
+            httpx.Response(
+                400, json={"type": "error", "error": {"type": "invalid_request_error", "message": error}}
+            ),
+            stream_response(ANTHROPIC_STREAM),
+        ]
+    )
+    client, health, sleeps = client_for({"ANTHROPIC_API_KEY": "sk-ant-test"})
+    thinking = [{"type": "thinking", "thinking": "", "signature": "sig-1"}]
+    messages = [
+        *MESSAGES,
+        {
+            "role": "assistant",
+            "content": None,
+            "thinking_blocks": thinking,
+            "tool_calls": [
+                {"id": "toolu_00", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}
+            ],
+        },
+        {"role": "tool", "tool_call_id": "toolu_00", "content": "[masked: 120 lines]"},
+    ]
+    res = await client.complete(LlmRequest(role="frontier_executor", messages=messages, tools=TOOLS))
+    assert res.text == "Reading the file."
+    first, second = (json.loads(c.request.content) for c in route.calls)
+    assert '"thinking"' in json.dumps(first["messages"]) and "sig-1" in json.dumps(first["messages"])
+    assert "sig-1" not in json.dumps(second["messages"])
+    assert sleeps == [] and health.states["anthropic-sonnet-5-5"].status == "ok"
+    assert messages[3]["thinking_blocks"] == thinking  # the caller's history is not changed
+
+
+@respx.mock
+async def test_agent_step_moves_on_from_a_stalled_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An agent step (no timeout_s) on a host that never sends a byte moves to the next endpoint after
+    FIRST_CHUNK_TIMEOUT_S, instead of waiting REQUEST_TIMEOUT_S on each of its retries."""
+    import asyncio
+
+    import app.llm.client as client_module
+
+    monkeypatch.setattr(client_module, "FIRST_CHUNK_TIMEOUT_S", 0.5)
+    usage = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+
+    async def stall(_request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(30)
+        return httpx.Response(500)
+
+    respx.post(DEEPINFRA_URL).mock(side_effect=stall)
+    respx.post(OPENROUTER_URL).mock(
+        return_value=stream_response(openai_stream("deepseek/deepseek-v4.1-flash", usage))
+    )
+    client, health, sleeps = client_for({"DEEPINFRA_API_KEY": "di-test", "OPENROUTER_API_KEY": "or-test"})
+    started = asyncio.get_running_loop().time()
+    res = await client.complete(LlmRequest(role="open_executor", messages=MESSAGES, tools=TOOLS))
+    assert asyncio.get_running_loop().time() - started < 10
+    assert res.endpoint_id == "openrouter-deepseek-v4.1-flash"
+    assert [eid for eid, _ in res.failed_endpoints] == ["deepinfra-deepseek-v4.1-flash"]
+    assert "StalledEndpoint" in res.failed_endpoints[0][1]
+    assert health.states["deepinfra-deepseek-v4.1-flash"].status == "unhealthy"
+    assert sleeps == []
+
+
+@pytest.mark.parametrize(
+    ("model", "limited"),
+    [
+        ("glm-5.3-flash", True),  # the NIM model that stalled live
+        ("kimi-k3.1-pro", True),  # streams its reasoning, so the first chunk comes early
+        ("gpt-5.5", False),  # sends nothing while it reasons (Chat Completions)
+        ("gemini-3.5-flash", False),
+        ("claude-sonnet-5-5", False),  # thinking is on by default
+    ],
+)
+def test_first_chunk_limit_spares_models_that_reason_silently(model: str, limited: bool) -> None:
+    """ADR 0015 D2 limits the wait for a first chunk, but not for models that may think for minutes first
+    (ADR 0011 point 5)."""
+    from app.llm.client import FIRST_CHUNK_TIMEOUT_S, first_chunk_limit
+
+    client, _, _ = client_for({})
+    assert first_chunk_limit(client.registry.model(model)) == (FIRST_CHUNK_TIMEOUT_S if limited else None)
+
+
+@respx.mock
+async def test_a_reasoning_model_may_think_past_the_first_chunk_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Claude sends its first chunk after the first-chunk limit: the call waits for it instead of moving on."""
+    import asyncio
+
+    import app.llm.client as client_module
+
+    monkeypatch.setattr(client_module, "FIRST_CHUNK_TIMEOUT_S", 0.2)
+
+    async def think(_request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(0.8)
+        return stream_response(ANTHROPIC_STREAM)
+
+    respx.post(ANTHROPIC_URL).mock(side_effect=think)
+    client, _, sleeps = client_for({"ANTHROPIC_API_KEY": "sk-ant-test"})
+    res = await client.complete(LlmRequest(role="frontier_executor", messages=MESSAGES, tools=TOOLS))
+    assert res.text == "Reading the file."
+    assert res.failed_endpoints == []
+    assert sleeps == []
+
+
+# ---------------------------------------------------------------- spare keys (ADR 0017)
+NIM_OK = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+TWO_KEYS = {"NVIDIA_API_KEY": "nvapi-one", "NVIDIA_API_KEY_2": "nvapi-two"}
+
+
+def _keys_used(route: respx.Route) -> list[str]:
+    return [c.request.headers["authorization"].removeprefix("Bearer ") for c in route.calls]
+
+
+@respx.mock
+async def test_a_429_moves_to_the_spare_key_at_once() -> None:
+    route = respx.post(NIM_URL).mock(
+        side_effect=[
+            httpx.Response(429, json={"error": {"message": "slow down"}}),
+            stream_response(openai_stream("minimaxai/minimax-m3.1-flash", NIM_OK)),
+        ]
+    )
+    client, health, sleeps = client_for(TWO_KEYS)
+    res = await client.complete(LlmRequest(role="open_executor", messages=MESSAGES))
+    assert res.endpoint_id == "nim-minimax-m3.1-flash" and res.attempts == 2
+    assert _keys_used(route) == ["nvapi-one", "nvapi-two"]
+    assert sleeps == []  # no backoff: the other key had nothing to wait for
+    assert health.states["nim-minimax-m3.1-flash"].status == "ok"
+
+
+@respx.mock
+async def test_a_rejected_key_rests_and_the_next_call_starts_on_the_spare() -> None:
+    route = respx.post(NIM_URL).mock(
+        side_effect=[
+            httpx.Response(401, json={"error": {"message": "bad key"}}),
+            stream_response(openai_stream("minimaxai/minimax-m3.1-flash", NIM_OK)),
+            stream_response(openai_stream("minimaxai/minimax-m3.1-flash", NIM_OK)),
+        ]
+    )
+    client, health, _ = client_for(TWO_KEYS)
+    await client.complete(LlmRequest(role="open_executor", messages=MESSAGES))
+    await client.complete(LlmRequest(role="open_executor", messages=MESSAGES))
+    assert _keys_used(route) == ["nvapi-one", "nvapi-two", "nvapi-two"]
+    assert health.states["nim-minimax-m3.1-flash"].status == "ok"  # the endpoint itself is fine
+
+
+@respx.mock
+async def test_a_server_error_stays_on_the_same_key() -> None:
+    # A 503 is the model's or the host's: another key of the same host would not help.
+    route = respx.post(NIM_URL).mock(
+        side_effect=[
+            httpx.Response(503, json={"error": {"message": "busy"}}),
+            stream_response(openai_stream("minimaxai/minimax-m3.1-flash", NIM_OK)),
+        ]
+    )
+    client, _h, sleeps = client_for(TWO_KEYS)
+    await client.complete(LlmRequest(role="open_executor", messages=MESSAGES))
+    assert _keys_used(route) == ["nvapi-one", "nvapi-one"] and len(sleeps) == 1
+
+
+class _MainKeyBusy:
+    """The main key's rpm budget is used up; the spare key's is not."""
+
+    async def try_acquire(self, endpoint_id: str, rpm: int) -> float:
+        return 5.0 if endpoint_id == "nim-minimax-m3.1-flash" else 0.0
+
+    async def acquire(self, endpoint_id: str, rpm: int, timeout_s: float = 120.0) -> float:
+        raise AssertionError("no key should have to wait")
+
+
+@respx.mock
+async def test_the_spare_key_takes_calls_when_the_main_keys_budget_is_used() -> None:
+    route = respx.post(NIM_URL).mock(
+        return_value=stream_response(openai_stream("minimaxai/minimax-m3.1-flash", NIM_OK))
+    )
+    client, _h, _ = client_for(TWO_KEYS)
+    client.bucket = _MainKeyBusy()  # type: ignore[assignment]
+    await client.complete(LlmRequest(role="open_executor", messages=MESSAGES))
+    assert _keys_used(route) == ["nvapi-two"]
+
+
+@respx.mock
+async def test_a_spare_key_alone_is_enough() -> None:
+    route = respx.post(NIM_URL).mock(
+        return_value=stream_response(openai_stream("minimaxai/minimax-m3.1-flash", NIM_OK))
+    )
+    client, _h, _ = client_for({"NVIDIA_API_KEY_3": "nvapi-three"})
+    res = await client.complete(LlmRequest(role="open_executor", messages=MESSAGES))
+    assert res.endpoint_id == "nim-minimax-m3.1-flash"
+    assert _keys_used(route) == ["nvapi-three"]
+
+
+@pytest.mark.parametrize(
+    "keys",
+    [
+        {"spare_key_envs": ["NVIDIA_API_KEY_2"]},  # spare keys need a main key
+        {"key_env": "NVIDIA_API_KEY", "spare_key_envs": ["NVIDIA_API_KEY"]},  # the same key twice
+        {"key_env": "NVIDIA_API_KEY", "spare_key_envs": [""]},
+    ],
+)
+def test_bad_spare_key_lists_are_refused(keys: dict[str, Any]) -> None:
+    from pydantic import ValidationError
+
+    from app.registry.schema import Endpoint
+
+    price = {"input": 0, "cache_read": 0, "cache_write": 0, "output": 0}
+    with pytest.raises(ValidationError):
+        Endpoint.model_validate({"id": "nim-x", "litellm_model": "nvidia_nim/x/y", "price": price, **keys})
