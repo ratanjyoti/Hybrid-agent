@@ -10,23 +10,28 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
-from app.agent.context import ProjectContextCache, TaskBrief, build_messages, task_message
+from app.agent.context import PREFIX_PARTS, ProjectContextCache, TaskBrief, build_messages, task_message
 from app.agent.loop import LoopDeps, Outcome, OutcomeKind, RunState, executor_loop
 from app.agent.schemas import Handoff
 from app.agent.store import DbRunStore
+from app.agent.taskpack import build_task_pack, focus_files
 from app.agent.tools.runtime import ApprovalHook, ToolContext, ToolResult, ToolRuntime
 from app.agent.tools.specs import EXECUTOR_ROLES, tool_names, tools_for
 from app.core.logging import get_logger
 from app.events.writer import EventSink
 from app.llm.client import ModelClient
 from app.registry.registry import NoModelAvailable
-from app.registry.schema import Budget, RoutingDefaults
+from app.registry.schema import Budget, RoutingDefaults, cache_mode
 from app.sandbox.detect import VerifyConfig
 from app.sandbox.manager import SandboxManager
 
 log = get_logger(__name__)
 
 _CONTEXT_CACHE = ProjectContextCache()
+DEFAULT_CONTEXT_CACHE = _CONTEXT_CACHE  # also read by the advisor call (ADR 0013)
+# ADR 0014: the planner keeps its newest 5 tool results whole (executors keep `mask_keep_results`, 3): it reads to
+# compare files, and it writes notes before older results are hidden.
+PLANNER_KEEP_RESULTS = 5
 
 
 @dataclass
@@ -43,6 +48,20 @@ class ExecutorJob:
     kind: str = "executor"
     rule_id: str | None = None
     reason: str | None = None
+    # Models this run must not use: ones that already failed this task (E7 switch) or this planning step. The 5-minute
+    # unhealthy mark alone is not enough: a slow failure can outlast it, and a model that sent bad tool calls is healthy.
+    avoid_models: tuple[str, ...] = ()
+
+
+def avoided_endpoints(client: ModelClient, models: tuple[str, ...]) -> list[str]:
+    """Endpoint ids of `models` (unknown keys are ignored), for the registry's `exclude`."""
+    out: list[str] = []
+    for key in models:
+        try:
+            out.extend(ep.id for ep in client.registry.model(key).endpoints)
+        except KeyError:
+            continue
+    return out
 
 
 @dataclass
@@ -101,6 +120,16 @@ class ActiveRun:
         self.state.messages.append({"role": "user", "content": text})
         self.state.nudged = False
 
+    def restart(self, note: str) -> None:
+        """Fresh retry (ADR 0013, L3): keep the prefix (system, project context, task) and replace the conversation
+        with one short note, so a retry no longer pays for the whole earlier conversation on every step."""
+        self.state.messages = [*self.state.messages[:PREFIX_PARTS], {"role": "user", "content": note}]
+        self.state.nudged = False
+        self.state.compacted = False
+        self.state.context_tokens = self.state.estimator.messages(
+            self.state.messages, self.state.tools or None
+        )
+
     async def close(self, outcome: Outcome) -> RunReport:
         if not self.closed:
             self.closed = True
@@ -138,10 +167,17 @@ async def start_run(
 ) -> ActiveRun | RunReport:
     """Pick the model, create the run, build the message layout. A RunReport means no model was available."""
     try:
-        selection = client.registry.select(job.role, job.profile, health=await client.health.load())
+        selection = client.registry.select(
+            job.role,
+            job.profile,
+            health=await client.health.load(),
+            exclude=avoided_endpoints(client, job.avoid_models),
+        )
     except NoModelAvailable:
         message = (
-            f"No model is available for the {job.role} role. Add an API key in .env (see the Models page)."
+            f"No other model is available for the {job.role} role ({', '.join(job.avoid_models)} already failed)."
+            if job.avoid_models
+            else f"No model is available for the {job.role} role. Add an API key in .env (see the Models page)."
         )
         await events.emit("error", {"code": "no_model_available", "message": message, "retryable": False})
         return RunReport(
@@ -188,20 +224,17 @@ async def start_run(
         effective_window=selection.model.effective_window,
         budget=job.budget,
         messages=[],
-        tools=tools_for(work_role),
+        tools=tools_for(work_role, todo=job.task.todo),
         profile=job.profile,
         stream_text=job.kind != "planner",
+        caches=cache_mode(selection.model, selection.endpoint) != "none",
+        # ADR 0014: the planner's old reads are hidden too (it keeps more of them and writes notes), and near its
+        # budget it is asked for the plan instead of being stopped with none.
+        mask_keep=PLANNER_KEEP_RESULTS if job.kind == "planner" else None,
+        wrap_up=job.kind == "planner",
     )
     active = ActiveRun(job, run.id, state, None, store, events, selection.model.display_name)
     try:
-        cache = context_cache or _CONTEXT_CACHE
-        project_context = await cache.get(sandbox.manager, sandbox.container, sandbox.root, sandbox.verify)
-        state.messages = build_messages(
-            work_role,
-            project_context,
-            task_message(job.task, job.plan_excerpt, job.handoff),
-            system_extra=system_extra,
-        )
 
         async def on_result(step: int, result: ToolResult) -> None:
             await store.record_tool(run.id, step, result)
@@ -220,8 +253,24 @@ async def start_run(
                 priority_files=list(job.task.files_hint),
                 on_result=on_result,
             ),
-            allowed=tool_names(work_role),
+            allowed=tool_names(work_role, todo=job.task.todo),
         )
+        focus: list[str] = []
+        if job.kind == "planner":
+            # ADR 0014: the planner's repo map (and its repo_map tool) lists the files that match the request first.
+            focus = await focus_files(runtime, job.task)
+            runtime.ctx.priority_files = focus
+        cache = context_cache or _CONTEXT_CACHE
+        project_context = await cache.get(
+            sandbox.manager, sandbox.container, sandbox.root, sandbox.verify, priority=focus
+        )
+        text = task_message(job.task, job.plan_excerpt, job.handoff)
+        state.messages = build_messages(work_role, project_context, text, system_extra=system_extra)
+        if job.kind in {"executor", "planner"} and work_role != "ask":
+            # ADR 0013: the task's files are loaded by code, not by read steps.
+            pack = await build_task_pack(runtime, job.task, located=focus or None)
+            if pack:
+                state.messages.append({"role": "user", "content": pack})
         active.deps = LoopDeps(client, runtime, events, store, cancel, defaults)
     except Exception as exc:
         log.exception("run.start_failed", run_id=run.id)

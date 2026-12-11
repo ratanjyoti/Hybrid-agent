@@ -10,13 +10,15 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import math
 from collections.abc import Coroutine
 from dataclasses import dataclass, field
 from decimal import Decimal
 from enum import StrEnum
 from typing import Any, Protocol
 
-from app.agent.compaction import compact, estimate_tokens
+from app.agent.compaction import compact, mask_old_results
+from app.agent.context import with_rolling_cache
 from app.agent.loopdetect import LoopDetector
 from app.agent.schemas import FinishArgs
 from app.agent.tools.runtime import ToolResult, ToolRuntime
@@ -25,11 +27,31 @@ from app.core.logging import get_logger
 from app.events.writer import Coalescer, EventSink
 from app.llm.budget import BudgetReached
 from app.llm.client import LlmError, LlmRequest, LlmResult, ModelClient
+from app.llm.tokens import TokenEstimator, count_messages
+from app.llm.usage import TokenUsage
 from app.registry.schema import Budget, RoutingDefaults
 
 log = get_logger(__name__)
 
 NUDGE = "Continue with tools, or call finish()."
+
+# ADR 0014: a cache read costs about a tenth of fresh input at every provider in the registry (Anthropic, OpenAI,
+# DeepSeek), so the run's token budget counts it at that weight. Endpoints without a cache report no cache reads.
+CACHE_READ_WEIGHT = 0.1
+# ADR 0014: a run whose product is its final answer (the planner) is told to answer before a run budget stops it,
+# instead of being stopped with nothing.
+WRAP_UP_AT = Decimal("0.70")  # share of the run's token or cost budget
+WRAP_UP_CALLS = 3  # model calls allowed after the note: the answer, one stray tool call, one schema repair
+WRAP_UP = (
+    "Stop reading now: this run's budget is almost used up. Do not call any more tools. Give your final answer from "
+    "what you have found so far, in the format you were asked for."
+)
+NOT_RUN = "Not run: reading has stopped because the run budget is almost used up. Give your final answer now."
+
+
+def budget_tokens(usage: TokenUsage) -> int:
+    """The prompt tokens a call adds to the run's token budget: cache reads at their price weight (ADR 0014)."""
+    return usage.input_uncached + usage.cache_write + math.ceil(usage.cache_read * CACHE_READ_WEIGHT)
 
 
 class OutcomeKind(StrEnum):
@@ -73,10 +95,19 @@ class RunState:
     compacted: bool = False
     nudged: bool = False
     context_tokens: int = 0
+    estimator: TokenEstimator = field(default_factory=TokenEstimator)  # corrected by each call's usage
     parse_errors: list[tuple[int, int]] = field(default_factory=list)  # (step, errors)
     last_tests: str | None = None
     final_text: str = ""
     stream_text: bool = True  # False for planner runs: their JSON goes to the plan card, not the transcript
+    # ADR 0013
+    caches: bool = True  # the run's endpoint caches a repeated prefix (measured per endpoint, `cache_mode`)
+    mask: bool = True  # hide old tool results
+    mask_keep: int | None = None  # results kept whole; None: `mask_keep_results` (the planner keeps more)
+    input_tokens: int = 0  # this run's prompt tokens, cache reads weighted, for `budget.max_input_tokens`
+    # ADR 0014
+    wrap_up: bool = False  # near a run budget, ask for the final answer instead of stopping (planner runs)
+    wrapped_at: int | None = None  # the step at which the wrap-up note was sent
 
 
 class RunStore(Protocol):
@@ -130,6 +161,34 @@ def _parse_error_limit(state: RunState, defaults: RoutingDefaults) -> bool:
     return recent >= window.errors
 
 
+def _near_budget(state: RunState) -> bool:
+    """True when the next call is the last one the run budget allows, or 70 % of its tokens or cost is used."""
+    b = state.budget
+    if state.steps >= b.max_steps - 1:
+        return True
+    if b.max_usd > 0 and state.cost_usd >= b.max_usd * WRAP_UP_AT:
+        return True
+    return b.max_input_tokens is not None and state.input_tokens >= b.max_input_tokens * WRAP_UP_AT
+
+
+def _budget_spent(state: RunState) -> str | None:
+    """Why the run budget stops this run, or None. After the wrap-up note only WRAP_UP_CALLS more calls count: the
+    answer is worth more than the overshoot, and the session, task and month budgets still apply."""
+    b = state.budget
+    if state.wrapped_at is not None:
+        if state.steps - state.wrapped_at >= WRAP_UP_CALLS:
+            return f"no final answer within {WRAP_UP_CALLS} calls after the wrap-up note"
+        return None
+    if state.steps >= b.max_steps:
+        return f"step budget of {b.max_steps} reached"
+    if state.cost_usd >= b.max_usd:
+        return f"run cost budget of ${b.max_usd} reached"
+    if b.max_input_tokens and state.input_tokens >= b.max_input_tokens:
+        # Free endpoints cost USD 0, so the cost budget above never stops them (ADR 0013).
+        return f"run token budget of {b.max_input_tokens:,} input tokens reached"
+    return None
+
+
 async def _record(deps: LoopDeps, state: RunState, result: LlmResult) -> None:
     session_cost, est_frontier = await deps.store.record_call(state, result)
     state.cost_usd += result.costs.cost_usd
@@ -152,7 +211,7 @@ async def _compact(state: RunState, deps: LoopDeps) -> bool:
         return False
     state.messages, result = done
     await _record(deps, state, result)
-    state.context_tokens = estimate_tokens(state.messages)
+    state.context_tokens = state.estimator.messages(state.messages, state.tools or None)
     log.info("run.compacted", run_id=state.run_id, tokens=state.context_tokens)
     return True
 
@@ -162,13 +221,18 @@ async def executor_loop(state: RunState, deps: LoopDeps) -> Outcome:
     detector = LoopDetector(defaults.loop_repeat_threshold, defaults.no_progress_steps)
     marker = await deps.runtime.progress_marker()
     if not state.context_tokens:
-        state.context_tokens = estimate_tokens(state.messages)
+        state.context_tokens = state.estimator.messages(state.messages, state.tools or None)
 
-    while state.steps < state.budget.max_steps:
+    while True:
         if deps.cancel.is_set():
             return Outcome(OutcomeKind.CANCELLED, reason="stopped by the user")
-        if state.cost_usd >= state.budget.max_usd:
-            return Outcome(OutcomeKind.BUDGET, reason=f"run cost budget of ${state.budget.max_usd} reached")
+        if state.wrap_up and state.wrapped_at is None and _near_budget(state):
+            state.wrapped_at = state.steps
+            state.messages.append({"role": "user", "content": WRAP_UP})
+            log.info("run.wrap_up", run_id=state.run_id, steps=state.steps, input_tokens=state.input_tokens)
+        spent = _budget_spent(state)
+        if spent is not None:
+            return Outcome(OutcomeKind.BUDGET, reason=spent)
         reached = await deps.store.check_budgets(state)
         if reached is not None:
             await _emit_error(
@@ -193,6 +257,13 @@ async def executor_loop(state: RunState, deps: LoopDeps) -> Outcome:
             if state.context_tokens > state.effective_window * defaults.escalate_context_at:
                 return Outcome(OutcomeKind.CONTEXT, reason="context too large after compaction")
 
+        if state.mask and mask_old_results(
+            state.messages,
+            defaults.mask_keep_results if state.mask_keep is None else state.mask_keep,
+            defaults.mask_batch_cached if state.caches else 1,
+        ):
+            state.context_tokens = state.estimator.messages(state.messages, state.tools or None)
+
         message_id = new_id()
 
         async def _delta(text: str, _mid: str = message_id) -> None:
@@ -203,12 +274,13 @@ async def executor_loop(state: RunState, deps: LoopDeps) -> Outcome:
         deltas = Coalescer(_delta)
         request = LlmRequest(
             role=state.role,
-            messages=state.messages,
+            messages=with_rolling_cache(state.messages),
             tools=state.tools or None,
             profile=state.profile,
             pin_model=state.model_key,
             run_key=state.run_id,
         )
+        sent_estimate = count_messages(state.messages, state.tools or None)
         try:
             on_delta = deltas.add if state.stream_text else None
             result = await cancellable(deps.client.complete(request, on_delta=on_delta), deps.cancel)
@@ -230,7 +302,9 @@ async def executor_loop(state: RunState, deps: LoopDeps) -> Outcome:
         await deltas.flush()
 
         state.steps += 1
+        state.input_tokens += budget_tokens(result.usage)
         await _record(deps, state, result)
+        state.estimator.observe(sent_estimate, result.usage.prompt_total)
         state.context_tokens = result.usage.prompt_total + result.usage.output_total
         state.messages.append(result.assistant_message)
         text = result.text.strip()
@@ -255,9 +329,17 @@ async def executor_loop(state: RunState, deps: LoopDeps) -> Outcome:
             state.messages.append({"role": "user", "content": NUDGE})
             continue
 
+        if state.wrapped_at is not None:
+            # After the wrap-up note nothing more is read: each call gets a short refusal, and the next call is
+            # asked for the answer again (at most WRAP_UP_CALLS in all).
+            state.messages.extend(
+                ToolResult(c.id, c.name, c.args, "denied", NOT_RUN).message() for c in result.tool_calls
+            )
+            continue
+
         results: list[ToolResult] = await deps.runtime.execute(result.tool_calls, state.steps)
         state.messages.extend(r.message() for r in results)
-        state.context_tokens += sum(len(r.content) for r in results) // 4
+        state.context_tokens += sum(state.estimator.text(r.content) for r in results)
 
         if deps.cancel.is_set() or any(r.status == "cancelled" for r in results):
             return Outcome(OutcomeKind.CANCELLED, reason="stopped by the user")
@@ -291,5 +373,3 @@ async def executor_loop(state: RunState, deps: LoopDeps) -> Outcome:
         reason = detector.observe([(c.name, c.args or {}) for c in result.tool_calls], progressed)
         if reason is not None:
             return Outcome(OutcomeKind.LOOP, reason=reason)
-
-    return Outcome(OutcomeKind.BUDGET, reason=f"step budget of {state.budget.max_steps} reached")
