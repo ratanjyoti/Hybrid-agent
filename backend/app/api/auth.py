@@ -63,10 +63,17 @@ async def login(
         max_age=int(TOKEN_TTL.total_seconds()),
         httponly=True,
         samesite="lax",
-        secure=settings.COOKIE_SECURE,
+        secure=settings.COOKIE_SECURE or came_over_https(request),
         path="/",
     )
     return user_out(user, settings)
+
+
+def came_over_https(request: Request) -> bool:
+    """True when the browser reached us over HTTPS (Vercel and the tunnel, ADR 0019), so the cookie gets `Secure`
+    there while http://localhost keeps working. A forged header can only add the flag, never remove it."""
+    proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+    return request.url.scheme == "https" or proto == "https"
 
 
 @router.post("/logout", status_code=204)

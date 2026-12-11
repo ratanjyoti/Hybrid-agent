@@ -23,6 +23,7 @@ from app.api.projects import get_owned_project, not_eval
 from app.core.errors import bad_request, conflict, not_found
 from app.core.logging import get_logger
 from app.core.redis import get_redis
+from app.core.settings import get_settings
 from app.db.models import Approval, Event, Job, Message, Project, RoutingDecision, Task
 from app.db.models import Session as SessionRow
 from app.db.session import get_sessionmaker
@@ -39,6 +40,7 @@ Policy = Literal["auto", "frontier_only", "open_only"]
 ACTIVE_JOB = ("queued", "running")
 RESUMABLE = ("interrupted", "stopped", "failed")
 SSE_HEARTBEAT_S = 15.0
+LONG_POLL_QUIET_S = 0.3  # long-poll mode: end the response this long after the last event sent
 REPLAY_BATCH = 500
 TRANSCRIPT_MAX_EVENTS = 50_000
 
@@ -661,13 +663,19 @@ async def _replay(session_id: str, after: int) -> AsyncIterator[tuple[int, str, 
             return
 
 
-async def event_stream(session_id: str, after: int, heartbeat_s: float | None = None) -> AsyncIterator[str]:
+async def event_stream(
+    session_id: str, after: int, heartbeat_s: float | None = None, long_poll_s: float = 0.0
+) -> AsyncIterator[str]:
     """Replay stored events after `after`, then follow the Redis channel; fill any gap from the table.
 
     Subscribing before the replay means no event can fall between the two. Events published by several processes
     can arrive out of order; a gap (seq > last + 1) is filled from the table, where every published event already is.
+
+    With `long_poll_s` > 0 (ADR 0019) the response ends once it has sent events and the channel has been quiet for
+    LONG_POLL_QUIET_S, or after `long_poll_s` seconds; the client asks again from its last seq, so nothing is lost.
     """
     beat = heartbeat_s if heartbeat_s is not None else SSE_HEARTBEAT_S
+    deadline = time.monotonic() + long_poll_s if long_poll_s > 0 else None
     pubsub = get_redis().pubsub()
     await pubsub.subscribe(channel(session_id))
     last = after
@@ -676,10 +684,19 @@ async def event_stream(session_id: str, after: int, heartbeat_s: float | None = 
         async for seq, type_, payload in _replay(session_id, last):
             yield sse_format(seq, type_, payload)
             last = seq
+        sent = last > after
         wrote = time.monotonic()
         while True:
-            msg = await pubsub.get_message(ignore_subscribe_messages=True, timeout=beat)
+            wait = beat
+            if deadline is not None:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return
+                wait = min(wait, left, LONG_POLL_QUIET_S) if sent else min(wait, left)
+            msg = await pubsub.get_message(ignore_subscribe_messages=True, timeout=wait)
             if msg is None:  # a timeout, or the subscribe confirmation
+                if deadline is not None and sent:
+                    return
                 if time.monotonic() - wrote >= beat:
                     yield ": ping\n\n"
                     wrote = time.monotonic()
@@ -694,11 +711,11 @@ async def event_stream(session_id: str, after: int, heartbeat_s: float | None = 
             if seq > last + 1:
                 async for s, t, p in _replay(session_id, last):
                     yield sse_format(s, t, p)
-                    last = s
+                    last, sent = s, True
                 if seq <= last:
                     continue
             yield sse_format(seq, data["type"], data["payload"])
-            last, wrote = seq, time.monotonic()
+            last, wrote, sent = seq, time.monotonic(), True
     finally:
         try:
             await pubsub.unsubscribe()
@@ -726,7 +743,7 @@ async def session_events(
     sid = session.id
     await db.close()  # do not hold a pooled connection for the life of the stream
     return StreamingResponse(
-        event_stream(sid, start),
+        event_stream(sid, start, long_poll_s=get_settings().SSE_LONG_POLL_S),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache, no-transform",

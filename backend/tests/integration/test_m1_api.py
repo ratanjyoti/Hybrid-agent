@@ -31,6 +31,14 @@ async def test_login_good_and_bad(client: httpx.AsyncClient) -> None:
     assert (await client.get("/api/v1/auth/me")).status_code == 401
 
 
+async def test_cookie_secure_when_the_browser_used_https(client: httpx.AsyncClient) -> None:
+    """Plain http://localhost gets no Secure flag; a request that came over HTTPS (Vercel, the tunnel) does."""
+    r = await client.post("/api/v1/auth/login", json=LOGIN)
+    assert r.status_code == 200 and "secure" not in r.headers["set-cookie"].lower()
+    r = await client.post("/api/v1/auth/login", json=LOGIN, headers={"X-Forwarded-Proto": "https"})
+    assert r.status_code == 200 and "; secure" in r.headers["set-cookie"].lower()
+
+
 async def test_unauthenticated_is_401(client: httpx.AsyncClient) -> None:
     r = await client.get("/api/v1/projects")
     assert r.status_code == 401

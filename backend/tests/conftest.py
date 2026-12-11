@@ -34,6 +34,8 @@ os.environ["ADMIN_PASSWORD"] = "correct horse battery staple"
 os.environ["AUTH_MODE"] = "password"
 os.environ["APP_PORT"] = "3400"
 os.environ["APP_ORIGIN"] = ""
+os.environ["SSE_LONG_POLL_S"] = "0"  # one open stream; long-poll tests pass the limit themselves
+os.environ["COOKIE_SECURE"] = "false"
 os.environ["UPLOAD_DIR"] = "/tmp/ca-test-uploads"
 os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = (
     "True"  # never fetch LiteLLM's price table from the network in tests

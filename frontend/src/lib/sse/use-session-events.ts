@@ -5,7 +5,8 @@
  *
  * Streams `/api/v1/sessions/{id}/events` with fetch (so `Last-Event-ID` can be sent on reconnect), replays from seq 0
  * on page load, applies events in requestAnimationFrame batches, and reconnects with backoff 1, 2, 4, 8 ... 30 s. After
- * MAX_FAILURES failures in a row it stops and reports "lost" until `retry()` is called.
+ * MAX_FAILURES failures in a row it stops and reports "lost" until `retry()` is called. A stream the server ends
+ * cleanly (long-poll mode, ADR 0019) is asked for again after CLEAN_END_RECONNECT_MS, from the last seq.
  */
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -24,7 +25,8 @@ import { backoffMs, MAX_FAILURES, SSEParser } from "./parse";
 
 export type Connection = "connecting" | "open" | "reconnecting" | "lost";
 
-const WORKSPACE_EVENTS = new Set(["file.changed", "run.completed", "task.status", "tool.completed"]);
+const CLEAN_END_RECONNECT_MS = 250;
+const WORKSPACE_EVENTS =new Set(["file.changed", "run.completed", "task.status", "tool.completed"]);
 
 export function useSessionEvents(sessionId: string) {
   const qc = useQueryClient();
@@ -158,7 +160,9 @@ export function useSessionEvents(sessionId: string) {
         }
         clearTimeout(quiet);
         if (stopped) return;
-        throw new Error("stream closed");
+        // A clean end is not a failure: the server ends each response in long-poll mode (ADR 0019) and a proxy may
+        // close a long stream. Ask again from the last seq; the connection stays "open".
+        timer = setTimeout(connect, CLEAN_END_RECONNECT_MS);
       } catch (err) {
         if (stopped || (err instanceof DOMException && err.name === "AbortError")) return;
         failures += 1;

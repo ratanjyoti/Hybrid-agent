@@ -54,6 +54,10 @@ class Settings(BaseSettings):
     ADMIN_PASSWORD: str = ""
     LOG_LEVEL: str = "info"
     COOKIE_SECURE: bool = False
+    # Behind a proxy that holds a response until it ends (a Cloudflare quick tunnel, ADR 0019), set this above 0:
+    # each events response then ends soon after it has sent events, or after this many idle seconds, and the
+    # browser asks again from the last seq. 0 keeps one open stream.
+    SSE_LONG_POLL_S: float = Field(default=0.0, ge=0, le=90)
 
     # Data
     DATABASE_URL: str = "postgresql+asyncpg://coding_agent:coding_agent@db:5432/coding_agent"
@@ -103,13 +107,19 @@ class Settings(BaseSettings):
         return v.lower()
 
     @property
+    def app_origins(self) -> list[str]:
+        """APP_ORIGIN may list several addresses, comma-separated (ADR 0018: the local proxy and a Vercel frontend)."""
+        return [o.strip().rstrip("/") for o in self.APP_ORIGIN.split(",") if o.strip()]
+
+    @property
     def origin(self) -> str:
-        return self.APP_ORIGIN or f"http://localhost:{self.APP_PORT}"
+        origins = self.app_origins
+        return origins[0] if origins else f"http://localhost:{self.APP_PORT}"
 
     @property
     def allowed_origins(self) -> set[str]:
-        if self.APP_ORIGIN:
-            return {self.APP_ORIGIN.rstrip("/")}
+        if self.app_origins:
+            return set(self.app_origins)
         return {f"http://localhost:{self.APP_PORT}", f"http://127.0.0.1:{self.APP_PORT}"}
 
     def bind_is_loopback(self) -> bool:

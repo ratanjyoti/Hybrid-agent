@@ -59,6 +59,15 @@ def test_origin_check_custom_origin() -> None:
     assert not origin_allowed(s, "POST", "http://localhost:3400", None)
 
 
+def test_origin_check_several_origins() -> None:
+    # ADR 0018: the local proxy and a Vercel frontend, comma-separated; the first one is the app's own address.
+    s = _settings(APP_ORIGIN="http://localhost:3400, https://hybrid-agent.vercel.app/")
+    assert s.origin == "http://localhost:3400"
+    assert origin_allowed(s, "POST", "https://hybrid-agent.vercel.app", None)
+    assert origin_allowed(s, "POST", "http://localhost:3400", None)
+    assert not origin_allowed(s, "POST", "https://evil.example.com", None)
+
+
 def test_startup_refuses_auth_none_off_loopback() -> None:
     with pytest.raises(RuntimeError, match="AUTH_MODE=none"):
         _settings(AUTH_MODE="none", APP_BIND="0.0.0.0").validate_startup()
