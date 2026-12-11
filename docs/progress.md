@@ -60,6 +60,11 @@ Source of truth: `project_development_plan.md`. This log says where the build st
   - A 429, 401/403 or "no credits" moves the call to the next key at once.
   - All three keys checked live.
 
+- **Deploy: frontend on Vercel, backend on a Docker server (owner request, ADR 0018, 2026-12-11, uncommitted):**
+  - `frontend/next.config.ts` forwards `/api/*` to `BACKEND_ORIGIN`. The server uses
+    `deploy/docker-compose.server.yml` and `deploy/Caddyfile.server`. The guide is `docs/deploy.md`.
+  - Checked locally (see the log entry below). Not deployed yet: the owner needs `vercel login` and a server.
+
 - **Claude checked live (2026-12-11):** the `.env` key is now valid. Haiku, Sonnet and Opus 5.5 did a tool-call
   round trip through the app's client; the Sonnet prompt cache works. USD 0.025.
 
@@ -952,3 +957,24 @@ The owner asked for a stronger check that generated code does what the request s
   - Health, usage and the Models page stay per endpoint.
 - Tests: 8 new in `test_llm_client.py`. Spare-key behaviour is covered only by these unit tests: live run 3 hit no
   429, so it never switched keys.
+
+### 2026-12-11: Deploy setup for Vercel and a backend server (owner request, ADR 0018)
+- The owner chose a split: the frontend on Vercel, and the backend on their own Linux server with Docker.
+- Frontend:
+  - On Vercel, `/api/*` is forwarded to `BACKEND_ORIGIN`, and a missing or `http://` value fails the build.
+  - The security headers move from Caddy into Next.js, and there is no standalone output.
+- Server:
+  - `deploy/docker-compose.server.yml` publishes 80/443, serves only `/api/*` through `deploy/Caddyfile.server`
+    (automatic HTTPS, HSTS) and drops the web service.
+  - It forces `AUTH_MODE=password`, `COOKIE_SECURE=true` and `APP_ORIGIN`.
+  - `.env.example` gains `API_DOMAIN` and `ACME_EMAIL`.
+- Checked locally, in throwaway containers built from the frontend's `deps` stage (no `.next` in the project folder):
+  - the Vercel build guard fails on an `http://` backend;
+  - the Vercel-mode build works with the rewrite and without standalone output;
+  - a local build forwarding to the running API: `/api/v1/healthz` 200, `/api/v1/auth/me` 401 from the API, and
+    pages 200;
+  - frontend typecheck, lint and 31 unit tests pass;
+  - the merged server compose config is right (proxy waits for the API only, no web), and `caddy validate` passes.
+- Open (VERIFY on the first deploy): whether Vercel's proxy keeps the `Origin` header and `Set-Cookie`, whether it
+  keeps SSE open, and its upload size limit.
+- The Vercel CLI (56.5.0) is installed, but its saved token is invalid: the owner must run `vercel login`.

@@ -1,0 +1,37 @@
+# Backend server for the Vercel frontend (ADR 0018). Use on top of the main file:
+#   docker compose -f docker-compose.yml -f deploy/docker-compose.server.yml up -d --build
+# The proxy listens on 80 and 443 on every interface and serves only /api/* over HTTPS; the web service is not run.
+services:
+  proxy:
+    ports: !override
+      - "80:80"
+      - "443:443"
+    environment:
+      API_DOMAIN: ${API_DOMAIN:?set API_DOMAIN (the backend's DNS name) in .env}
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL (for the HTTPS certificate) in .env}
+    volumes: !override
+      - ./deploy/Caddyfile.server:/etc/caddy/Caddyfile:ro
+      - ca_caddy_data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://api:8000/api/v1/healthz"]
+    depends_on: !override
+      api:
+        condition: service_healthy
+
+  web:
+    profiles: ["local-web"]  # the web app runs on Vercel
+
+  api:
+    environment:
+      # Public server: password sign-in, HTTPS-only cookie. APP_ORIGIN (the Vercel address) must be set in .env.
+      AUTH_MODE: password
+      COOKIE_SECURE: "true"
+      APP_BIND: 0.0.0.0
+      APP_ORIGIN: ${APP_ORIGIN:?set APP_ORIGIN to the Vercel address, e.g. https://your-app.vercel.app}
+
+  worker:
+    environment:
+      AUTH_MODE: password
+      COOKIE_SECURE: "true"
+      APP_BIND: 0.0.0.0
+      APP_ORIGIN: ${APP_ORIGIN:?set APP_ORIGIN to the Vercel address}
