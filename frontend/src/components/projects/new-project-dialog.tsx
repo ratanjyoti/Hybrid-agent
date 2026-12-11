@@ -1,6 +1,6 @@
 "use client";
 
-import { FileArchive, GitBranch, Sparkles, Upload } from "lucide-react";
+import { FolderUp, GitBranch, Sparkles, Upload } from "lucide-react";
 import { useState, type FormEvent, type ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -11,6 +11,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { errorMessage } from "@/lib/api/client";
 import { useCreateProject, useUploadProject, type Project } from "@/lib/api/hooks";
 import { cn } from "@/lib/utils";
+import { keepPath, zipFolder } from "@/lib/zip";
 
 const MAX_ZIP_MB = 200;
 
@@ -28,7 +29,7 @@ function nameFromUrl(url: string): string {
   return last.replace(/\.git$/, "");
 }
 
-/** New project dialog (plan 7.4): Git URL, Upload zip, Empty with a template. */
+/** New project dialog (plan 7.4): a Git repository, a folder or zip (ADR 0020: a folder is zipped in the browser), or a template. */
 export function NewProjectDialog({
   open,
   onOpenChange,
@@ -45,12 +46,14 @@ export function NewProjectDialog({
   const [url, setUrl] = useState("");
   const [token, setToken] = useState("");
   const [file, setFile] = useState<File | null>(null);
+  const [folder, setFolder] = useState<{ name: string; files: File[] } | null>(null);
+  const [packing, setPacking] = useState(false);
   const [template, setTemplate] = useState<string>("fastapi");
   const [error, setError] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const create = useCreateProject();
   const upload = useUploadProject();
-  const busy = create.isPending || upload.isPending;
+  const busy = create.isPending || upload.isPending || packing;
 
   const [prevOpen, setPrevOpen] = useState(open);
   if (open !== prevOpen) {
@@ -61,15 +64,31 @@ export function NewProjectDialog({
       setUrl("");
       setToken("");
       setFile(null);
+      setFolder(null);
       setError(null);
     }
   }
+
+  const pickFolder = (list: FileList | null) => {
+    const files = Array.from(list ?? []);
+    if (!files.length) return;
+    const top = (files[0].webkitRelativePath || "").split("/")[0] || "folder";
+    const kept = files.filter((f) => keepPath(f.webkitRelativePath || f.name));
+    if (!kept.length) return setError("That folder has no files to upload.");
+    const bytes = kept.reduce((n, f) => n + f.size, 0);
+    if (bytes > MAX_ZIP_MB * 4 * 1024 * 1024) return setError(`The folder is too large (over ${MAX_ZIP_MB * 4} MB without node_modules and .git).`);
+    setError(null);
+    setFile(null);
+    setFolder({ name: top, files });
+    if (!name) setName(top);
+  };
 
   const pickFile = (f: File | null | undefined) => {
     if (!f) return;
     if (!f.name.toLowerCase().endsWith(".zip")) return setError("Choose a .zip file.");
     if (f.size > MAX_ZIP_MB * 1024 * 1024) return setError(`The zip is larger than ${MAX_ZIP_MB} MB.`);
     setError(null);
+    setFolder(null);
     setFile(f);
     if (!name) setName(f.name.replace(/\.zip$/i, ""));
   };
@@ -86,8 +105,19 @@ export function NewProjectDialog({
           source: { type: "git", url: url.trim(), token: token || null },
         });
       } else if (source === "zip") {
-        if (!file) return setError("Choose a zip file.");
-        p = await upload.mutateAsync({ name: name.trim() || file.name.replace(/\.zip$/i, ""), file });
+        let zip = file;
+        if (folder) {
+          setPacking(true);
+          try {
+            const packed = await zipFolder(folder.files);
+            if (packed.blob.size > MAX_ZIP_MB * 1024 * 1024) return setError(`The zipped folder is larger than ${MAX_ZIP_MB} MB.`);
+            zip = new File([packed.blob], `${packed.name}.zip`, { type: "application/zip" });
+          } finally {
+            setPacking(false);
+          }
+        }
+        if (!zip) return setError("Choose a folder or a zip file.");
+        p = await upload.mutateAsync({ name: name.trim() || zip.name.replace(/\.zip$/i, ""), file: zip });
       } else {
         if (!name.trim()) return setError("Give the project a name.");
         p = await create.mutateAsync({
@@ -121,13 +151,13 @@ export function NewProjectDialog({
           <Tabs value={source} onValueChange={(v) => setSource(v as Source)}>
             <TabsList className="grid w-full grid-cols-3">
               <TabsTrigger value="git">
-                <GitBranch className="size-4" aria-hidden /> Git URL
+                <GitBranch className="size-4" aria-hidden /> GitHub repo
               </TabsTrigger>
               <TabsTrigger value="zip">
-                <FileArchive className="size-4" aria-hidden /> Upload zip
+                <FolderUp className="size-4" aria-hidden /> Folder or zip
               </TabsTrigger>
               <TabsTrigger value="empty">
-                <Sparkles className="size-4" aria-hidden /> Empty
+                <Sparkles className="size-4" aria-hidden /> Template
               </TabsTrigger>
             </TabsList>
             <TabsContent value="git" className="space-y-3 pt-3">
@@ -143,7 +173,31 @@ export function NewProjectDialog({
                 "For private repositories. Used once for the clone, not stored.",
               )}
             </TabsContent>
-            <TabsContent value="zip" className="pt-3">
+            <TabsContent value="zip" className="space-y-3 pt-3">
+              <label
+                htmlFor="np-folder"
+                className={cn(
+                  "flex cursor-pointer items-center gap-3 rounded-xl border p-4 transition-colors hover:bg-surface-2 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-[var(--focus-ring)]",
+                  folder && "border-brand-border bg-brand-soft hover:bg-brand-soft",
+                )}
+              >
+                <FolderUp className="size-5 shrink-0 text-text-muted" aria-hidden />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-small font-medium">
+                    {folder ? `${folder.name} · ${folder.files.filter((f) => keepPath(f.webkitRelativePath || f.name)).length} files` : "Choose a folder"}
+                  </span>
+                  <span className="block text-caption text-text-muted">Zipped in your browser. node_modules, .git and .env files are left out.</span>
+                </span>
+                <input
+                  id="np-folder"
+                  type="file"
+                  className="sr-only"
+                  multiple
+                  {...({ webkitdirectory: "", directory: "" } as Record<string, string>)}
+                  onChange={(e) => pickFolder(e.target.files)}
+                />
+              </label>
+              <p className="text-center text-caption text-text-muted">or</p>
               <label
                 htmlFor="np-zip"
                 onDragOver={(e) => {
@@ -162,7 +216,7 @@ export function NewProjectDialog({
                 )}
               >
                 <Upload className="size-5 text-text-muted" aria-hidden />
-                <span className="text-small">{file ? file.name : "Drop a .zip here or click to choose"}</span>
+                <span className="text-small">{file ? file.name : "Drop a .zip here or click to choose one"}</span>
                 <span className="text-caption text-text-muted">Up to {MAX_ZIP_MB} MB</span>
                 <input id="np-zip" type="file" accept=".zip,application/zip" className="sr-only" onChange={(e) => pickFile(e.target.files?.[0])} />
               </label>
@@ -210,7 +264,7 @@ export function NewProjectDialog({
               Cancel
             </Button>
             <Button type="submit" disabled={busy}>
-              {busy ? "Creating..." : "Create project"}
+              {packing ? "Zipping folder..." : busy ? "Creating..." : "Create project"}
             </Button>
           </DialogFooter>
         </form>

@@ -1,6 +1,6 @@
 "use client";
 
-import { FileArchive, FolderGit2, GitBranch, Info, MessageSquare, Plus, Sparkles } from "lucide-react";
+import { FolderGit2, FolderUp, GitBranch, Info, MessageSquare, Plus, Sparkles } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
@@ -163,19 +163,33 @@ export function Home() {
             ))}
           </div>
         </div>
+        {!noProjects && (
+          <div className="-mt-4 flex flex-wrap items-center justify-center gap-x-1 gap-y-2 text-small text-text-muted">
+            <span className="mr-1">Add a project:</span>
+            <Button variant="ghost" size="sm" onClick={() => openDialog("git")}>
+              <GitBranch className="size-4" aria-hidden /> GitHub repo
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => openDialog("zip")}>
+              <FolderUp className="size-4" aria-hidden /> Folder or zip
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => openDialog("empty")}>
+              <Sparkles className="size-4" aria-hidden /> Template
+            </Button>
+          </div>
+        )}
         {noProjects && (
           <div className="rounded-2xl border bg-surface">
             <EmptyState
               icon={FolderGit2}
               title="Create your first project"
-              description="To have the agent write and change code, give it a project: a Git repository, a zip of your code, or a fresh template."
+              description="To have the agent write and change code, give it a project: a GitHub repository, a folder or zip of your code, or a fresh template."
               action={
                 <div className="flex flex-wrap justify-center gap-2">
                   <Button variant="outline" onClick={() => openDialog("git")}>
-                    <GitBranch className="size-4" aria-hidden /> Git URL
+                    <GitBranch className="size-4" aria-hidden /> GitHub repo
                   </Button>
                   <Button variant="outline" onClick={() => openDialog("zip")}>
-                    <FileArchive className="size-4" aria-hidden /> Upload zip
+                    <FolderUp className="size-4" aria-hidden /> Folder or zip
                   </Button>
                   <Button onClick={() => openDialog("empty")}>
                     <Sparkles className="size-4" aria-hidden /> Start from a template
