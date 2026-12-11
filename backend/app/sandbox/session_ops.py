@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import fnmatch
+import os
 import posixpath
 import time
 from dataclasses import dataclass
@@ -22,6 +23,8 @@ from sqlalchemy import select
 from app.agent.tools.runtime import OutputStream
 from app.core.ids import new_id
 from app.core.logging import get_logger
+from app.core.redis import get_redis, push_token_key
+from app.core.settings import env_value
 from app.db.models import Project, Task
 from app.db.models import Session as SessionRow
 from app.db.session import get_sessionmaker
@@ -267,6 +270,27 @@ async def op_merge(args: dict[str, Any]) -> dict[str, Any]:
     return {"commit": commit, "branch": sb.default_branch}
 
 
+async def op_push(args: dict[str, Any]) -> dict[str, Any]:
+    """Commit the session's work and push its branch to a remote (ADR 0020). The API checked the URL and branch."""
+    session_id = str(args["session_id"])
+    token: str | None = None
+    if args.get("has_token"):
+        raw = await get_redis().getdel(push_token_key(session_id))
+        token = (raw.decode() if isinstance(raw, bytes) else raw) or None
+        if token is None:
+            raise RpcError(400, "token_expired", "The token expired before the push started. Try again.")
+    token = token or env_value(os.environ.get("GITHUB_TOKEN")).strip() or None
+    sb = await open_sandbox(session_id)
+    _guard_running(sb, False, "Push")
+    await sb.workspace.checkpoint(sb.container, sb.session_id, str(args.get("message") or "agent: changes"))
+    try:
+        commit = await sb.workspace.push_branch(sb.session_id, str(args["url"]), str(args["branch"]), token)
+    except SandboxError as exc:
+        raise RpcError(409, exc.code, exc.message) from exc
+    log.info("workspace.pushed", session_id=session_id, branch=str(args["branch"]))
+    return {"commit": commit, "branch": str(args["branch"])}
+
+
 OPS = {
     "tree": op_tree,
     "files": op_files,
@@ -277,6 +301,7 @@ OPS = {
     "revert": op_revert,
     "undo": op_undo,
     "merge": op_merge,
+    "push": op_push,
 }
 
 

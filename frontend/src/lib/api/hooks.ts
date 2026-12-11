@@ -476,6 +476,23 @@ export function useMerge(id: string) {
   });
 }
 
+export type PushInput = Schemas["PushIn"];
+export type PushResult = Schemas["PushOut"];
+
+/** Commit the session's work and push its branch to a git remote (ADR 0020). */
+export function usePush(id: string, projectId: string) {
+  const qc = useQueryClient();
+  const refresh = useWorkspaceInvalidation(id);
+  return useMutation({
+    mutationFn: (body: PushInput) =>
+      unwrap(api.POST("/api/v1/sessions/{session_id}/push", { params: { path: { session_id: id } }, body })),
+    onSuccess: () => {
+      refresh();
+      if (projectId) qc.invalidateQueries({ queryKey: keys.project(projectId) });
+    },
+  });
+}
+
 export function useSaveFile(id: string) {
   const qc = useQueryClient();
   const refresh = useWorkspaceInvalidation(id);

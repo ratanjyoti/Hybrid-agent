@@ -1,6 +1,6 @@
 "use client";
 
-import { Download, GitBranch, GitMerge, Menu, MoreHorizontal, PanelRight, Pencil, Trash2 } from "lucide-react";
+import { Download, GitBranch, GitMerge, GitPullRequest, Menu, MoreHorizontal, PanelRight, Pencil, Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -229,6 +229,9 @@ export function SessionHeader({ session, items, hasRun }: { session: Session; it
           </DropdownMenuItem>
           <DropdownMenuItem onSelect={actions.merge} disabled={actions.running}>
             <GitMerge aria-hidden /> Merge into main
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={actions.push} disabled={actions.running}>
+            <GitPullRequest aria-hidden /> Push to GitHub
           </DropdownMenuItem>
           <DropdownMenuItem onSelect={exportMd}>
             <Download aria-hidden /> Export transcript

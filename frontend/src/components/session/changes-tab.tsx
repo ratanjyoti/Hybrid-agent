@@ -1,6 +1,6 @@
 "use client";
 
-import { FileDiff, GitMerge, RotateCcw, Undo2 } from "lucide-react";
+import { FileDiff, GitMerge, GitPullRequest, RotateCcw, Undo2 } from "lucide-react";
 import dynamic from "next/dynamic";
 import { useEffect, useState } from "react";
 
@@ -143,8 +143,11 @@ export function ChangesTab({ sessionId }: { sessionId: string }) {
         <Button variant="outline" size="sm" onClick={actions.undo} disabled={actions.running}>
           <Undo2 aria-hidden /> Undo last task
         </Button>
-        <Button size="sm" className="ml-auto" onClick={actions.merge} disabled={actions.running || files.length === 0}>
+        <Button variant="outline" size="sm" className="ml-auto" onClick={actions.merge} disabled={actions.running || files.length === 0}>
           <GitMerge aria-hidden /> Merge into main
+        </Button>
+        <Button size="sm" onClick={actions.push} disabled={actions.running || files.length === 0}>
+          <GitPullRequest aria-hidden /> Push to GitHub
         </Button>
       </div>
     </div>

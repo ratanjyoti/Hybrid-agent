@@ -1,16 +1,18 @@
 "use client";
 
-import { createContext, useContext, useMemo, type ReactNode } from "react";
+import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import { ApiError, errorMessage } from "@/lib/api/client";
 import { useMerge, useRevertFile, useUndo } from "@/lib/api/hooks";
 
 import { useConfirm, type ConfirmRequest } from "./confirm";
+import { PushDialog } from "./push-dialog";
 
 export interface WorkspaceActions {
   undo: () => void;
   merge: () => void;
+  push: () => void;
   revert: (path: string) => void;
   confirm: (r: ConfirmRequest) => void;
   sessionId: string;
@@ -25,7 +27,7 @@ export function useWorkspaceActions(): WorkspaceActions {
   return v;
 }
 
-/** Undo, merge and revert with their confirm dialogs and 409 handling (plan 7.4, ADR 0005). */
+/** Undo, merge, push and revert with their dialogs and 409 handling (plan 7.4, ADR 0005, ADR 0020). */
 export function WorkspaceActionsProvider({
   sessionId,
   running,
@@ -41,6 +43,7 @@ export function WorkspaceActionsProvider({
   const undo = useUndo(sessionId);
   const merge = useMerge(sessionId);
   const revert = useRevertFile(sessionId);
+  const [pushOpen, setPushOpen] = useState(false);
 
   const value = useMemo<WorkspaceActions>(() => {
     const doRevert = async (path: string, force: boolean) => {
@@ -65,6 +68,7 @@ export function WorkspaceActionsProvider({
       sessionId,
       running,
       confirm,
+      push: () => setPushOpen(true),
       revert: (path) =>
         confirm({
           title: `Revert ${path}?`,
@@ -113,6 +117,7 @@ export function WorkspaceActionsProvider({
     <Ctx.Provider value={value}>
       {children}
       {dialog}
+      <PushDialog sessionId={sessionId} open={pushOpen} onOpenChange={setPushOpen} />
     </Ctx.Provider>
   );
 }

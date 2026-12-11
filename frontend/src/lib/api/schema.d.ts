@@ -367,6 +367,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/sessions/{session_id}/push": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Push */
+        post: operations["push_api_v1_sessions__session_id__push_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sessions/{session_id}/changes": {
         parameters: {
             query?: never;
@@ -924,6 +941,8 @@ export interface components {
             max_attempts: number;
             /** Max Usd */
             max_usd: number | string;
+            /** Max Input Tokens */
+            max_input_tokens?: number | null;
         };
         /** Budget */
         "Budget-Output": {
@@ -933,6 +952,8 @@ export interface components {
             max_attempts: number;
             /** Max Usd */
             max_usd: string;
+            /** Max Input Tokens */
+            max_input_tokens?: number | null;
         };
         /** ChangesOut */
         ChangesOut: {
@@ -1405,6 +1426,46 @@ export interface components {
              */
             cached_responses: number;
         };
+        /**
+         * LogicCheckSettings
+         * @description ADR 0016: after the checks pass, an independent model tries to break the change with tests it writes.
+         */
+        LogicCheckSettings: {
+            /**
+             * Mode
+             * @default auto
+             * @enum {string}
+             */
+            mode: "auto" | "always" | "off";
+            /** Task Types */
+            task_types?: string[];
+            /**
+             * Max Tests
+             * @default 3
+             */
+            max_tests: number;
+            /**
+             * Max Hunts
+             * @default 1
+             */
+            max_hunts: number;
+            /**
+             * Test Timeout S
+             * @default 180
+             */
+            test_timeout_s: number;
+            /**
+             * Install Property Lib
+             * @default true
+             */
+            install_property_lib: boolean;
+            /**
+             * On Insufficient
+             * @default review
+             * @enum {string}
+             */
+            on_insufficient: "review" | "accept";
+        };
         /** LoginIn */
         LoginIn: {
             /** Email */
@@ -1637,6 +1698,34 @@ export interface components {
             /** Network */
             network?: ("bridge" | "none") | null;
         };
+        /**
+         * PushIn
+         * @description Push the session's branch (ADR 0020). Empty fields fall back to the project's repository and the session's
+         *     branch name. The token is used once and never stored; without one the server's GITHUB_TOKEN is used, if set.
+         */
+        PushIn: {
+            /** Repo Url */
+            repo_url?: string | null;
+            /** Branch */
+            branch?: string | null;
+            /** Message */
+            message?: string | null;
+            /** Token */
+            token?: string | null;
+        };
+        /** PushOut */
+        PushOut: {
+            /** Repo Url */
+            repo_url: string;
+            /** Branch */
+            branch: string;
+            /** Commit */
+            commit: string;
+            /** Branch Url */
+            branch_url: string | null;
+            /** Pull Request Url */
+            pull_request_url: string | null;
+        };
         /** RefreshOut */
         RefreshOut: {
             /** Checked */
@@ -1682,6 +1771,7 @@ export interface components {
             open_budget: components["schemas"]["Budget-Input"];
             frontier_budget: components["schemas"]["Budget-Input"];
             small_budget: components["schemas"]["Budget-Input"];
+            planner_budget?: components["schemas"]["Budget-Input"] | null;
             /** Review Sample Rate */
             review_sample_rate: number;
             /** Review Diff Lines Over */
@@ -1695,12 +1785,39 @@ export interface components {
             /** No Progress Steps */
             no_progress_steps: number;
             tool_parse_errors_window: components["schemas"]["ToolParseWindow"];
+            /**
+             * Mask Keep Results
+             * @default 3
+             */
+            mask_keep_results: number;
+            /**
+             * Mask Batch Cached
+             * @default 10
+             */
+            mask_batch_cached: number;
+            /**
+             * Fresh Retry Tokens
+             * @default 12000
+             */
+            fresh_retry_tokens: number;
+            /**
+             * Lateral Before Frontier
+             * @default true
+             */
+            lateral_before_frontier: boolean;
+            /**
+             * Advisor
+             * @default true
+             */
+            advisor: boolean;
+            logic_check?: components["schemas"]["LogicCheckSettings"];
         };
         /** RoutingDefaults */
         "RoutingDefaults-Output": {
             open_budget: components["schemas"]["Budget-Output"];
             frontier_budget: components["schemas"]["Budget-Output"];
             small_budget: components["schemas"]["Budget-Output"];
+            planner_budget?: components["schemas"]["Budget-Output"] | null;
             /** Review Sample Rate */
             review_sample_rate: number;
             /** Review Diff Lines Over */
@@ -1714,6 +1831,32 @@ export interface components {
             /** No Progress Steps */
             no_progress_steps: number;
             tool_parse_errors_window: components["schemas"]["ToolParseWindow"];
+            /**
+             * Mask Keep Results
+             * @default 3
+             */
+            mask_keep_results: number;
+            /**
+             * Mask Batch Cached
+             * @default 10
+             */
+            mask_batch_cached: number;
+            /**
+             * Fresh Retry Tokens
+             * @default 12000
+             */
+            fresh_retry_tokens: number;
+            /**
+             * Lateral Before Frontier
+             * @default true
+             */
+            lateral_before_frontier: boolean;
+            /**
+             * Advisor
+             * @default true
+             */
+            advisor: boolean;
+            logic_check?: components["schemas"]["LogicCheckSettings"];
         };
         /** RoutingIn */
         RoutingIn: {
@@ -2098,6 +2241,11 @@ export interface components {
              * @default false
              */
             has_provider_key: boolean;
+            /**
+             * Has Github Token
+             * @default false
+             */
+            has_github_token: boolean;
         };
         /** ValidationError */
         ValidationError: {
@@ -2972,6 +3120,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    push_api_v1_sessions__session_id__push_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PushIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PushOut"];
                 };
             };
             /** @description Validation Error */

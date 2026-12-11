@@ -54,6 +54,7 @@ def _worktree_lock(session_id: str) -> asyncio.Lock:
 
 IMPORT_DIR = "/workspace/.import"
 CLONE_TIMEOUT_S = 900
+PUSH_TIMEOUT_S = 300
 MAX_DIFF_BYTES = 1024 * 1024
 
 ChangeStatus = Literal["added", "modified", "deleted"]
@@ -441,6 +442,60 @@ class Workspace:
                 raise MergeConflict(files)
             raise SandboxError("merge_failed", (res.stderr or res.stdout).strip()[-1000:])
         return await self._git(c, "rev-parse HEAD")
+
+    # ------------------------------------------------------------------ push (ADR 0020)
+    async def push_branch(self, session_id: str, url: str, branch: str, token: str | None = None) -> str:
+        """Push the session's branch to `url` as `branch` from a short-lived container that has network access.
+
+        No force push: a branch that already has other commits is refused. The token reaches git once through
+        GIT_ASKPASS, as for a clone; it is never stored, written to git config or logged. Returns the pushed commit.
+        """
+        c = await self._import_container(network="bridge")
+        try:
+            path = worktree_path(session_id)
+            env = {"GIT_TERMINAL_PROMPT": "0"}
+            if token:
+                env |= {"GIT_ASKPASS": "/opt/agent-tools/askpass.sh", "CA_GIT_TOKEN": token}
+            res = await self.m.exec(
+                c,
+                ["git", "-C", path, "push", "--porcelain", "--", url, f"HEAD:refs/heads/{branch}"],
+                workdir=WORKSPACE,
+                env=env,
+                timeout_s=PUSH_TIMEOUT_S,
+            )
+            if res.exit_code != 0:
+                raw = redact_text(f"{res.stdout}\n{res.stderr}".strip()[-1500:])
+                if token:
+                    raw = raw.replace(token, "***")
+                raise SandboxError("push_failed", push_error_message(raw, has_token=bool(token)))
+            return await self._git(c, "rev-parse HEAD", cwd=path)
+        finally:
+            await self.close_import_container()
+
+
+def push_error_message(output: str, *, has_token: bool) -> str:
+    """A short, actionable message for a failed `git push` (the raw output is already redacted)."""
+    low = output.lower()
+    if "could not resolve host" in low or ("unable to access" in low and "resolve" in low):
+        return "The git host could not be reached. Check the URL and the network."
+    if any(s in low for s in ("non-fast-forward", "fetch first", "[rejected]", "! [remote rejected]")):
+        if "protected branch" in low or ("protected" in low and "branch" in low):
+            return "The branch is protected on the remote. Push to another branch and open a pull request."
+        return "That branch already exists on the remote with other commits. Choose another branch name."
+    if any(
+        s in low for s in ("could not read username", "authentication failed", "invalid username or password")
+    ):
+        return (
+            "The remote asked for a login. Add an access token with write access to the repository."
+            if not has_token
+            else "The token was refused. Check that it is valid and has write access (Contents: read and write)."
+        )
+    if ("permission to" in low and "denied" in low) or "403" in low or "write access" in low:
+        return "The token cannot write to this repository. Give it write access (Contents: read and write)."
+    if "repository not found" in low or "not found" in low:
+        return "The repository was not found, or the token cannot see it. Check the URL and the token."
+    tail = output.strip().splitlines()[-1] if output.strip() else ""
+    return f"git push failed: {tail[:300]}" if tail else "git push failed"
 
 
 def _safe_rel(rel_path: str) -> str:

@@ -1,4 +1,4 @@
-"""Session workspace endpoints for the right panel (plan 4.5, 7.4): changes, files, terminal, undo, merge.
+"""Session workspace endpoints for the right panel (plan 4.5, 7.4): changes, files, terminal, undo, merge, push.
 
 The API has no Docker socket: these call the worker over `app.rpc` (ADR 0005). Terminal commands are jobs that stream
 their output as events.
@@ -6,7 +6,9 @@ their output as events.
 
 from __future__ import annotations
 
+import re
 from typing import Annotated, Any, Literal
+from urllib.parse import quote, urlsplit
 
 from fastapi import APIRouter, Query
 from pydantic import BaseModel, Field, field_validator
@@ -17,15 +19,18 @@ from app.api.deps import DB, CurrentUser
 from app.api.sessions import get_owned_session
 from app.core.errors import bad_request, conflict
 from app.core.ids import new_id
-from app.core.redis import get_redis
-from app.db.models import Job
+from app.core.redis import get_redis, push_token_key
+from app.db.models import Job, Project
 from app.jobs.queue import enqueue
 from app.rpc import RpcError
 from app.sandbox.session_ops import TERMINAL_STOP_CHANNEL, terminal_check
+from app.sandbox.workspace import branch_name
 
 router = APIRouter(tags=["workspace"])
 
 MERGE_TIMEOUT_S = 120.0
+PUSH_TIMEOUT_S = 360.0  # the worker gives git 300 s
+PUSH_TOKEN_TTL_S = 120
 
 
 def _rel(path: str) -> str:
@@ -131,6 +136,24 @@ class MergeOut(BaseModel):
     branch: str
 
 
+class PushIn(BaseModel):
+    """Push the session's branch (ADR 0020). Empty fields fall back to the project's repository and the session's
+    branch name. The token is used once and never stored; without one the server's GITHUB_TOKEN is used, if set."""
+
+    repo_url: str | None = Field(default=None, max_length=500)
+    branch: str | None = Field(default=None, max_length=100)
+    message: str | None = Field(default=None, max_length=300)
+    token: str | None = Field(default=None, max_length=500)
+
+
+class PushOut(BaseModel):
+    repo_url: str
+    branch: str
+    commit: str
+    branch_url: str | None  # GitHub only
+    pull_request_url: str | None  # GitHub, when the branch shares history with the project's repository
+
+
 class RevertOut(BaseModel):
     path: str
     reverted: bool
@@ -151,6 +174,94 @@ class TerminalStopOut(BaseModel):
 
 async def _call(op: str, args: dict[str, Any], timeout_s: float = rpc.DEFAULT_TIMEOUT_S) -> Any:
     return await rpc.call(get_redis(), op, args, timeout_s=timeout_s)
+
+
+BRANCH_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}")
+
+
+def check_branch(name: str) -> str:
+    """A branch name git accepts and a URL can carry: letters, digits, `.`, `_`, `-` and `/` between parts."""
+    b = name.strip()
+    if not BRANCH_RE.fullmatch(b) or ".." in b or "//" in b or b.endswith(("/", ".", ".lock")) or "/." in b:
+        raise bad_request(
+            "bad_branch", "Use a branch name of letters, digits, '-', '_', '.' and '/', e.g. agent/fix-login"
+        )
+    return b
+
+
+def check_remote_url(url: str) -> str:
+    """Only https remotes, and never with credentials in the URL (the token has its own field)."""
+    u = url.strip()
+    parts = urlsplit(u)
+    if (
+        parts.scheme != "https"
+        or not parts.hostname
+        or any(ch.isspace() for ch in u)
+        or parts.query
+        or parts.fragment
+    ):
+        raise bad_request(
+            "bad_repo_url", "Use the repository's https address, e.g. https://github.com/owner/repo.git"
+        )
+    if "@" in parts.netloc:
+        raise bad_request("token_in_url", "Do not put a login or token in the URL. Use the token field.")
+    return u
+
+
+def _repo_key(url: str) -> str:
+    parts = urlsplit(url.strip())
+    return f"{(parts.hostname or '').lower()}/{parts.path.strip('/').removesuffix('.git').lower()}"
+
+
+def github_links(url: str, branch: str, base: str | None) -> tuple[str | None, str | None]:
+    """The branch page and, when `base` is given, the "open a pull request" page on GitHub."""
+    parts = urlsplit(url)
+    path = parts.path.strip("/").removesuffix(".git")
+    if (parts.hostname or "").lower() not in {"github.com", "www.github.com"} or path.count("/") != 1:
+        return None, None
+    web = f"https://github.com/{path}"
+    tree = f"{web}/tree/{quote(branch, safe='/')}"
+    compare = f"{web}/compare/{quote(base, safe='/')}...{quote(branch, safe='/')}?expand=1" if base else None
+    return tree, compare
+
+
+@router.post("/sessions/{session_id}/push", response_model=PushOut)
+async def push(session_id: str, body: PushIn, db: DB, user: CurrentUser) -> Any:
+    s = await get_owned_session(db, user.id, session_id)
+    project = await db.get(Project, s.project_id)
+    if project is None:
+        raise bad_request("no_project", "The session has no project")
+    url = check_remote_url(body.repo_url or project.repo_url or "")
+    branch = check_branch(body.branch or branch_name(s.id))
+    same_repo = (
+        project.source_type == "git"
+        and bool(project.repo_url)
+        and _repo_key(project.repo_url or "") == _repo_key(url)
+    )
+    base = project.default_branch if same_repo else None
+    if not project.repo_url:
+        project.repo_url = url  # remembered for the next push; never holds a token (check_remote_url)
+        await db.commit()
+    token = (body.token or "").strip()
+    sid = s.id
+    await db.close()
+    if token:
+        await get_redis().set(push_token_key(sid), token, ex=PUSH_TOKEN_TTL_S)
+    res = await _call(
+        "push",
+        {
+            "session_id": sid,
+            "url": url,
+            "branch": branch,
+            "message": (body.message or "").strip(),
+            "has_token": bool(token),
+        },
+        timeout_s=PUSH_TIMEOUT_S,
+    )
+    tree, compare = github_links(url, branch, base)
+    return PushOut(
+        repo_url=url, branch=branch, commit=res["commit"], branch_url=tree, pull_request_url=compare
+    )
 
 
 @router.get("/sessions/{session_id}/changes", response_model=ChangesOut)

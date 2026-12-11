@@ -32,6 +32,11 @@ async def rate_limit_hit(key: str, limit: int, window_s: int) -> bool:
     return int(count) > limit
 
 
+def push_token_key(session_id: str) -> str:
+    """Redis key of a one-time git token for pushing a session's branch (read once with GETDEL by the worker)."""
+    return f"push_token:{session_id}"
+
+
 def import_token_key(project_id: str) -> str:
     """Redis key of a one-time git token for a project import (read once with GETDEL by the worker)."""
     return f"import_token:{project_id}"

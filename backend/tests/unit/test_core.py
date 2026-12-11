@@ -131,3 +131,32 @@ def test_redaction() -> None:
     assert out["password"] == REDACTED
     assert out["nested"]["token"] == REDACTED
     assert out["event"] == "x"
+
+
+# ---------------------------------------------------------------------- push helpers (ADR 0020)
+def test_push_links_and_errors() -> None:
+    from app.api.workspace import _repo_key, check_branch, github_links
+    from app.sandbox.workspace import push_error_message
+
+    tree, pr = github_links("https://github.com/Owner/Repo.git", "agent/fix-1", "main")
+    assert tree == "https://github.com/Owner/Repo/tree/agent/fix-1"
+    assert pr == "https://github.com/Owner/Repo/compare/main...agent/fix-1?expand=1"
+    assert github_links("https://github.com/o/r", "b", None) == ("https://github.com/o/r/tree/b", None)
+    assert github_links("https://gitlab.com/o/r.git", "b", "main") == (None, None)
+    assert _repo_key("https://GitHub.com/o/r.git/") == _repo_key("https://github.com/O/R")
+    assert check_branch(" agent/fix_1.2 ") == "agent/fix_1.2"
+
+    assert "already exists" in push_error_message(" ! [rejected] HEAD -> b (fetch first)", has_token=True)
+    assert "Add an access token" in push_error_message(
+        "fatal: could not read Username for 'https://github.com'", has_token=False
+    )
+    assert "token was refused" in push_error_message("remote: Invalid username or password.", has_token=True)
+    assert "write access" in push_error_message(
+        "remote: Permission to o/r.git denied to u.\nfatal: unable to access 'https://github.com/o/r.git/': "
+        "The requested URL returned error: 403",
+        has_token=True,
+    )
+    assert "not found" in push_error_message("remote: Repository not found.", has_token=True)
+    assert "could not be reached" in push_error_message(
+        "fatal: unable to access 'x': Could not resolve host: x", has_token=False
+    )

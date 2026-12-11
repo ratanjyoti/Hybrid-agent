@@ -32,6 +32,8 @@ class UserOut(BaseModel):
     llm_mode: str = "fake"
     # True when at least one provider key env var is set. Key values never leave the server.
     has_provider_key: bool = False
+    # True when the server has GITHUB_TOKEN, so a push needs no token in the form (ADR 0020).
+    has_github_token: bool = False
 
 
 def user_out(user: User, settings: Settings) -> UserOut:
@@ -42,6 +44,7 @@ def user_out(user: User, settings: Settings) -> UserOut:
         auth_mode=settings.AUTH_MODE,
         llm_mode=settings.LLM_MODE,
         has_provider_key=has_key,
+        has_github_token=bool(env_value(os.environ.get("GITHUB_TOKEN")).strip()),
     )
 
 
