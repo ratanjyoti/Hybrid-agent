@@ -74,6 +74,15 @@ def _content_text(content: Any) -> str:
     return ""
 
 
+PACK_PREFIX = "## FILES as they were when this run started"  # app.agent.taskpack.PACK_HEADER (ADR 0013)
+FRESH_PREFIX = "## FRESH RETRY"  # TaskRunner.repair_note (ADR 0013)
+NOT_THE_REQUEST = (PACK_PREFIX, FRESH_PREFIX)
+ADVICE_MARK = "## ADVICE from the advisor"  # context.task_message
+HANDOFF_MARK = "## HANDOFF from an earlier attempt"  # context.render_handoff
+# ADR 0016: the logic check's three calls (app.agent.logic_check); a script gives each its own steps, e.g. `checker@hunt`.
+LOGIC_MARKS = {"## LOGIC CONTRACT": "contract", "## LOGIC HUNT": "hunt", "## LOGIC CONFIRM": "confirm"}
+
+
 def first_request(messages: list[dict[str, Any]]) -> str:
     """The user's request: the last plain user message before the first assistant message."""
     request = ""
@@ -81,8 +90,29 @@ def first_request(messages: list[dict[str, Any]]) -> str:
         if m.get("role") == "assistant":
             break
         if m.get("role") == "user":
-            request = _content_text(m.get("content"))
+            text = _content_text(m.get("content"))
+            if not text.startswith(NOT_THE_REQUEST):  # the task pack and a fresh-retry note follow the task
+                request = text
     return request
+
+
+def run_variants(role: str, messages: list[dict[str, Any]]) -> list[str]:
+    """Script keys for this kind of run, most specific first (ADR 0013): `<role>@fresh` after a fresh retry,
+    `<role>@advised` for a run with the advisor's plan, `<role>@handoff` for a run after an escalation or restart.
+    A new run starts at step 0 again, so these keys let a script give it different steps."""
+    users = [_content_text(m.get("content")) for m in messages if m.get("role") == "user"]
+    request = first_request(messages)
+    out = []
+    if any(u.startswith(FRESH_PREFIX) for u in users):
+        out.append(f"{role}@fresh")
+    if ADVICE_MARK in request:
+        out.append(f"{role}@advised")
+    if HANDOFF_MARK in request:
+        out.append(f"{role}@handoff")
+    for mark, kind in LOGIC_MARKS.items():
+        if request.startswith(mark):
+            out += [f"{role}@{kind}", f"{ROLE_ALIASES.get(role, role)}@{kind}"]
+    return out
 
 
 TAG = re.compile(r"\[fake:([A-Za-z0-9_.-]+)\]")
@@ -90,6 +120,14 @@ TASK_KEY = re.compile(
     r"^## TASK (\S+)$", re.M
 )  # steps under `<role>@<task key>` apply to that plan task only
 REVIEW_APPROVE = {"verdict": "approve", "issues": []}
+# Without a script, the logic check finds nothing to test (ADR 0016), so demo and test runs are unchanged by it.
+LOGIC_DEFAULTS: dict[str, dict[str, Any]] = {
+    "contract": {"requirements": [], "assumptions": [], "testable": False},
+    "hunt": {"tests": []},
+    "confirm": {"judgements": []},
+}
+# Roles added by ADR 0013 and 0016 use the steps scripted for the role they split from, unless a script names them.
+ROLE_ALIASES = {"reviewer_lite": "reviewer", "planner_deep": "planner", "checker_deep": "checker"}
 
 
 class FakeModel:
@@ -136,10 +174,14 @@ class FakeModel:
     ) -> FakeResponse:
         script = self.pick(messages)
         task_key = TASK_KEY.search(first_request(messages))
+        variants = [f"{role}@{task_key.group(1)}"] if task_key else []
+        variants += run_variants(role, messages)
         steps = (
-            (script.roles.get(f"{role}@{task_key.group(1)}") if task_key else None)
+            next((script.roles[v] for v in variants if script.roles.get(v)), None)
             or script.roles.get(role)
-            or script.roles.get("default")
+            or script.roles.get(ROLE_ALIASES.get(role, role))
+            # A script's catch-all steps are chat replies; the logic check needs its JSON defaults instead.
+            or (script.roles.get("default") if ROLE_ALIASES.get(role, role) != "checker" else None)
             or []
         )
         step_no = sum(1 for m in messages if m.get("role") == "assistant")
@@ -147,8 +189,13 @@ class FakeModel:
         step: dict[str, Any]
         if step_no < len(steps):
             step = steps[step_no]
-        elif role == "reviewer" and step_no == 0:
+        elif ROLE_ALIASES.get(role, role) == "reviewer" and step_no == 0:
             step = {"json": REVIEW_APPROVE}
+        elif ROLE_ALIASES.get(role, role) == "checker" and step_no == 0:
+            kind = next(
+                (k for m, k in LOGIC_MARKS.items() if first_request(messages).startswith(m)), "contract"
+            )
+            step = {"json": LOGIC_DEFAULTS[kind]}
         elif "finish" in tool_names:
             step = {"tools": [{"name": "finish", "args": {"status": "done", "summary": "Done."}}]}
         else:

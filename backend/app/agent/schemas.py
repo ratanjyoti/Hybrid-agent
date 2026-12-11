@@ -73,6 +73,71 @@ class ReviewResult(_Model):
     issues: list[ReviewIssue] = Field(default_factory=list)
 
 
+class Requirement(_Model):
+    id: str  # R1, R2, ...
+    text: str = Field(min_length=1)
+
+
+class Contract(_Model):
+    """What must be true after the task (ADR 0016), written from the request alone: never from the code."""
+
+    requirements: list[Requirement] = Field(default_factory=list, max_length=12)
+    assumptions: list[str] = Field(default_factory=list, max_length=8)  # what the request left open
+    testable: bool = True  # false: no behaviour a test can check (docs, config, styling)
+
+
+class LogicTest(_Model):
+    requirement: str = ""  # the requirement id it checks
+    idea: str = ""  # the case it tries, in one line
+    path: str = ""  # where it belongs, e.g. tests/test_transfer.py; the backend picks the file name
+    code: str = Field(min_length=1)  # a complete test file
+
+
+class LogicHunt(_Model):
+    """Tests that try to break the change (ADR 0016)."""
+
+    tests: list[LogicTest] = Field(default_factory=list, max_length=5)
+    open_questions: list[str] = Field(default_factory=list, max_length=4)
+
+
+class LogicJudgement(_Model):
+    test: int = Field(ge=1)  # 1-based number of the failed test
+    verdict: Literal["violation", "test_wrong", "unclear"]
+    reason: str = ""
+
+
+class LogicReview(_Model):
+    """The checker's second look at its failed tests: a real violation, a wrong test, or an unclear requirement."""
+
+    judgements: list[LogicJudgement] = Field(default_factory=list)
+
+
+class JudgeVerdict(_Model):
+    """The escalation judge's advice after a failed check (ADR 0012). The rules check it before it is used."""
+
+    action: Literal["continue", "fix_environment", "escalate", "stop"]
+    reason: str = ""
+    confidence: float = Field(default=0.5, ge=0, le=1)
+
+
+class AdvisorAdvice(_Model):
+    """The advisor's fix plan (ADR 0013): one tool-free frontier call; the open executor carries it out."""
+
+    diagnosis: str = Field(min_length=1)  # what is wrong, or what the task needs, in a few sentences
+    steps: list[str] = Field(min_length=1, max_length=12)  # concrete edits in order: file, function, change
+    code_hints: str = ""  # short code fragments for the hard parts (not whole files)
+    risks: list[str] = Field(default_factory=list, max_length=6)  # what to watch out for
+
+    def render(self) -> str:
+        lines = ["Diagnosis: " + self.diagnosis.strip(), "Steps:"]
+        lines += [f"{i}. {s.strip()}" for i, s in enumerate(self.steps, start=1)]
+        if self.code_hints.strip():
+            lines.append("Code hints:\n" + self.code_hints.strip())
+        if self.risks:
+            lines.append("Watch out for:\n" + "\n".join(f"- {r.strip()}" for r in self.risks))
+        return "\n".join(lines)
+
+
 class FinishArgs(_Model):
     status: Literal["done", "blocked"]
     summary: str = ""
@@ -101,6 +166,7 @@ class Handoff(_Model):
     last_verification: LastVerification | None = None
     signatures_seen: list[str] = Field(default_factory=list)
     approaches_tried: list[str] = Field(default_factory=list)
+    attempt_history: list[str] = Field(default_factory=list)  # one line per failed check (ADR 0012)
     trigger: str = ""
     from_model: str = ""
 

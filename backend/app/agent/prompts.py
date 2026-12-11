@@ -22,7 +22,15 @@ ROLE_PROMPT = {
     "reviewer": "reviewer",
     "ask": "ask",
     "small": "compaction",
+    "judge": "judge",
+    "planner_deep": "planner",
+    "reviewer_lite": "reviewer",
+    "advisor": "advisor",
+    "checker": "checker",  # ADR 0016
+    "checker_deep": "checker",
 }
+# ADR 0013 (F7): the frontier executors get a short extra block (output is their most expensive part).
+FRONTIER_EXECUTORS = frozenset({"frontier_executor", "devops_executor", "rescue"})
 
 
 @cache
@@ -33,6 +41,8 @@ def load(name: str) -> str:
 def system_prompt(role: str, *, extra: str = "") -> str:
     """Shared rules + the role's prompt (+ a fixed extra block such as a JSON schema)."""
     parts = ["Rules:\n" + load("shared"), load(ROLE_PROMPT.get(role, role))]
+    if role in FRONTIER_EXECUTORS:
+        parts.append(load("executor_frontier"))
     if extra:
         parts.append(extra.strip())
     return "\n\n".join(parts) + "\n"

@@ -24,6 +24,7 @@ from app.db.models import Verification
 from app.events.writer import EventSink
 from app.sandbox.detect import VerifyConfig
 from app.sandbox.manager import ExecResult, SandboxManager
+from app.sandbox.output import clean_command_output
 
 log = get_logger(__name__)
 
@@ -81,6 +82,43 @@ class VerificationReport:
         return "\n".join(lines)
 
 
+# First words of a whole command (rather than a bare test id) in a `test` acceptance item.
+COMMAND_STARTS = frozenset(
+    [
+        "python",
+        "python3",
+        "pytest",
+        "npm",
+        "npx",
+        "pnpm",
+        "yarn",
+        "node",
+        "go",
+        "cargo",
+        "uv",
+        "poetry",
+        "make",
+        "bash",
+        "sh",
+    ]
+)
+
+
+def narrow_test_command(value: str, test_narrow: str) -> str:
+    """The command for one `test` acceptance item.
+
+    Planners sometimes write the whole command ("python -m unittest -q tests.test_a") where a test id belongs. Wrapping
+    that in `test_narrow` again gives a command that cannot pass whatever the code does, so the template's own prefix is
+    stripped, and any other whole command is run as it is.
+    """
+    prefix = test_narrow.split("{target}", 1)[0].strip()
+    if prefix and value.startswith(prefix + " "):
+        value = value[len(prefix) :].strip().strip("'\"")
+    elif " " in value and value.split(None, 1)[0] in COMMAND_STARTS:
+        return value
+    return test_narrow.replace("{target}", shlex.quote(value))
+
+
 def acceptance_commands(acceptance: list[Any], cfg: VerifyConfig) -> list[str]:
     """Commands for the task's acceptance criteria. A `test` item needs `test_narrow`; else it is left to `test`."""
     out: list[str] = []
@@ -96,7 +134,7 @@ def acceptance_commands(acceptance: list[Any], cfg: VerifyConfig) -> list[str]:
             continue
         if kind == "test":
             if cfg.test_narrow:
-                out.append(cfg.test_narrow.replace("{target}", shlex.quote(value)))
+                out.append(narrow_test_command(value, cfg.test_narrow))
         else:
             out.append(value)
     return out
@@ -153,6 +191,20 @@ class Verifier:
             raise RunCancelled
         return job.result()
 
+    async def run_tests(
+        self, command: str, limit_s: float, *, fresh_report: bool = False
+    ) -> tuple[ExecResult, dict[str, Any]]:
+        """Run one test command; counts and failing ids come from its JUnit report when it writes one."""
+        if fresh_report or "--junitxml" in command:
+            await self.manager.sh(self.container, f"rm -f {JUNIT}", check=False, timeout_s=10)
+        res = await self._exec(command, limit_s)
+        report = None
+        if "--junitxml" in command:
+            rep = await self.manager.exec(self.container, ["python3", TESTREPORT, JUNIT], timeout_s=60)
+            with contextlib.suppress(json.JSONDecodeError):
+                report = json.loads(rep.stdout or "{}")
+        return res, parse_test_output(res.output, res.exit_code, report)
+
     async def _stage(self, stage: str, commands: list[str]) -> StageResult:
         timeout = float(self.cfg.timeouts.get(stage if stage != "acceptance" else "test", 900))
         started = time.monotonic()
@@ -162,22 +214,14 @@ class Verifier:
         status = "passed"
         command = ""
         for command in commands:
-            if stage == "test" or "--junitxml" in command:
-                await self.manager.sh(self.container, f"rm -f {JUNIT}", check=False, timeout_s=10)
-            res = await self._exec(command, timeout)
-            outputs.append(f"$ {command}\n{res.output.strip()}")
             if stage in {"test", "acceptance"}:
-                report = None
-                if "--junitxml" in command:
-                    rep = await self.manager.exec(
-                        self.container, ["python3", TESTREPORT, JUNIT], timeout_s=60
-                    )
-                    with contextlib.suppress(json.JSONDecodeError):
-                        report = json.loads(rep.stdout or "{}")
-                parsed = parse_test_output(res.output, res.exit_code, report)
+                res, parsed = await self.run_tests(command, timeout, fresh_report=stage == "test")
                 if stage == "test":
                     tests = {**parsed, "command": command}
                 failing = list(parsed.get("failing") or [])
+            else:
+                res = await self._exec(command, timeout)
+            outputs.append(f"$ {command}\n{res.output.strip()}")
             if res.timed_out:
                 status = "error"
                 outputs.append(f"[timed out after {int(timeout)} s]")
@@ -186,7 +230,7 @@ class Verifier:
                 status = "failed"
                 break
         output = "\n\n".join(outputs)
-        excerpt = output[-EXCERPT_CHARS:]
+        excerpt = clean_command_output(output)[-EXCERPT_CHARS:]
         sig = error_signature(stage, failing, output) if status != "passed" else None
         return StageResult(
             stage,

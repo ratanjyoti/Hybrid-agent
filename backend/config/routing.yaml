@@ -17,17 +17,20 @@ rules:
     then: { role: devops_executor }
   - id: R5-hard
     when: { any: [ { hard: true }, { est_files_gt: 8 }, { cross_module: true } ] }
-    then: { role: frontier_executor }
+    then: { role: frontier_executor, mode: advise_then_open }  # ADR 0013: the advisor plans, the open model works
   - id: R6-ask
     when: { mode: ask }
     then: { role: ask }
   - id: R9-default
     when: {}
-    then: { role: open_executor, budget: { max_steps: 40, max_attempts: 2, max_usd: 0.15 } }
+    then: { role: open_executor, budget: { max_steps: 40, max_attempts: 2, max_usd: 0.15, max_input_tokens: 240000 } }
 defaults:
-  open_budget: { max_steps: 40, max_attempts: 2, max_usd: 0.15 }
-  frontier_budget: { max_steps: 60, max_attempts: 2, max_usd: 1.50 }
-  small_budget: { max_steps: 10, max_attempts: 1, max_usd: 0.05 }
+  # ADR 0015: about 40 steps at ~6k prompt tokens each (80k stopped two live runs at step 13-14, mid-edit).
+  open_budget: { max_steps: 40, max_attempts: 2, max_usd: 0.15, max_input_tokens: 240000 }
+  frontier_budget: { max_steps: 60, max_attempts: 2, max_usd: 1.50, max_input_tokens: 150000 }
+  small_budget: { max_steps: 10, max_attempts: 1, max_usd: 0.05, max_input_tokens: 20000 }
+  # ADR 0013: the planner gets a task pack from code, so it needs few reading steps of its own.
+  planner_budget: { max_steps: 15, max_attempts: 1, max_usd: 1.00, max_input_tokens: 120000 }
   review_sample_rate: 0.10
   review_diff_lines_over: 400
   compaction_at: 0.70        # share of the model's effective context
@@ -35,3 +38,19 @@ defaults:
   loop_repeat_threshold: 3
   no_progress_steps: 8
   tool_parse_errors_window: { errors: 2, steps: 10 }
+  # ADR 0013 token savings (starting values; the evaluation set tunes them)
+  mask_keep_results: 3          # tool results kept in full; older ones become one line
+  mask_batch_cached: 10         # on endpoints that cache, hide old results in batches (fewer cache breaks)
+  fresh_retry_tokens: 12000     # a retry over this size starts a new, short conversation
+  lateral_before_frontier: true # E2 from the open executor: one try on another open model family first
+  advisor: true                 # escalation from the open executor: advisor call + open retry before a frontier loop
+  # ADR 0016: after the checks pass, an independent model writes a contract from the request, then tries to break the
+  # change with tests it writes (run in the sandbox). Only a confirmed failing test goes back to the executor.
+  logic_check:
+    mode: auto                  # auto (task_types below and risky tasks) | always | off
+    task_types: [feature, bugfix, new_project]
+    max_tests: 3                # test files per hunt
+    max_hunts: 1                # later rounds re-run the confirmed failing tests first, with no model call
+    test_timeout_s: 180
+    install_property_lib: true  # pip install hypothesis in the sandbox when it is missing (Python projects)
+    on_insufficient: review     # nothing could be tested: review | accept

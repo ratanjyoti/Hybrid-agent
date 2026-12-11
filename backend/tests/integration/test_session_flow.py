@@ -309,12 +309,13 @@ async def test_build_turn_streams_ordered_events_and_reconnect_loses_none(
     async with get_sessionmaker()() as db:
         session = await db.get(SessionRow, sid)
         assert session is not None and session.status == "idle"
-        assert session.title == "Fix the calculator"  # the small model's title
+        assert session.title == "Fix add() in calc.py"  # intake's summary (ADR 0013): no title model call
         assert session.branch and session.base_commit and session.cost_usd > 0
         task = (await db.execute(select(Task).where(Task.session_id == sid))).scalar_one()
         assert task.status == "passed" and task.model_id == "fake-open"
         kinds = sorted((await db.execute(select(Run.kind).where(Run.session_id == sid))).scalars())
-        assert kinds == ["executor", "intake", "title"]
+        # ADR 0013: build turns take the title from intake. ADR 0016: a bugfix gets the logic check's contract call.
+        assert kinds == ["executor", "intake", "logic_contract"]
         job = (await db.execute(select(Job).where(Job.session_id == sid))).scalar_one()
         assert job.status == "done"
 
@@ -505,16 +506,28 @@ async def test_stop_while_waiting_for_approval(stack: Stack) -> None:
         assert approval.status == "expired"
 
 
-async def test_invalid_intake_output_fails_the_turn(stack: Stack) -> None:
+async def test_invalid_intake_output_falls_back_to_a_feature(stack: Stack) -> None:
+    """Intake only classifies: when its output never matches the schema, the turn goes on as a feature."""
     sid = await create_session(stack, "[fake:turn_badjson] something")
-    await wait_db(lambda: _session_status(sid, "failed"), timeout=30)
-    err = next(e for e in await events_of(sid) if e.type == "error")
-    assert err.payload["code"] == "invalid_model_output"
+
+    async def turn_over() -> bool:
+        async with get_sessionmaker()() as db:
+            s = await db.get(SessionRow, sid)
+            return s is not None and s.status in {"idle", "waiting_approval", "failed"}
+
+    await wait_db(turn_over, timeout=120)
+    assert not [e for e in await events_of(sid) if e.payload.get("code") == "invalid_model_output"]
     async with get_sessionmaker()() as db:
         intake = (
             await db.execute(select(Run).where(Run.session_id == sid, Run.kind == "intake"))
         ).scalar_one()
         assert intake.steps == 2 and intake.status == "failed"  # one repair call
+        executor = (
+            (await db.execute(select(Run).where(Run.session_id == sid, Run.kind == "executor")))
+            .scalars()
+            .all()
+        )
+        assert len(executor) >= 1  # the build went ahead (the verifier may escalate it)
 
 
 # ---------------------------------------------------------------------- endpoints without a worker run

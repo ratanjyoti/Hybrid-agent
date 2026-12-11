@@ -1,0 +1,107 @@
+# ruff: noqa: F811 - pytest injects the imported `stack` fixture by parameter name
+"""ADR 0016 logic check, through the real API, worker loop and sandbox with FakeModel scripts:
+a confirmed violation goes back to the executor and is re-run, a wrong test is set aside, and nothing testable asks
+for a review. The checker's test files run in the sandbox and never reach the checkpoint.
+
+Run in the worker service: `docker compose run --rm --no-deps worker pytest tests/integration/test_logic_check_scenarios.py`.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from app.db.models import Run, Verification
+from app.sandbox.manager import session_container_name
+from app.sandbox.workspace import worktree_path
+from tests.integration.test_m7_scenarios import _calc, _db_rows, _git_log, _task
+from tests.integration.test_session_flow import (  # noqa: F401 - `stack` is a fixture
+    Stack,
+    _session_status,
+    create_session,
+    events_of,
+    stack,
+    wait_db,
+)
+
+pytestmark = [pytest.mark.integration, pytest.mark.docker]
+
+
+async def _checks(task_id: str) -> list[Verification]:
+    return await _db_rows(Verification, Verification.task_id == task_id, order=Verification.created_at)
+
+
+async def _kinds(task_id: str) -> list[str]:
+    runs = await _db_rows(Run, Run.task_id == task_id, order=Run.started_at)
+    return [r.kind for r in runs]
+
+
+async def _files(stack: Stack, sid: str) -> list[str]:
+    container = await stack.manager.get_container(session_container_name(sid))
+    assert container is not None
+    res = await stack.manager.exec(
+        container, ["sh", "-c", "git ls-files; git status --porcelain"], workdir=worktree_path(sid)
+    )
+    return res.stdout.splitlines()
+
+
+async def test_a_confirmed_violation_goes_back_to_the_executor(stack: Stack) -> None:
+    sid = await create_session(stack, "[fake:m16_logic_violation] fix add() in the calculator")
+    await wait_db(lambda: _session_status(sid, "idle"), timeout=90)
+    task = await _task(sid)
+    assert task.status == "passed" and task.attempts == 2 and task.model_id == "fake-open"
+    checks = await _checks(task.id)
+    assert [(v.stage, v.status) for v in checks] == [
+        ("test", "passed"),
+        ("logic", "failed"),
+        ("test", "passed"),
+        ("logic", "passed"),
+    ]
+    found = checks[1]
+    assert found.failing_tests and found.failing_tests[0].startswith("logic R1 #1")
+    assert found.signature and "5 != 1" in found.output_excerpt
+    assert "earlier now pass" in checks[3].output_excerpt  # round 2 re-ran the case, no new hunt
+    kinds = await _kinds(task.id)
+    assert kinds.count("logic_contract") == 1 and kinds.count("logic_hunt") == 1
+    assert kinds.count("logic_confirm") == 1 and kinds.count("executor") == 1  # E1: the same run fixed it
+    # The progress rules handled the failed case like a failed check.
+    events = await events_of(sid)
+    assessments: list[dict[str, Any]] = [e.payload for e in events if e.type == "task.assessment"]
+    assert [(a["stage"], a["action"]) for a in assessments] == [("logic", "reflect")]
+    assert "return a + b" in await _calc(stack, sid)
+    assert (await _git_log(stack, sid))[0] == "agent: Fix add() in calc.py"
+    assert not [f for f in await _files(stack, sid) if "logic_check" in f]  # the checker's files are gone
+    assert task.summary and "Logic check: 1 independent test passed." in task.summary
+    assert "Assumed: a and b are numbers" in task.summary
+
+
+async def test_a_wrong_test_is_set_aside(stack: Stack) -> None:
+    sid = await create_session(stack, "[fake:m16_logic_wrong_test] fix add() in the calculator")
+    await wait_db(lambda: _session_status(sid, "idle"), timeout=90)
+    task = await _task(sid)
+    assert task.status == "passed" and task.attempts == 1
+    checks = await _checks(task.id)
+    assert [(v.stage, v.status) for v in checks] == [("test", "passed"), ("logic", "passed")]
+    assert "strings are rejected: failed (test_wrong)" in checks[1].output_excerpt
+    assert "a negative number keeps its sign: passed" in checks[1].output_excerpt
+    assert (await _kinds(task.id)).count("logic_confirm") == 1
+    assert task.summary and "Logic check: 1 independent test passed." in task.summary
+    assert "Open questions: Should add() accept strings?" in task.summary
+    assert not [f for f in await _files(stack, sid) if "logic_check" in f]
+
+
+async def test_nothing_testable_asks_for_a_review(stack: Stack) -> None:
+    sid = await create_session(stack, "[fake:m16_logic_insufficient] fix add() in the calculator")
+    await wait_db(lambda: _session_status(sid, "idle"), timeout=90)
+    task = await _task(sid)
+    assert task.status == "passed" and task.attempts == 1
+    checks = await _checks(task.id)
+    assert [(v.stage, v.status) for v in checks] == [
+        ("test", "passed"),
+        ("logic", "skipped"),
+        ("review", "passed"),
+    ]
+    assert "none of the checker's tests ran as valid tests" in checks[1].output_excerpt
+    assert "the logic check could not test the change" in checks[2].command
+    assert "logic_confirm" not in await _kinds(task.id)  # no failed test to look at again

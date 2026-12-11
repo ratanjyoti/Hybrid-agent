@@ -160,6 +160,7 @@ async def test_scenario_6_plan_conflict_replans(stack: Stack) -> None:
     await wait_db(lambda: _session_status(sid, "idle"), timeout=90)
     task = await _task(sid)
     assert task.status == "passed" and task.title == "Make add() return the sum" and task.hard
+    assert task.model_id == "fake-open"  # ADR 0013: hard work is advised, not handed to the frontier executor
     escs = await _db_rows(Escalation, Escalation.task_id == task.id)
     assert [(e.trigger, e.to_model) for e in escs] == [("E3", "planner")]
     decisions = await _db_rows(
@@ -167,10 +168,16 @@ async def test_scenario_6_plan_conflict_replans(stack: Stack) -> None:
     )
     assert [d.rule_id for d in decisions] == ["R9-default", "R5-hard"]
     runs = await _db_rows(Run, Run.task_id == task.id, order=Run.started_at)
-    assert [(r.kind, r.role) for r in runs] == [
-        ("executor", "open_executor"),
-        ("planner", "planner"),
-        ("executor", "frontier_executor"),
+    assert [(r.kind, r.role, r.model_id) for r in runs] == [
+        ("executor", "open_executor", "fake-open"),
+        ("planner", "planner", "fake-frontier"),
+        ("advisor", "advisor", "fake-frontier"),
+        ("executor", "open_executor", "fake-open"),
+        # ADR 0016: the logic check's contract, on the deep checker because a review is required; the script has no
+        # contract steps, so the FakeModel finds nothing to test and the check ends there.
+        ("logic_contract", "checker_deep", "fake-frontier"),
+        # required after advised hard work, on the frontier reviewer
+        ("reviewer", "reviewer", "fake-frontier"),
     ]
     stages = [v.stage for v in await _db_rows(Verification, Verification.task_id == task.id)]
     assert "acceptance" in stages
@@ -224,3 +231,135 @@ async def test_stop_then_retry_with_rescue_model(stack: Stack) -> None:
     )
     assert [d.rule_id for d in decisions] == ["R9-default", "rescue"]
     assert "return a + b" in await _calc(stack, sid)
+
+
+async def test_model_down_switches_then_escalates(stack: Stack) -> None:
+    """The run's model stops answering (all endpoints fail): E7 switches model; with none left for the role, the task
+    escalates with a handoff instead of failing (FR-R4)."""
+    sid = await create_session(stack, "[fake:m7_model_down] fix the calculator")
+    await wait_db(lambda: _session_status(sid, "idle"), timeout=90)
+    task = await _task(sid)
+    assert task.status == "passed" and task.model_id == "fake-frontier"
+    runs = await _db_rows(Run, Run.task_id == task.id, Run.kind == "executor", order=Run.started_at)
+    assert [(r.role, r.model_id) for r in runs] == [
+        ("open_executor", "fake-open"),
+        ("frontier_executor", "fake-frontier"),
+    ]
+    assert runs[1].handoff_in and runs[1].handoff_in["trigger"] == "E7"
+    escs = await _db_rows(Escalation, Escalation.task_id == task.id)
+    assert [(e.trigger, e.from_model, e.to_model) for e in escs] == [("E7", "fake-open", "fake-frontier")]
+    assert "return a + b" in await _calc(stack, sid)
+
+
+# ---------------------------------------------------------------- ADR 0012: progress-based escalation
+async def _assessments(sid: str) -> list[dict[str, Any]]:
+    return [e.payload for e in await events_of(sid) if e.type == "task.assessment"]
+
+
+async def test_changing_errors_without_progress_escalate_early(stack: Stack) -> None:
+    sid = await create_session(stack, "[fake:m7_churn] fix the calculator")
+    await wait_db(lambda: _session_status(sid, "idle"), timeout=90)
+    task = await _task(sid)
+    assert task.status == "passed" and task.model_id == "fake-frontier"
+    found = await _assessments(sid)
+    assert [(a["progress"], a["action"], a["trigger"]) for a in found] == [
+        ("first", "reflect", "E1"),
+        ("stalled", "escalate", "E2"),
+    ], found
+    assert all(a["judge"] is None for a in found)
+    escs = await _db_rows(Escalation, Escalation.task_id == task.id)
+    assert [(e.trigger, e.from_model, e.to_model) for e in escs] == [("E2", "fake-open", "fake-frontier")]
+    runs = await _db_rows(Run, Run.task_id == task.id, Run.kind == "executor", order=Run.started_at)
+    history = runs[1].handoff_in["attempt_history"]
+    assert len(history) == 2 and all("test" in line for line in history), history
+    assert "return a + b\n" in await _calc(stack, sid)
+
+
+async def test_missing_dependency_gets_one_guided_retry(stack: Stack) -> None:
+    sid = await create_session(stack, "[fake:m7_envfix] fix the calculator")
+    await wait_db(lambda: _session_status(sid, "idle"), timeout=90)
+    task = await _task(sid)
+    assert task.status == "passed" and task.model_id == "fake-open" and task.attempts == 2
+    found = await _assessments(sid)
+    assert [(a["action"], a["trigger"]) for a in found] == [("reflect", "ENV")], found
+    assert "missing_pkg_xyz" in found[0]["environment"]
+    assert await _db_rows(Escalation, Escalation.task_id == task.id) == []
+    assert "missing_pkg_xyz" not in await _calc(stack, sid)
+
+
+async def test_unclear_failure_asks_the_judge(stack: Stack) -> None:
+    sid = await create_session(stack, "[fake:m7_judge] fix the calculator")
+    await wait_db(lambda: _session_status(sid, "idle"), timeout=90)
+    task = await _task(sid)
+    assert task.status == "passed" and task.model_id == "fake-frontier"
+    found = await _assessments(sid)
+    assert [(a["progress"], a["action"]) for a in found] == [("first", "reflect"), ("changed", "escalate")], (
+        found
+    )
+    assert found[1]["judge"]["action"] == "escalate" and found[1]["judge"]["confidence"] == 0.9
+    escs = await _db_rows(Escalation, Escalation.task_id == task.id)
+    assert [(e.from_model, e.to_model) for e in escs] == [("fake-open", "fake-frontier")]
+
+
+# ---------------------------------------------------------------- ADR 0013: cheaper steps before a frontier run
+
+
+async def test_escalation_asks_the_advisor_before_a_frontier_run(stack: Stack) -> None:
+    sid = await create_session(stack, "[fake:m7_advise] fix the calculator")
+    await wait_db(lambda: _session_status(sid, "idle"), timeout=90)
+    task = await _task(sid)
+    assert task.status == "passed" and task.model_id == "fake-open"
+    runs = await _db_rows(
+        Run, Run.task_id == task.id, Run.kind.in_(["executor", "advisor"]), order=Run.started_at
+    )
+    assert [(r.kind, r.role, r.model_id) for r in runs] == [
+        ("executor", "open_executor", "fake-open"),
+        ("advisor", "advisor", "fake-frontier"),
+        ("executor", "open_executor", "fake-open"),
+    ]
+    assert runs[2].handoff_in and runs[2].handoff_in["trigger"] == "E2"
+    escs = await _db_rows(Escalation, Escalation.task_id == task.id)
+    assert [(e.trigger, e.from_model, e.to_model) for e in escs] == [("E2", "fake-open", "fake-open")]
+    events = await events_of(sid)
+    esc = next(e.payload for e in events if e.type == "escalation")
+    assert esc["action"] == "advise" and "fix plan from the advisor" in esc["reason"]
+    assert "return a + b" in await _calc(stack, sid)
+
+
+async def test_a_loop_gets_one_fresh_restart(stack: Stack) -> None:
+    sid = await create_session(stack, "[fake:m7_restart] fix the calculator")
+    await wait_db(lambda: _session_status(sid, "idle"), timeout=90)
+    task = await _task(sid)
+    assert task.status == "passed" and task.model_id == "fake-open"
+    runs = await _db_rows(
+        Run, Run.task_id == task.id, Run.kind.in_(["executor", "advisor"]), order=Run.started_at
+    )
+    assert [(r.kind, r.role) for r in runs] == [("executor", "open_executor"), ("executor", "open_executor")]
+    assert runs[0].outcome == "loop" and runs[1].handoff_in and runs[1].handoff_in["trigger"] == "E4"
+    escs = await _db_rows(Escalation, Escalation.task_id == task.id)
+    assert [(e.trigger, e.from_model, e.to_model) for e in escs] == [("E4", "fake-open", "fake-open")]
+    esc = next(e.payload for e in await events_of(sid) if e.type == "escalation")
+    assert esc["action"] == "restart"
+    assert "return a + b" in await _calc(stack, sid)
+
+
+async def test_a_long_retry_starts_a_fresh_conversation(stack: Stack) -> None:
+    base = (await stack.http.get("/api/v1/routing")).json()
+    body = {
+        k: base[k] for k in ("profile", "bindings", "defaults", "confidential_mode", "allow_trial_endpoints")
+    }
+    body["defaults"]["fresh_retry_tokens"] = 1  # every retry starts fresh
+    r = await stack.http.put("/api/v1/routing", json=body)
+    assert r.status_code == 200, r.text
+    try:
+        sid = await create_session(stack, "[fake:m7_fresh] fix the calculator")
+        await wait_db(lambda: _session_status(sid, "idle"), timeout=90)
+    finally:
+        assert (await stack.http.delete("/api/v1/routing")).status_code == 200
+    task = await _task(sid)
+    # The @fresh steps run only after a fresh retry: one run, two checks, no escalation.
+    assert task.status == "passed" and task.model_id == "fake-open" and task.attempts == 2
+    runs = await _db_rows(Run, Run.task_id == task.id, Run.kind == "executor")
+    assert len(runs) == 1
+    assert await _db_rows(Escalation, Escalation.task_id == task.id) == []
+    assert "return a + b\n" in await _calc(stack, sid)

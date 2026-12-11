@@ -319,6 +319,10 @@ export function RoutingNote({ note, names }: { note: NoteItem; names?: Record<st
     label = `Replanning the task: ${why}`;
   } else if (action === "switch") {
     label = `Switched to ${name(d.to_model) || "another endpoint"}: ${why}`;
+  } else if (action === "restart") {
+    label = `Restarted with a short conversation on ${name(d.to_model) || "the same model"}: ${why}`;
+  } else if (action === "advise") {
+    label = `A stronger model wrote a fix plan; retrying on ${name(d.to_model) || "an open model"}: ${why}`;
   } else {
     label = `Escalated to ${name(d.to_model) || "a stronger model"}: ${why}`;
   }
@@ -351,10 +355,11 @@ const STAGE_LABEL: Record<string, string> = {
   typecheck: "Types",
   test: "Tests",
   acceptance: "Acceptance",
+  logic: "Logic check",
   review: "Review",
   none: "No checks",
 };
-const STAGE_ORDER = ["setup", "build", "lint", "typecheck", "test", "acceptance", "review", "none"];
+const STAGE_ORDER = ["setup", "build", "lint", "typecheck", "test", "acceptance", "logic", "review", "none"];
 
 /** Verification card (plan 7.5): stage chips in order; the failed stage opens with failing tests and output. */
 export function VerificationCard({ note }: { note: NoteItem }) {

@@ -1,0 +1,29 @@
+# ADR 0016: the checker's only test cannot even load (wrong module name). Nothing was tested, so the task gets a review
+# instead of passing on no evidence.
+name: m16_logic_insufficient
+roles:
+  intake:
+    - json: { type: bugfix, needs_plan: false, risk_tags: [], est_files: 1, hard: false, summary: "Fix add() in calc.py" }
+  open_executor:
+    - tools: [ { name: read_file, args: { path: "calc.py" } } ]
+    - tools: [ { name: str_replace, args: { path: "calc.py", old_str: "return a - b", new_str: "return a + b" } } ]
+    - tools: [ { name: finish, args: { status: done, summary: "Fixed add()." } } ]
+  checker@contract:
+    - json:
+        requirements: [ { id: R1, text: "add(a, b) returns a + b" } ]
+        testable: true
+  checker@hunt:
+    - json:
+        tests:
+          - requirement: R1
+            idea: "a negative number"
+            path: "tests/test_add_signs.py"
+            code: |
+              import unittest
+
+              from calculator import add
+
+
+              class AddSigns(unittest.TestCase):
+                  def test_negative(self):
+                      self.assertEqual(add(-2, 3), 1)

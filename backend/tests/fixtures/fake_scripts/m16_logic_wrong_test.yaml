@@ -1,0 +1,46 @@
+# ADR 0016: one of the checker's tests asks for something the request never said (strings rejected). Its second look
+# calls the test wrong, so the executor is not bothered and the task passes on the valid test.
+name: m16_logic_wrong_test
+roles:
+  intake:
+    - json: { type: bugfix, needs_plan: false, risk_tags: [], est_files: 1, hard: false, summary: "Fix add() in calc.py" }
+  open_executor:
+    - tools: [ { name: read_file, args: { path: "calc.py" } } ]
+    - tools: [ { name: str_replace, args: { path: "calc.py", old_str: "return a - b", new_str: "return a + b" } } ]
+    - tools: [ { name: finish, args: { status: done, summary: "Fixed add()." } } ]
+  checker@contract:
+    - json:
+        requirements: [ { id: R1, text: "add(a, b) returns a + b for every pair of numbers, negative numbers included" } ]
+        assumptions: []
+        testable: true
+  checker@hunt:
+    - json:
+        tests:
+          - requirement: R1
+            idea: "a negative number keeps its sign"
+            path: "tests/test_add_signs.py"
+            code: |
+              import unittest
+
+              from calc import add
+
+
+              class AddSigns(unittest.TestCase):
+                  def test_negative(self):
+                      self.assertEqual(add(-2, 3), 1)
+          - requirement: R1
+            idea: "strings are rejected"
+            path: "tests/test_add_types.py"
+            code: |
+              import unittest
+
+              from calc import add
+
+
+              class AddTypes(unittest.TestCase):
+                  def test_strings(self):
+                      with self.assertRaises(TypeError):
+                          add("a", "b")
+        open_questions: [ "Should add() accept strings?" ]
+  checker@confirm:
+    - json: { judgements: [ { test: 2, verdict: test_wrong, reason: "The request says nothing about strings." } ] }
