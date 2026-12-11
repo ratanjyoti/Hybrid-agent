@@ -9,6 +9,8 @@ import { useMe, type Mode, type Policy } from "@/lib/api/hooks";
 import { useUi } from "@/lib/store/ui";
 import { applyTheme, readThemePreference, type ThemePreference } from "@/lib/theme";
 
+import { ProviderKeys } from "./provider-keys";
+
 function Section({ id, title, children }: { id: string; title: string; children: React.ReactNode }) {
   return (
     <section id={id} aria-labelledby={`${id}-h`} className="space-y-4 rounded-xl border bg-surface p-5">
@@ -103,19 +105,17 @@ export function SettingsPage() {
           <p className="text-small text-text-muted">
             Model mode: <strong className="font-medium text-text">{me.data?.llm_mode === "live" ? "Live" : "Demo (scripted, free)"}</strong>
           </p>
-          <ol className="list-decimal space-y-1 pl-5 text-small text-text-muted">
-            <li>
-              Open <code className="font-mono">.env</code> in the project folder (copy <code className="font-mono">.env.example</code> if it
-              does not exist).
-            </li>
-            <li>
-              Add a key, for example <code className="font-mono">ANTHROPIC_API_KEY=...</code> or{" "}
-              <code className="font-mono">DEEPINFRA_API_KEY=...</code>, and set <code className="font-mono">LLM_MODE=live</code>.
-            </li>
-            <li>
-              Restart: <code className="font-mono">docker compose up -d</code>. Keys never leave the server.
-            </li>
-          </ol>
+          <ProviderKeys />
+          <p className="text-small text-text-muted">
+            Keys can also go in <code className="font-mono">.env</code> on the server (then restart it). A key saved here wins over the
+            same key in <code className="font-mono">.env</code>.
+            {me.data?.llm_mode !== "live" && (
+              <>
+                {" "}
+                Keys are used only when <code className="font-mono">LLM_MODE=live</code>.
+              </>
+            )}
+          </p>
         </Section>
 
         <Section id="about" title="About">

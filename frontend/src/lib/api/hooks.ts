@@ -21,6 +21,7 @@ export type Policy = "auto" | "frontier_only" | "open_only";
 
 export const keys = {
   me: ["me"] as const,
+  providerKeys: ["provider-keys"] as const,
   projects: ["projects"] as const,
   project: (id: string) => ["project", id] as const,
   projectSessions: (id: string) => ["sessions", "project", id] as const,
@@ -69,6 +70,32 @@ export function useMe() {
     queryFn: () => unwrap(api.GET("/api/v1/auth/me")),
     retry: false,
     staleTime: 5 * 60_000,
+  });
+}
+
+// ------------------------------------------------------------------ provider keys (ADR 0021)
+export type ProviderKey = Schemas["ProviderKeyOut"];
+
+export function useProviderKeys() {
+  return useQuery({
+    queryKey: keys.providerKeys,
+    queryFn: () => unwrap(api.GET("/api/v1/settings/provider-keys")),
+  });
+}
+
+/** Save (value set) or remove (value null) a provider key. The reply lists every key without its value. */
+export function useSetProviderKey() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ name, value }: { name: string; value: string | null }) =>
+      value === null
+        ? unwrap(api.DELETE("/api/v1/settings/provider-keys/{name}", { params: { path: { name } } }))
+        : unwrap(api.PUT("/api/v1/settings/provider-keys/{name}", { params: { path: { name } }, body: { value } })),
+    onSuccess: (data) => {
+      qc.setQueryData(keys.providerKeys, data);
+      qc.invalidateQueries({ queryKey: keys.me });
+      qc.invalidateQueries({ queryKey: keys.models });
+    },
   });
 }
 
