@@ -73,7 +73,8 @@ Checked on 2026-12-11 through the temporary tunnel (ADR 0019); repeat the checks
     there too.
 - Upload a project zip (still VERIFY). Vercel may limit the size of forwarded request bodies. The local limit is
   `MAX_UPLOAD_MB`. Note the largest zip that works.
-- Only the addresses listed in `APP_ORIGIN` can sign in. Preview deployments get other addresses and are refused.
+- Only the addresses listed in `APP_ORIGIN` can sign in. Other Vercel addresses of the project (branch alias, deployment
+  URLs) need a `https://<project>-*-<team>.vercel.app` entry (ADR 0019).
 
 ## Temporary: backend on this PC (ADR 0019)
 Without a server, the backend can run on this PC behind a Cloudflare quick tunnel. Only for a demo or a test:
@@ -82,8 +83,9 @@ Without a server, the backend can run on this PC behind a Cloudflare quick tunne
 - Stop the tunnel when you are done.
 
 1. In `.env`, set:
-   - `APP_ORIGIN=http://localhost:3400,http://127.0.0.1:3400,https://<your-app>.vercel.app` (add every production
-     alias Vercel shows);
+   - `APP_ORIGIN=http://localhost:3400,http://127.0.0.1:3400,https://<your-app>.vercel.app,https://<project>-*-<team>.vercel.app`.
+     Add every production alias Vercel shows. The `*` entry lets the project's other Vercel addresses (branch alias,
+     deployment URLs) sign in too;
    - `SSE_LONG_POLL_S=25` (quick tunnels do not stream server-sent events).
 
    Then run `docker compose up -d --build api worker`.

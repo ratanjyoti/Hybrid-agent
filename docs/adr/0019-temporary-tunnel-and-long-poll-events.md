@@ -34,6 +34,11 @@
   - The tunnel setup uses 25 s.
 - **Several origins.** `APP_ORIGIN` is a comma list. Both `http://localhost:3400` (with `127.0.0.1`) and the Vercel
   production addresses can sign in. When it is empty the old default applies.
+  - An entry may hold one `*`, matching letters, digits and hyphens inside one host label. Then
+    `https://<project>-*-<team>.vercel.app` covers the project's other Vercel addresses: the git-branch alias and each
+    deployment's own URL. The owner opened one of those and could not sign in.
+  - A `*` never matches a dot, so it cannot reach another domain.
+  - Vercel puts its own login in front of those addresses.
 - **HTTPS cookie.** The session cookie gets `Secure` when the request came over HTTPS (`X-Forwarded-Proto: https`), as
   every request through Vercel does. Plain `http://localhost` still works with `COOKIE_SECURE=false`. A forged header
   can only add the flag, never remove it.
@@ -63,4 +68,4 @@
   - `tests/integration/test_sse_long_poll.py`: the replay ends early; an idle response ends at the limit; a live event
     ends a waiting response; the default stays open.
   - `test_m1_api.py::test_cookie_secure_when_the_browser_used_https`.
-  - `test_core.py::test_origin_check_several_origins`.
+  - `test_core.py::test_origin_check_several_origins` and `test_origin_check_pattern_for_one_vercel_project`.

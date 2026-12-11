@@ -68,6 +68,30 @@ def test_origin_check_several_origins() -> None:
     assert not origin_allowed(s, "POST", "https://evil.example.com", None)
 
 
+def test_origin_check_pattern_for_one_vercel_project() -> None:
+    # ADR 0019: one `*` covers the project's other Vercel addresses (git branch alias, each deployment's own URL).
+    s = _settings(APP_ORIGIN="http://localhost:3400,https://hybrid-agent-*-team-projects.vercel.app")
+    for ok in (
+        "https://hybrid-agent-git-main-team-projects.vercel.app",
+        "https://hybrid-agent-vbvr7atqc-team-projects.vercel.app",
+        "https://HYBRID-agent-abc-team-projects.vercel.app/",
+    ):
+        assert origin_allowed(s, "POST", ok, None), ok
+    for bad in (
+        "https://hybrid-agent--team-projects.vercel.app.evil.com",
+        "https://hybrid-agent-x.evil.com-team-projects.vercel.app",
+        "https://hybrid-agent-a.b-team-projects.vercel.app",
+        "https://hybrid-agent-team-projects.vercel.app",
+        "http://hybrid-agent-git-main-team-projects.vercel.app",
+        "https://evil.example.com",
+    ):
+        assert not origin_allowed(s, "POST", bad, None), bad
+    assert origin_allowed(s, "POST", None, "https://hybrid-agent-git-main-team-projects.vercel.app/sign-in")
+    assert not origin_allowed(
+        s, "POST", None, "https://hybrid-agent-git-main-team-projects.vercel.app.evil.com/x"
+    )
+
+
 def test_startup_refuses_auth_none_off_loopback() -> None:
     with pytest.raises(RuntimeError, match="AUTH_MODE=none"):
         _settings(AUTH_MODE="none", APP_BIND="0.0.0.0").validate_startup()

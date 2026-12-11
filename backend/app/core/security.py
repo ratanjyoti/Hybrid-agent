@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import urlsplit
 
 import jwt
 from argon2 import PasswordHasher
@@ -45,13 +47,33 @@ def decode_token(settings: Settings, token: str) -> dict[str, Any] | None:
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 
+def origin_matches(origin: str, allowed: set[str]) -> bool:
+    """Exact match, or an entry with one `*` that stands for letters, digits and hyphens inside one host label, e.g.
+    `https://my-app-*-my-team.vercel.app` for every Vercel address of one project (ADR 0019). A `*` never matches a
+    dot, so it cannot reach into another domain."""
+    origin = origin.rstrip("/").lower()
+    for a in allowed:
+        a = a.lower()
+        if "*" not in a:
+            if origin == a:
+                return True
+        elif a.count("*") == 1:
+            head, tail = a.split("*")
+            if re.fullmatch(re.escape(head) + r"[a-z0-9-]+" + re.escape(tail), origin):
+                return True
+    return False
+
+
 def origin_allowed(settings: Settings, method: str, origin: str | None, referer: str | None) -> bool:
     """State-changing requests must carry an Origin equal to the app origin."""
     if method.upper() in SAFE_METHODS:
         return True
     allowed = settings.allowed_origins
     if origin:
-        return origin.rstrip("/") in allowed
+        return origin_matches(origin, allowed)
     if referer:
-        return any(referer.startswith(a + "/") or referer == a for a in allowed)
+        parts = urlsplit(referer)
+        return bool(parts.scheme and parts.netloc) and origin_matches(
+            f"{parts.scheme}://{parts.netloc}", allowed
+        )
     return False
