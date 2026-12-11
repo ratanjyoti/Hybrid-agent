@@ -72,6 +72,12 @@ Source of truth: `project_development_plan.md`. This log says where the build st
     changes: then follow `docs/deploy.md` "Temporary: backend on this PC" step 3.
   - Stop the tunnel when the demo or test is over (it exposes sign-in, and the worker controls this PC's Docker).
 
+- **Push to GitHub and folder upload (owner request, ADR 0020, 2026-12-11):**
+  - Push: the Changes tab and the session menu have "Push to GitHub". It commits the session's work and pushes its
+    branch (never forced) with a token from the form or `GITHUB_TOKEN`. On GitHub it links to "open a pull request".
+  - Folder upload: "Folder or zip" picks a folder, which the browser zips.
+  - The home page always shows "Add a project".
+
 - **Claude checked live (2026-12-11):** the `.env` key is now valid. Haiku, Sonnet and Opus 5.5 did a tool-call
   round trip through the app's client; the Sonnet prompt cache works. USD 0.025.
 
@@ -1014,3 +1020,28 @@ The owner asked for a stronger check that generated code does what the request s
   - `test_m1_api.py::test_cookie_secure_when_the_browser_used_https`;
   - `test_core.py::test_origin_check_several_origins`.
   - Frontend typecheck, lint and 31 vitest tests pass.
+
+### 2026-12-11: Push to GitHub and folder upload (owner request, ADR 0020)
+- **The request.** The owner asked where to add a repo or a folder, and for a push option in the frontend.
+- **Backend:**
+  - `POST /api/v1/sessions/{id}/push` and worker op `push` (`Workspace.push_branch`). The steps:
+    - commit a checkpoint;
+    - `git push <https url> HEAD:refs/heads/<branch>` from a short-lived container with network;
+    - no force push.
+  - URL and branch checks.
+  - The token is handed over once (a Redis GETDEL key, 120 s) and reaches git through GIT_ASKPASS.
+  - Failure messages for: access refused, branch already exists, not found, host unreachable.
+  - `/auth/me` gains `has_github_token`.
+- **Frontend:**
+  - `push-dialog.tsx`, with buttons in the Changes tab and the session menu;
+  - `lib/zip.ts` (browser zip with CompressionStream deflate, no new dependency);
+  - a folder picker in the new-project dialog;
+  - tabs renamed "GitHub repo / Folder or zip / Template";
+  - "Add a project" always shown on the home page.
+- **Tests:**
+  - `tests/integration/test_push.py` (2), `test_core.py::test_push_links_and_errors`, `frontend/tests/unit/zip.test.ts`
+    (4);
+  - a browser-made zip passed the sandbox's `safeunzip.py`;
+  - screenshots `home-*`, `new-project-folder-*` and `session-push-*`, checked at both sizes and in both themes.
+- **Not done.** A real push to GitHub has not been tried: that needs the owner's repository and token.
+
