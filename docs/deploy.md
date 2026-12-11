@@ -62,18 +62,48 @@ vercel --prod
 The build fails on purpose if `BACKEND_ORIGIN` is missing or not `https://`.
 
 ## 4. Check after the first deploy
-These are unverified Vercel behaviours (VERIFY), so check each one:
+Checked on 2026-12-11 through the temporary tunnel (ADR 0019); repeat the checks on a server:
 - Sign in at the Vercel address.
-  - The API accepts state-changing requests only when their `Origin` is `APP_ORIGIN`, so this checks that Vercel
-    passes the `Origin` header through.
-  - It also checks that the cookie is set.
-- Run a session and watch its events arrive live (SSE through the Vercel proxy).
-  - If Vercel cuts long streams, the page reconnects and continues from the last event.
-  - Note how often that happens.
-- Upload a project zip. Vercel may limit the size of forwarded request bodies. The local limit is `MAX_UPLOAD_MB`.
-  Note the largest zip that works.
-- Only the production address can sign in, because `APP_ORIGIN` holds one origin. Preview deployments get other
-  addresses and are refused.
+  - The API accepts state-changing requests only when their `Origin` is in `APP_ORIGIN`. Vercel passes the `Origin`
+    header through: sign-in gives 200, and a foreign `Origin` gives 403.
+  - The cookie is set (`HttpOnly; SameSite=Lax; Secure`).
+- Run a session and watch its events arrive live.
+  - Through the quick tunnel the events arrive only with `SSE_LONG_POLL_S` > 0 (ADR 0019).
+  - Behind a real server, still VERIFY whether Vercel keeps an open stream flowing. If not, set `SSE_LONG_POLL_S=25`
+    there too.
+- Upload a project zip (still VERIFY). Vercel may limit the size of forwarded request bodies. The local limit is
+  `MAX_UPLOAD_MB`. Note the largest zip that works.
+- Only the addresses listed in `APP_ORIGIN` can sign in. Preview deployments get other addresses and are refused.
+
+## Temporary: backend on this PC (ADR 0019)
+Without a server, the backend can run on this PC behind a Cloudflare quick tunnel. Only for a demo or a test:
+- The tunnel makes the sign-in page public.
+- The worker controls this PC's Docker engine.
+- Stop the tunnel when you are done.
+
+1. In `.env`, set:
+   - `APP_ORIGIN=http://localhost:3400,http://127.0.0.1:3400,https://<your-app>.vercel.app` (add every production
+     alias Vercel shows);
+   - `SSE_LONG_POLL_S=25` (quick tunnels do not stream server-sent events).
+
+   Then run `docker compose up -d --build api worker`.
+2. Start the tunnel. It points at the API only, not at the web UI:
+   ```bash
+   docker run -d --name ca-tunnel --network coding-agent_default --restart unless-stopped \
+     cloudflare/cloudflared:latest tunnel --no-autoupdate --url http://api:8000
+   docker logs ca-tunnel 2>&1 | grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' | head -1
+   ```
+   After about 30 s, `https://<tunnel>/api/v1/healthz` should answer 200.
+3. Set the tunnel address on Vercel, then redeploy:
+   ```bash
+   vercel env rm BACKEND_ORIGIN production --project <project> -y   # only when one is already set
+   vercel env add BACKEND_ORIGIN production --project <project>     # value: https://<tunnel>
+   vercel redeploy <last production deployment URL> --target production
+   ```
+4. **The tunnel address changes** whenever the container restarts (also after a reboot). Repeat step 3 with the new
+   address.
+5. **Stop:** `docker rm -f ca-tunnel`. Set `SSE_LONG_POLL_S=0` again. The Vercel site cannot reach a backend until
+   `BACKEND_ORIGIN` points at one again.
 
 ## Updating
 - Server: `git pull`, then the same `up -d --build` command.

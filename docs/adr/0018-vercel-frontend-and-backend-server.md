@@ -1,6 +1,7 @@
 # ADR 0018: Frontend on Vercel, backend on a Docker server
 
-- Status: accepted (built and checked locally; the first real deploy is still to come)
+- Status: accepted. Deployed on 2026-12-11. Until a server exists, the backend runs temporarily on the owner's PC
+  behind a tunnel (ADR 0019).
 - Date: 2026-12-11
 - Changes:
   - plan section 11 (Docker and local run) and section 12 (exposure: the app was bound to 127.0.0.1);
@@ -39,8 +40,9 @@ The owner chose this split over two alternatives:
     weaker.
 - **Docker control.** The worker still controls the server's Docker engine, so the server must be dedicated to this
   app. Remote sandboxes (P3) would remove this.
-- **Preview deployments** cannot sign in, because `APP_ORIGIN` holds one address.
-- **VERIFY on the first deploy** (`docs/deploy.md` step 4):
+- **Preview deployments** cannot sign in, because `APP_ORIGIN` lists only the production addresses (a comma list since
+  ADR 0019).
+- **VERIFY on the first deploy** (`docs/deploy.md` step 4; results in ADR 0019):
   - whether Vercel's proxy passes the `Origin` header and `Set-Cookie`;
   - whether it keeps SSE streams open (the client reconnects from the last event if not);
   - the largest upload it forwards.

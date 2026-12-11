@@ -60,10 +60,17 @@ Source of truth: `project_development_plan.md`. This log says where the build st
   - A 429, 401/403 or "no credits" moves the call to the next key at once.
   - All three keys checked live.
 
-- **Deploy: frontend on Vercel, backend on a Docker server (owner request, ADR 0018, 2026-12-11, uncommitted):**
+- **Deploy: frontend on Vercel, backend on a Docker server (owner request, ADR 0018, 2026-12-11):**
   - `frontend/next.config.ts` forwards `/api/*` to `BACKEND_ORIGIN`. The server uses
     `deploy/docker-compose.server.yml` and `deploy/Caddyfile.server`. The guide is `docs/deploy.md`.
-  - Checked locally (see the log entry below). Not deployed yet: the owner needs `vercel login` and a server.
+  - **Live since 2026-12-11** on the Vercel project `hybrid-agent`. The addresses are listed by `vercel alias ls`; they
+    are kept out of the public repo.
+  - There is no server yet, so the backend runs **temporarily on this PC** (ADR 0019):
+    - the `ca-tunnel` container (Cloudflare quick tunnel to `api:8000`);
+    - `SSE_LONG_POLL_S=25`, and `APP_ORIGIN` lists localhost and the Vercel addresses.
+  - The tunnel address is in Vercel's `BACKEND_ORIGIN` only, not in the repo. When the container restarts, the address
+    changes: then follow `docs/deploy.md` "Temporary: backend on this PC" step 3.
+  - Stop the tunnel when the demo or test is over (it exposes sign-in, and the worker controls this PC's Docker).
 
 - **Claude checked live (2026-12-11):** the `.env` key is now valid. Haiku, Sonnet and Opus 5.5 did a tool-call
   round trip through the app's client; the Sonnet prompt cache works. USD 0.025.
@@ -84,6 +91,8 @@ Source of truth: `project_development_plan.md`. This log says where the build st
 ## Open questions for the owner
 - Frontier models: `ANTHROPIC_API_KEY` in `.env` is valid since 2026-12-11. It sees Opus 5.5, Sonnet 5.5, Haiku 5.5
   and Fable 5.2. The OpenAI account still returns `insufficient_quota`.
+- Vercel backend: the tunnel from this PC is a stopgap (ADR 0019). For lasting use, a Linux server for ADR 0018 is
+  needed. Still VERIFY: the largest upload Vercel forwards.
 - NVIDIA keys were pasted into the chat (2026-12-09 and 2026-12-11), so rotating them at build.nvidia.com is
   recommended.
 - Optional: delete the old, unused Docker data disk on C:
@@ -977,4 +986,31 @@ The owner asked for a stronger check that generated code does what the request s
   - the merged server compose config is right (proxy waits for the API only, no web), and `caddy validate` passes.
 - Open (VERIFY on the first deploy): whether Vercel's proxy keeps the `Origin` header and `Set-Cookie`, whether it
   keeps SSE open, and its upload size limit.
-- The Vercel CLI (56.5.0) is installed, but its saved token is invalid: the owner must run `vercel login`.
+- The Vercel CLI (56.5.0) is installed, but its saved token is invalid: the owner must run `vercel login`. (Done later
+  that day.)
+
+### 2026-12-11: First Vercel deploy, through a tunnel from this PC (owner request, ADR 0019)
+- **The failure.** The first production build failed on the ADR 0018 guard: `BACKEND_ORIGIN` was unset. The owner
+  chose to run the backend on this PC behind a Cloudflare quick tunnel.
+- **SSE through the tunnel.**
+  - Problem: sign-in worked, but the events stream delivered nothing through the tunnel (no bytes in 40 s). It
+    delivered at once inside Docker. Quick tunnels hold a response until it ends.
+  - Fix: long-poll mode, `SSE_LONG_POLL_S`. A response ends 0.3 s after it has sent events, or after N idle seconds.
+    The client asks again after 250 ms from its last seq, and a clean end is no longer counted as a failure.
+- **Other changes:**
+  - `APP_ORIGIN` is a comma list;
+  - the cookie gets `Secure` on HTTPS requests (`X-Forwarded-Proto`).
+- **Peer review.** Peer session coding-agent-76 pointed out the risk of a public sign-in on a PC whose Docker also
+  runs other projects. It is recorded in ADR 0019, together with an instruction to stop the tunnel after use.
+- **Checked on production through Vercel and the tunnel:**
+  - healthz 200; `/me` 401;
+  - sign-in 200 with the Vercel `Origin`, 403 with a foreign one;
+  - the cookie is `HttpOnly; SameSite=Lax; Secure`;
+  - the session list is 200;
+  - the replay arrives (172 lines, as on localhost);
+  - a live event published 3 s into an idle response arrived 0.9 s later.
+- **Tests:**
+  - new `tests/integration/test_sse_long_poll.py` (2 tests);
+  - `test_m1_api.py::test_cookie_secure_when_the_browser_used_https`;
+  - `test_core.py::test_origin_check_several_origins`.
+  - Frontend typecheck, lint and 31 vitest tests pass.
