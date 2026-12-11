@@ -11,6 +11,7 @@ from pydantic import BaseModel, ValidationError
 from sqlalchemy import Float, case, cast, func, select
 
 from app.api.deps import DB, CurrentUser
+from app.core import keystore
 from app.core.errors import bad_request, not_found
 from app.core.settings import get_settings
 from app.db.models import LlmCall, ModelHealth
@@ -139,6 +140,7 @@ def test_cost(ep: Endpoint) -> Decimal:
 
 
 async def registry_for(db: DB) -> Registry:
+    await keystore.refresh(db)  # keys saved on the Settings page (ADR 0021)
     return get_registry().with_overrides(await load_overrides(db))
 
 

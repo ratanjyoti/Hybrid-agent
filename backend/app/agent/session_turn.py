@@ -33,6 +33,7 @@ from app.agent.prompts import system_prompt
 from app.agent.runner import ActiveRun, ExecutorJob, RunReport, SandboxHandle, run_executor, start_run
 from app.agent.schemas import IntakeResult, PlanResult, schema_block
 from app.agent.store import DbRunStore
+from app.core import keystore
 from app.core.logging import get_logger
 from app.db.models import Approval, LlmCall, Message, Plan, Project, Run, Task
 from app.db.models import Session as SessionRow
@@ -280,6 +281,7 @@ class SessionTurn:
             project = await db.get(Project, session.project_id)
             if project is None:
                 return False
+            await keystore.refresh(db)  # provider keys saved on the Settings page (ADR 0021)
             overrides = await load_overrides(db)
             if overrides is not None:  # routing settings saved on the Models page (M8)
                 self.deps.client.registry = self.deps.client.registry.with_overrides(overrides)

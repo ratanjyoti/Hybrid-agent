@@ -167,6 +167,9 @@ async def terminal_command(job: ClaimedJob) -> None:
 @handler("run_eval")
 async def run_eval(job: ClaimedJob) -> None:
     """An evaluation run started from the Evals page (plan section 15). Runs its sessions in-process."""
+    from app.core import keystore
     from app.evals.runner import EvalRunner
 
+    async with get_sessionmaker()() as db:
+        await keystore.refresh(db, force=True)  # keys saved on the Settings page (ADR 0021)
     await EvalRunner(str(job.payload["eval_run_id"])).run()

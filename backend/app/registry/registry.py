@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
+from app.core.keystore import stored_env
 from app.core.settings import Settings, env_value, get_settings
 from app.registry.overrides import RoutingOverrides, effective_bindings
 from app.registry.schema import (
@@ -68,7 +68,9 @@ FAKE_FRONTIER_ONLY_ROLES = {"open_executor", "ask"}  # the roles frontier_only m
 class Registry:
     file: RegistryFile
     settings: Settings
-    env: Mapping[str, str] = field(default_factory=lambda: os.environ)
+    env: Mapping[str, str] = field(
+        default_factory=lambda: stored_env
+    )  # .env plus keys saved in the app (ADR 0021)
     overrides: RoutingOverrides | None = None  # saved on the Models page (settings table)
 
     def with_overrides(self, overrides: RoutingOverrides | None) -> Registry:

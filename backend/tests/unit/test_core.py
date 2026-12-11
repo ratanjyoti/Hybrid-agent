@@ -160,3 +160,27 @@ def test_push_links_and_errors() -> None:
     assert "could not be reached" in push_error_message(
         "fatal: unable to access 'x': Could not resolve host: x", has_token=False
     )
+
+
+# ---------------------------------------------------------------------- provider key store (ADR 0021)
+def test_keystore_encryption_and_overlay(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.core import keystore
+
+    token = keystore.encrypt("sk-secret-value-1234", secret="s1" * 20)
+    assert "sk-secret" not in token
+    assert keystore.decrypt(token, secret="s1" * 20) == "sk-secret-value-1234"
+    assert keystore.decrypt(token, secret="s2" * 20) is None
+    assert keystore.decrypt("not-a-token", secret="s1" * 20) is None
+    assert keystore.last4("sk-secret-value-1234") == "1234" and keystore.last4("short") == ""
+    assert "OLLAMA_API_BASE" not in keystore.EDITABLE_KEYS and "NVIDIA_API_KEY_2" in keystore.EDITABLE_KEYS
+
+    monkeypatch.setenv("OPENAI_API_KEY", "from-env")
+    keystore.reset_for_tests()
+    try:
+        assert keystore.stored_env.get("OPENAI_API_KEY") == "from-env"
+        keystore._keys["OPENAI_API_KEY"] = "from-app"
+        assert keystore.stored_env["OPENAI_API_KEY"] == "from-app"
+        assert "OPENAI_API_KEY" in set(keystore.stored_env)
+        assert keystore.stored_env.get("NO_SUCH_VAR_X") is None
+    finally:
+        keystore.reset_for_tests()
