@@ -3,13 +3,65 @@
 Source of truth: `project_development_plan.md`. This log says where the build stands so any agent can continue.
 
 ## Current state (2026-12-09)
-- **M0 to M8 done** (acceptance checks passed, see log). **Current milestone: M9 Evaluation harness v1.**
+- **M0 to M8 done; M9 done in demo mode** (acceptance checks passed, see log). The real M9 run (hybrid vs
+  frontier_only, about USD 15) waits for a frontier key and the owner's approval. **Next milestone: M10.**
 - The stack runs **live** (`LLM_MODE=live` in `.env`, owner's choice 2026-12-09) with the owner's NVIDIA key. The
   NIM smoke tests passed. OpenAI's key has no credits, and there is no Anthropic key, so the frontier roles fall
   back to open models with a warning (see open questions).
 - Browser tests switch the api and worker to demo mode and back again: use `scripts/dev.sh e2e [args]`.
 - Docker Desktop's engine crashed during the first `docker compose build` (drive C: had ~3.5 GB free; Docker's data
   disk lived on C:). **Resolved 2026-12-08: Docker's data disk now lives on E:** (owner's choice), see below.
+
+- **Progress-based escalation (owner request, ADR 0012, 2026-12-09, uncommitted):**
+  - new `agent/progress.py`, `agent/envcheck.py` and `agent/judge.py`, plus `prompts/judge.md`;
+  - `escalation.assess` / `apply_judge`, a new `judge` role in `models.yaml`, and a new event `task.assessment`;
+  - tests:
+    - unit: `tests/unit/test_progress_escalation.py` (38 tests);
+    - integration (real sandbox, FakeModel): 3 new scenarios in `test_m7_scenarios.py`, with scripts
+      `m7_churn` (stalled → E2), `m7_envfix` (missing package → one ENV retry) and `m7_judge` (changed → judge →
+      escalate).
+  - The judge's prompt includes the user request, capped at 1,500 characters (`JUDGE_REQUEST_CHARS`).
+  - Full suite on a quiet stack: **340 passed, 1 skipped, 12 deselected (386 s)**; ruff, format and mypy (94 files)
+    clean.
+  - `test_stop_then_retry_with_rescue_model` failed once in an earlier full run and passed alone and in the final run.
+    It may be timing-flaky.
+  - Two full suites at once on the shared `coding_agent_test` db hang each other. Run one at a time, with
+    `docker compose run --rm --no-deps`.
+
+- **Token and frontier cost reductions (owner request, ADR 0013, 2026-12-11, uncommitted):**
+  - Built from `docs/lean-token-design.md`: phases A to C and levers F1 to F8. See the log entry below.
+  - Tests: new `tests/unit/test_lean_tokens.py` (20 tests) and 3 new M7 scenarios (advisor, restart, fresh retry); full suite 361 passed, 2 failed (both pass alone; see the log).
+  - Not built: F9 and F10 (they need evaluation data and a new approval UI).
+
+- **Planner context and budget (owner request, ADR 0014, 2026-12-11, uncommitted):**
+  - The planner's repo map lists the files that match the request first. Its old reads are hidden (it keeps 5).
+    It reads in batches and writes notes. Near its budget it gets a wrap-up note instead of a hard stop.
+  - Cache reads count at a tenth in every run's token budget.
+  - Tests: see the log entry below.
+
+- **Live check on a real repository (owner request, ADR 0015, 2026-12-11, uncommitted):**
+  - pallets/click with a real upstream bug and its tests as hidden tests, on the free NVIDIA models (`open_only`).
+  - Run 1: the code was right (hidden 9/9, click's suite passed), but every executor hit the 80k token budget, so the
+    task failed without verification or regression tests.
+  - Five fixes (D1 to D5), then run 2: **task passed with setup, lint and tests verified, 7 regression tests written,
+    hidden 9/9, click's suite 2,667 passed, USD 0**.
+  - The Anthropic key the owner gave is rejected (401 "invalid x-api-key"), so no Claude run yet. D3 (the thinking
+    block retry) is VERIFY until one runs.
+
+- **Logic check after the verifier (owner request, ADR 0016, 2026-12-11, uncommitted):**
+  - After the tests pass, a checker model writes a contract from the request only, then up to 3 property-based tests
+    that try to break the change. Confirmed violations go back to the executor as failing tests.
+  - Each checker call has a time limit.
+  - Tests: unit tests, 3 scripted integration scenarios, full suite. A live check on the free NVIDIA models caught
+    both planted bugs. See the log entry below.
+
+- **Spare keys for one host (owner request, ADR 0017, 2026-12-11, uncommitted):**
+  - The five NIM endpoints use `NVIDIA_API_KEY` and then `NVIDIA_API_KEY_2` and `_3`.
+  - A 429, 401/403 or "no credits" moves the call to the next key at once.
+  - All three keys checked live.
+
+- **Claude checked live (2026-12-11):** the `.env` key is now valid. Haiku, Sonnet and Opus 5.5 did a tool-call
+  round trip through the app's client; the Sonnet prompt cache works. USD 0.025.
 
 ## Milestone checklist
 - [x] M0 Bootstrap
@@ -21,14 +73,14 @@ Source of truth: `project_development_plan.md`. This log says where the build st
 - [x] M6 Frontend core
 - [x] M7 Planner, tasks, verifier, router, escalation, review
 - [x] M8 Cost, usage, models and routing UI (plus General chat, owner request)
-- [ ] M9 Evaluation harness v1
+- [x] M9 Evaluation harness v1 (demo-mode acceptance; the real run needs a frontier key and approval)
 - [ ] M10 Hardening and docs
 
 ## Open questions for the owner
-- For real hybrid routing, frontier models need a working key: add `ANTHROPIC_API_KEY`, or add credits to the
-  OpenAI account (it returns `insufficient_quota`). Until then the planner, reviewer and frontier executor use
-  open models on NIM. The Models page shows each model's status.
-- The NVIDIA key was pasted into the chat on 2026-12-09. Rotating it at build.nvidia.com is recommended.
+- Frontier models: `ANTHROPIC_API_KEY` in `.env` is valid since 2026-12-11. It sees Opus 5.5, Sonnet 5.5, Haiku 5.5
+  and Fable 5.2. The OpenAI account still returns `insufficient_quota`.
+- NVIDIA keys were pasted into the chat (2026-12-09 and 2026-12-11), so rotating them at build.nvidia.com is
+  recommended.
 - Optional: delete the old, unused Docker data disk on C:
   (`%LOCALAPPDATA%\Docker\wsl\disk\docker_data.vhdx`, 17 GB) to free space. The agent was not permitted to delete it.
 
@@ -75,6 +127,8 @@ Source of truth: `project_development_plan.md`. This log says where the build st
 | @types/node | raised from the scaffold's `^20` to `^26` (matches the Node 26 runtime; vitest 5 needs >= 22) |
 
 ## Notes for the next agent
+- Token optimisation (ADR 0010, plan 5.12): output filtering, tokenizer estimates, per-role limits, response cache
+  (one-shot calls only), running session summary, optional Ollama model, wasted-token KPIs in `GET /usage`.
 - Sandbox (M2): only the worker talks to Docker (`app/sandbox/manager.py`). Session containers keep `/workspace` as
   their workdir and every exec passes the worktree as its own workdir: Docker would create a missing workdir as root,
   and the worktree only exists after `git worktree add`. Commands run as `bash -lc` in their own process group
@@ -536,3 +590,365 @@ Acceptance (commands and results):
   - `/clear` in a chat session selecting the hidden chat project on Home
 - Some screenshots show sessions as "8 hr. ago" because the laptop slept during one background run. The host and
   container clocks agree.
+
+### 2026-12-09: Token optimisation (owner request, ADR 0010; outside the milestone list)
+Built (details and reasons in `docs/adr/0010-token-optimisation.md` and plan section 5.12):
+- Command output is filtered before truncation (`app/sandbox/output.py::clean_command_output`): escape codes,
+  progress redraws, repeated and number-only-different lines, blank runs. `bash` results are cut to 1,500 + 4,500
+  characters; `run_tests` and verifier excerpts are filtered too. Error signatures still use the raw output.
+- Token estimates (`app/llm/tokens.py`): LiteLLM's bundled tokenizer (offline) with a per-run correction factor
+  learnt from the provider's prompt tokens; used for compaction and E6 in `loop.py`.
+- `role_limits` in `models.yaml`: output limit per role and `reasoning_effort` (only for `supports.reasoning_effort`
+  models: GPT-5.5, Gemini 3.5 Flash; never Claude, where it would switch thinking on).
+- Response cache (`app/llm/response_cache.py`, Redis, `RESPONSE_CACHE_TTL_S`): intake, titles, approaches-tried and
+  history summaries only; hits are `llm_calls.status = 'cached'` with zero tokens. Not for agent steps, tools, cut-off
+  answers, fake endpoints or eval runs.
+- Running session summary: migration **0002** (`sessions.history_summary`, `history_summary_until`);
+  `SessionTurn._fold_history` folds older messages once 6 are waiting; 6 recent messages stay verbatim.
+- Optional local model: `ollama-local` (Ollama, `OLLAMA_API_BASE`, `api_base_env` in the endpoint schema),
+  bound last for intake and small. Compose maps `host.docker.internal` to the host gateway.
+- `GET /usage` KPIs: `tokens`, `tokens_per_resolved_task`, `wasted_tokens`, `wasted_cost_usd`, `wasted_share`,
+  `cached_responses`. Wasted = runs named in `escalations.from_run_id`, plus runs of failed tasks.
+
+Acceptance (commands and results):
+- `docker compose run --rm -v <backend>:/app worker sh -c "pytest -q --cov=app"` -> **289 passed, 12 deselected
+  (live) in 357 s**, coverage **89 %**. `ruff format --check`, `ruff check`, `mypy` (91 files) clean.
+- New tests: `tests/unit/test_token_optimisation.py` (filtering, estimator, role limits, cache hits and exclusions,
+  Ollama endpoint, history split and render) and `tests/integration/test_token_efficiency_api.py` (wasted tokens and
+  cached responses against seeded runs and escalations).
+
+Open:
+- VERIFY with live calls: `reasoning_effort` on GPT-5.5 and Gemini (OpenAI key has no credits) and Ollama's
+  `num_ctx` (no Ollama server here).
+- M9's report should add tokens per resolved task per profile, waste included.
+- Not committed: the working tree also holds M9 work in progress by another session in the same files
+  (`session_turn.py`, `client.py`, `models.yaml`), so the owner decides how to split commits.
+
+### 2026-12-09: Whole-app check with a live session (owner request, ADR 0011)
+Changed:
+- Usage page: a "Tokens" section with three tiles (tokens per resolved task, wasted on replaced attempts, answers
+  from cache); `schema.d.ts` regenerated; `cost-models.spec.ts` checks 8 KPI tiles and the new section. Screenshots
+  `docs/screenshots/usage-*` retaken at both sizes and themes.
+- Zip upload returned 500: `/data/uploads` on the named volume was owned by root and the api runs as uid 1000. The
+  image now creates it owned by `app`, and the worker (root at start) fixes an existing volume
+  (`app/workers/startup.py::ensure_upload_dir`, `tests/unit/test_worker_startup.py`).
+- Model outages (ADR 0011): LiteLLM wraps a provider error raised while streaming in `MidStreamFallbackError`, so an
+  OpenAI `insufficient_quota` looked like an unknown error and was retried. `client.root_error` follows
+  `original_exception`; `model_unavailable` now maps to E7 (switch to the next model in the tier, then escalate when the
+  tier has no other model); the planner tries up to 3 models. Test: `test_model_down_switches_then_escalates`
+  (`m7_model_down.yaml`) and a classify-error unit test.
+- Acceptance checks: the live planner wrote a `test` acceptance item as a whole command, which the verifier wrapped in
+  `test_narrow` again (`python -m unittest -q 'python -m unittest -q tests...'`), so a correct task was blocked.
+  `verifier.narrow_test_command` strips the template's own prefix and runs other whole commands as they are; the
+  planner prompt says a `test` item is a test id only. E7's text now covers an unreachable model too.
+- Fallback memory (ADR 0011 point 4): a second live run failed because the planner's MiniMax stream stalled for 6 min
+  and the next try went back to GPT-5.5 (its 5-minute unhealthy mark had expired). Runs now carry `avoid_models`
+  (planner retries, and the model an E7 switch leaves), and a stream that sends nothing for 120 s after its first
+  chunk is cut (`client.iter_with_idle_limit`). Tests: `tests/unit/test_model_fallback.py`.
+
+Acceptance (commands and results):
+- `docker compose run --rm --no-deps worker sh -c 'ruff check . && ruff format --check . && mypy && pytest -q -m "not
+  live"'` -> **297 passed, 1 skipped, 12 deselected in 349 s**; ruff, format and mypy (91 files) clean.
+- Frontend: eslint, tsc, vitest (31) pass.
+- e2e (81 specs): could not finish today. The fastapi template's `pip install -e ".[dev]"` stalls on this network
+  (PyPI index at about 2 KB/s, read timeouts on files.pythonhosted.org), so both worker slots block; seen by watching
+  the sandbox processes during a single-spec run. The same suite passed 68/68 earlier today. Rerun when the network is
+  normal.
+- Live session 01M9CQF8WSE7GF812KXB64S1QE (NIM free trial, `textkit` zip: fix `word_count`, add `slugify`): the planner
+  fell back from GPT-5.5 (no credits) to MiniMax M3.1 Flash. The first executor run wrote both functions; the code passes
+  the project's tests and 3 hidden tests. T1 was nevertheless blocked by the doubled acceptance command (fixed above).
+- Live session 01M9CSN8QK4K96PW29RXP9HKFJ (after the acceptance fix): failed in planning. GPT-5.5 failed, MiniMax's
+  stream stalled 6 min then returned 500s, and the third try went back to GPT-5.5. This led to the fallback-memory fix.
+- Live session 01M9CXFPYQN23JBP4R2KM13MQ0 (all fixes deployed): **both tasks passed, 1,098 s, USD 0**.
+  - Planner: GPT-5.5 unreachable (DNS failure for api.openai.com from the containers that hour), then MiniMax planned
+    in 462 s.
+  - T1 was routed to the frontier executor. GPT-5.5 was unreachable, so E7 switched to MiniMax (plan 5.2 fallback).
+  - The test, acceptance and required review stages passed for T1 and T2.
+  - The agent's code passes its own tests and 3 hidden tests (word_count, slugify basics, max_length).
+  - Usage: 29 calls, 120,745 tokens, 60,372 tokens per resolved task, 2 cached responses.
+  - Most of the time is NIM latency (the free trial answers slowly).
+
+### 2026-12-09: M9 Evaluation harness v1 (ADR 0009)
+Built:
+- Dataset `evals/` (built by a subagent): tasks T01-T10 over three small repos (`py-todo-api`, `ts-utils`,
+  `py-cli`) with hidden tests and reference solutions. `evals/verify_tasks.sh` checks each task three ways: the repo's
+  own tests pass, the hidden tests fail before the solution and pass after it. Its final run: 10/10 as expected.
+- Backend `app/evals/`: `tasks.py` (format, loader), `estimate.py`, `runner.py` (in-process, one eval project per task
+  and profile, hidden tests in the session's sandbox), `stats.py` (McNemar exact, paired bootstrap, non-inferiority
+  margin 5 points), `report.py` (Markdown), `run.py` (CLI). API `app/api/evals.py`. UI `/evals`: list, New run dialog
+  with estimate and required cap, run detail with metrics, paired comparison and per-task matrix.
+- Shared eval package cache (`EVAL_CACHE_VOLUME`, default `coding-agent-evals-cache`), mounted over each eval
+  sandbox's `/workspace/.cache`. User projects keep their own cache on the project volume (`CACHE_ENV` in
+  `sandbox/manager.py`, which also re-enables pip's cache and raises download timeouts).
+- Fixes found on the way: an eval run whose job died in a worker restart blocked new runs (`jobs/queue.py` now marks
+  it failed, and starting a run closes leftovers); a finished run lost `llm_mode` because the runner replaced the
+  summary (now merged); the screenshot spec creates only the data the selected screens need and waits for
+  animations; the metrics table fits a phone for two profiles.
+
+Acceptance (commands and results):
+- `docker compose run --rm --no-deps -e LLM_MODE=fake worker python -m app.evals.run --name "M9 fake acceptance"
+  --max-usd 100 --report /eval_reports` -> 20/20 items done: hybrid 10/10 and frontier_only 10/10 resolved, false
+  passes 0 %, McNemar p = 1.000, cost ratio 0.205 (95 % CI 0.037 to 0.492). Report:
+  `docs/eval_reports/2026-12-09-fake-7hy711.md` (marked as a demo-mode pipeline test).
+- Unit tests `tests/unit/test_eval_stats.py` check McNemar and the bootstrap against known values;
+  `tests/integration/test_eval_runner.py` and `test_evals_api.py` pass, including the restart case;
+  `test_sandbox.py -m docker` covers both caches.
+- e2e `tests/e2e/evals.spec.ts` passed (1.2 min, demo mode). Screenshots `docs/screenshots/evals-*`, `eval-new-*` and
+  `eval-run-*` at 1440x900 and 390x844 in light and dark (12 passed with axe), reviewed.
+
+Open:
+- The real run (plan M9 acceptance 2): there is no working frontier key (no Anthropic key, OpenAI without credits), so
+  hybrid vs frontier_only cannot be measured yet. Ask the owner before any real run (estimate about USD 15).
+- Tokens per resolved task per profile in the eval report (suggested by the token-optimisation session).
+- `coding-agent-evals-cache` is a Docker volume created for this; `docker volume rm` it to reclaim space.
+
+### 2026-12-11: Token and frontier cost reductions (owner request, ADR 0013; outside the milestone list)
+The proposal is `docs/lean-token-design.md`, built from the live usage of 2026-12-09. What changed:
+
+Context:
+- **C1 task pack.** `agent/taskpack.py` loads up to 4 files by code: the planner's `files_hint`, else ripgrep on the
+  task's code terms. They become a separate user message after the task and are counted as read
+  (`ToolRuntime.preload`).
+- **C4 masking.** `compaction.mask_old_results` turns tool results older than the newest 3 into one line. It works in
+  batches of 10 on caching endpoints and at once elsewhere.
+- **F1 rolling cache.** `context.with_rolling_cache` adds a third Claude cache breakpoint on the newest message.
+- **C2 and C3 smaller defaults.** README cut at 6k characters; `read_file` 400 lines and `search` 50 results by
+  default.
+
+Loop:
+- **L1** rewritten executor prompt, plus **F7** `executor_frontier.md` for the frontier executors.
+- **L2** `todo_write` only when `est_files` is 3 or more.
+- **L3 fresh retry** (`ActiveRun.restart`, `TaskRunner.repair_note`) when a retry would continue over 12k tokens.
+- **L4 token budgets per run** (`Budget.max_input_tokens`).
+
+Models:
+- **M1** the title comes from intake.
+- **M2** `role_limits.thinking: false` sends an endpoint's `no_thinking_params`; the reviewer gets 2k tokens and low
+  reasoning.
+- **M3** `planner_budget`: 15 steps and 120k tokens.
+- **M4 advisor role.** One tool-free frontier call writes `AdvisorAdvice` and a fresh open run follows it.
+- **M5** per-endpoint `prompt_cache` (NIM MiniMax: none).
+
+Frontier levers:
+- **F2** R5-hard is `advise_then_open`, with a required frontier review.
+- **F3** Sonnet first for planner and reviewer; `planner_deep` (Opus) for new projects and hard work.
+- **F5** one fresh restart on E4, E5 and E6.
+- **F6** the advised retry avoids the failed model's family.
+- **F8** sampled reviews go to `reviewer_lite`.
+
+The escalation ladder from the open executor is now:
+1. Reflect.
+2. Restart (E4, E5, E6 only).
+3. Advisor plus an open retry.
+4. Frontier executor.
+5. Stop or rescue.
+
+`advisor: false` or `lateral_before_frontier: false` in `routing.yaml` switches the extra steps off.
+
+Fixes found on the way:
+- YAML reads `off` as `false`, so `thinking` is a boolean.
+- `no_thinking_params` merges into an endpoint's own `extra_body`.
+- The rolling breakpoint can sit on the task message.
+- After a replan into R5, the advisor step runs too: it used to start the open executor without advice, which looped
+  into a second plan conflict and a stop.
+- When the advisor gives no answer, the frontier executor works with the rule's normal review.
+
+Line endings:
+- Files edited from the host with Python had become CRLF. They were converted back to LF.
+- Ten other files in `backend/` (not touched here) are CRLF in the working copy. Git normalises them on commit
+  (`.gitattributes`).
+
+FakeModel:
+- `first_request` skips the task pack and the fresh-retry note.
+- New script keys `<role>@fresh`, `<role>@advised` and `<role>@handoff` give a new run its own steps.
+- `planner_deep` and `reviewer_lite` use the `planner` and `reviewer` scripts unless named.
+
+Tests:
+- Unit: new `tests/unit/test_lean_tokens.py`, 20 tests:
+  - masking and its batches; the pack being hidden;
+  - the rolling cache and `cache_control`; `cache_mode`;
+  - `code_terms` and `rank_matches`; building the pack;
+  - todo and read defaults; the README cap;
+  - planner and token budgets; R2 staying on the frontier;
+  - the `cheaper_first` ladder; `family`; `AdvisorAdvice` in the task message;
+  - the run token budget; masking during a run; `thinking: false` params.
+- Integration, in `test_m7_scenarios.py`:
+  - `test_escalation_asks_the_advisor_before_a_frontier_run` (`m7_advise`);
+  - `test_a_loop_gets_one_fresh_restart` (`m7_restart`);
+  - `test_a_long_retry_starts_a_fresh_conversation` (`m7_fresh`, through a routing override);
+  - scenario 6 now covers replan → R5 → advisor → open executor → required review.
+- Tests updated for the new defaults: `test_registry`, `test_agent_parts`, `test_m7_parts`,
+  `test_token_optimisation`, `test_m8_api` (the planner is Sonnet first), and `test_session_flow` (the title comes from
+  intake; no title run).
+- ruff, format and mypy (95 files) clean. Frontend: eslint and `tsc --noEmit` clean (after `next typegen`).
+- Full suite (`-m "not live"`): **361 passed, 2 failed, 1 skipped, 12 deselected (846 s)**. Both failures pass when run
+  alone on a quiet stack:
+  - `test_approval_for_ask_command` is a race in the test: `set_session_status` commits before it emits the
+    `session.status` event.
+  - `test_workspace_api::test_changes_files_revert_undo` is sandbox flakiness.
+- Across three runs, `test_sandbox.py` and `test_workspace_api.py` failed in a different combination each time (empty
+  `docker exec` output). The sandbox code has not changed since 12-09, and they pass alone. Load on Docker Desktop is
+  the likely cause (other projects' containers were running too).
+
+Open:
+- VERIFY live:
+  - Anthropic reads a cache breakpoint on a `tool_result` (`cache_read_input_tokens` on step 2 of a Claude run);
+  - `no_thinking_params` per provider (none set yet; `thinking: false` does nothing until then).
+- The M9 evaluation against real models decides which defaults stay: tokens per resolved task and the pass rate per
+  change. Ask the owner first; it costs money.
+- Not built: F9 (routing tuned from results), F10 (a frontier spending guard per session; new approval kind and UI),
+  M5's automatic cache measurement, and editing `max_input_tokens` and `planner_budget` in the routing card.
+- `frontend/src/lib/api/schema.d.ts` was not regenerated (the api container runs the old code). The routing card
+  keeps the new defaults fields through the draft spread.
+
+### 2026-12-11: Planner context and budget (owner request, ADR 0014; outside the milestone list)
+The owner found that the frontier planner spends many tokens learning the codebase. Before this change the planner
+started with about 15k tokens and then read in a loop: old reads were never hidden, so each file was sent again on
+every step. The 120k-token budget counted cache reads in full, and at that limit the run ended with no plan. Only 3
+live planner runs are recorded (MiniMax on small repos); no frontier planner run has been measured yet.
+
+Built (details in `docs/adr/0014-planner-context-and-budget.md`):
+- **P1 focused repo map.** `taskpack.focus_files` picks up to 20 files: @mentions and named paths, then the best
+  ripgrep matches for the request's code terms. The planner's repo map (`ProjectContextCache.get(priority=...)`) and
+  its `repo_map` tool list them first. The task pack reuses this search (`build_task_pack(located=...)`). Executors
+  keep the plain, byte-stable map.
+- **P2 masking for the planner.** It keeps its newest 5 tool results (`PLANNER_KEEP_RESULTS`, `RunState.mask_keep`),
+  and its prompt asks for short notes after each round of reading.
+- **P3 batched reads.** The planner prompt asks for every read and search it needs in one turn.
+- **P4 wrap-up.** At 70 % of the run's token or cost budget, or on its last step, a planner run gets a note to stop
+  reading and answer. Tool calls after the note are not run. It has 3 more calls (`WRAP_UP_CALLS`), then BUDGET as
+  before. Executors still stop at their budget, because E5 depends on it.
+- **P5 token budget weight.** `loop.budget_tokens` counts cache reads at 0.1 in `max_input_tokens` for every run.
+- `loop.executor_loop` checks the step budget at the top of each step (`_budget_spent`), not in the `while` condition.
+- Docs: ADR 0014, `docs/workflow-overview.md` step 2.
+
+Tests:
+- New `tests/unit/test_planner_budget.py`, 12 tests:
+  - the cache-read weight;
+  - wrap-up then an answer; wrap-up giving up after 3 calls; the last step kept for the answer;
+  - executors still stopping at their budget;
+  - `_near_budget` on cost, tokens and steps;
+  - the planner keeping 5 results;
+  - `focus_files` (order, cap, never raises); the task pack reusing the search;
+  - the context cache keyed by focus, with executors' plain map unchanged.
+- ruff, format and mypy (95 files) clean.
+- Full suite (`-m "not live"`) on a quiet stack: **374 passed, 1 skipped, 12 deselected (399 s)**.
+- An earlier run at the same time as a peer's full suite failed `test_eval_runner::test_eval_run_demo_mode` with a
+  SQLAlchemy error. That test passed alone and in the quiet run: two suites on the shared test db conflict (see above).
+
+Open:
+- The thresholds (70 %, 3 calls, keep 5, 20 files, weight 0.1) are starting values for the M9 evaluation to tune
+  (real models cost money: ask the owner first).
+- Not built (ADR 0014 alternatives): an open-model scout brief for the planner, outline-only reads, and an open
+  planner for small plans.
+
+### 2026-12-11: Live check on a real repository (owner request, ADR 0015; outside the milestone list)
+The owner asked for a full check of whether the agent makes correct changes on a hard repo, with live models.
+- **Anthropic key.** The key given in chat was rejected by the Models API: HTTP 401 "invalid x-api-key", with both
+  `x-api-key` and `Bearer`. Nothing was stored. The owner needs to put a valid key in `.env` before any Claude run.
+- **Task H01.**
+  - Repo: pallets/click at `6ca1f70` (12.5k lines of source, 2,651 tests, no `.agent/agent.yaml`).
+  - Prompt: the issue behind upstream commit `7e2545f` (option names that collide after `token_normalize_func`).
+  - Hidden tests: that commit's 9 tests. Reference solution: its `core.py`.
+  - Checked in the sandbox: base tests pass, the hidden tests fail before the fix (3 of 9) and pass after it, and the
+    full suite passes with the reference solution.
+  - The task files stay outside the project: a dataset folder mounted at `/live` (task paths can be absolute).
+- **How it was run.** `docker compose run --rm --no-deps -v <backend>:/app -v <dataset>:/live:ro -e LLM_MODE=live
+  worker python -m app.evals.run --dataset /live/tasks --profiles open_only --limit 1 --max-usd 1 --report
+  /eval_reports --yes`. This runs in a one-off container, so the shared api and worker are not touched. The NVIDIA
+  trial is free.
+- **Run 1** (report `docs/eval_reports/2026-12-11-live-z2hej6.md`, 953 s):
+  - Intake failed twice (invalid JSON), so the task took the default route R9 to the open executor.
+  - MiniMax M3.1 Flash: 25 reads and searches, then E5 at step 13 (80k tokens).
+  - Fresh restart, then Kimi K3.1 Pro made the fix and stopped at step 14 (E5).
+  - The advisor (Kimi) gave invalid output, so the task escalated to Nemotron 3 Ultra. It checked the fix by hand and
+    stopped at step 12 (E5).
+  - Result: the code is right (hidden 9/9, click's suite passes), but the task failed: no verification, no regression
+    tests, and an unused `import pytest`.
+- **Found and fixed (ADR 0015):**
+  - D1: detected checks use only tools that setup installs (click keeps pytest in a `tests` group and mypy unused),
+    and lint is `ruff check --no-fix .`.
+  - D2: `FIRST_CHUNK_TIMEOUT_S = 180`. NIM's GLM-5.3-flash accepted calls and never answered; agent steps waited
+    600 s on each of 6 tries. GPT-5.5, Gemini and Claude are exempt because they may think silently for minutes
+    (ADR 0011 point 5; raised by the ADR 0011 session).
+  - D3: Claude 5.5's thinking-block 400 after history edits gets one retry without the blocks (VERIFY live).
+  - D4: the open executor's `max_input_tokens` goes from 80k to 240k (40 steps at about 6k tokens each).
+  - D5: the response cache keeps only answers that pass the caller's schema check. Run 2's intake replayed run 1's
+    broken replies from the cache, in 0 ms.
+- **Run 2** (report `docs/eval_reports/2026-12-11-live-gtkmp4.md`, about 16 min, 37 calls, about 498k input
+  tokens, USD 0):
+  - MiniMax was rate-limited (six 429s), and the run moved to Kimi.
+  - Kimi made the fix in 25 steps and added 7 regression tests.
+  - Verifier: setup (`pip install --group tests`), lint and tests passed. Task passed.
+  - Hidden tests 9/9. Click's suite on the agent's tree: 2,667 passed.
+  - The fix has the same rule as upstream (same option and same on/off side).
+- **Also seen, not changed:**
+  - Intake on Nemotron 3.5 Lightning is unstable. In 10 replays of the same request it said "hard, needs a plan"
+    6 times, "easy" 3 times and "question" once. A "question" turns a Build request into an ask run.
+  - The advisor on Kimi gave invalid output twice.
+- Tests:
+  - New or changed: `test_detect.py` (4 new, 1 changed), `test_llm_client.py` (2 new, plus 6 for the D2 exemption),
+    `test_token_optimisation.py` (1 new), `test_lean_tokens.py` (budget value), `test_sandbox.py` (lint command).
+  - Unit suite: 296 passed after D1 to D4.
+  - Full suite after D5, including the ADR 0014 session's uncommitted work: ruff, format and mypy clean; 381 passed,
+    1 skipped.
+  - After the D2 exemption: ruff, format and mypy clean; `test_llm_client.py` and `test_token_optimisation.py`
+    32 passed.
+- Next:
+  - With a valid Anthropic key and the owner's OK, run H01 in `hybrid` (estimate USD 0.61) and `frontier_only`
+    (USD 4.07).
+  - Check D3 from the log (`llm.thinking_binding_mismatch`).
+  - Check whether `output_config.effort` should be sent to Claude: it is not sent today, so Sonnet 5.5 runs at its
+    default `high` effort.
+
+### 2026-12-11: Logic check after the verifier (owner request, ADR 0016; outside the milestone list)
+The owner asked for a stronger check that generated code does what the request says, not only that the tests pass.
+- **Built (ADR 0016).**
+  - The new step runs after the verifier passes: contract, hunt, run, second look. The checker roles are `checker`
+    and `checker_deep`.
+  - Settings: `routing.yaml defaults.logic_check`.
+  - Code: `app/agent/logic_check.py`. Prompts: `checker*.md`. The UI shows a "Logic check" chip.
+- **Time limits.** One checker call on NIM streamed for 23 minutes without breaking the 120 s idle limit. Each checker
+  call now has a whole-call limit in `UTILITY_TIMEOUT_S`: contract 240 s, hunt 480 s, second look 180 s. On a timeout,
+  the next checker model takes the call.
+- **Live check.**
+  - Setup: a scripted executor writes `Bank.transfer`, and a real checker (Kimi K3.1 Pro on NIM, USD 0) runs the
+    real API, worker and sandbox.
+  - Scratch harness, not in the repo: `test_zz_live_logic.py` with two executor scripts.
+  - Planted bug (passes its own happy-path test):
+    - The checker caught both bugs with independent tests: amount 0 or negative was accepted, and an unknown receiver
+      left the sender already debited. Hypothesis was used.
+    - Each time, the executor got the failing cases, fixed the code, the re-run passed with no model call, and the
+      task passed with 2 attempts.
+    - This happened in all 3 runs. No check files were left in the project.
+  - "Correct" code, run 2:
+    - The checker found a real bug in the reference code: `if amount <= 0` lets NaN through and corrupts both
+      balances.
+    - The scripted executor cannot fix code, so the task stopped after 3 attempts and asked for approval, as designed.
+  - Corrected code (`if not amount > 0`, non-numbers raise ValueError), run 3: task passed on attempt 1. Three
+    independent tests passed (one property-based); no false alarm. The assumptions are listed in the summary.
+  - Run 1 of the correct-code scenario hung on the 23-minute call above, before the time limits existed.
+- Tests:
+  - New: `tests/unit/test_logic_check.py` (25) and `tests/integration/test_logic_check_scenarios.py` (3).
+  - Changed expectations: `test_session_flow.py` and M7 scenario 6, which now include the extra contract call.
+
+### 2026-12-11: Spare NVIDIA keys and a live Claude check (owner request, ADR 0017)
+- **Claude.**
+  - The `.env` key is valid now: the Models API returns 13 models, including the four in `models.yaml`.
+  - The running app was created after the key was set.
+  - Live through `ModelClient` (scratch test, USD 0.025 at list price):
+    - Haiku 5.5, Sonnet 5.5 and Opus 5.5 each did a tool-call round trip.
+    - Sonnet's prompt cache wrote 5,651 tokens and then read them back.
+    - An edited history with replayed messages worked.
+  - D3 is still VERIFY: on these short prompts Claude returned no thinking blocks.
+- **NVIDIA keys.**
+  - The owner gave two more build.nvidia.com keys: `NVIDIA_API_KEY_2` and `_3` in `.env`, never printed.
+  - Each of the three keys answered MiniMax M3.1 Flash and Nemotron 3 Ultra (HTTP 200).
+- **Spare keys (ADR 0017).**
+  - `spare_key_envs` on an endpoint. The client uses the main key while it has rpm room, then a spare.
+  - A 429 rests a key for 60 s; a 401/403 or no credits rests it for an hour. The move to another key is immediate
+    and does not count as a retry.
+  - 5xx errors and timeouts keep the old rules.
+  - Health, usage and the Models page stay per endpoint.
+- Tests: 8 new in `test_llm_client.py`. Spare-key behaviour is covered only by these unit tests: live run 3 hit no
+  429, so it never switched keys.
