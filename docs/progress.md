@@ -140,7 +140,7 @@ Source of truth: `project_development_plan.md`. This log says where the build st
 | PostgreSQL | `postgres:19` (19.0); data volume mounted at `/var/lib/postgresql` as 18+ images expect |
 | Redis | `redis:8-alpine` (8.12.1), no persistence (holds only transient data) |
 | Caddy | `caddy:2` (2.11.9) |
-| Backend libs | fastapi 0.165.2, uvicorn 0.56.0, sqlalchemy 2.1.10, asyncpg 0.32.0, alembic 1.20.1, pydantic 2.14.4, pydantic-settings 2.16.4, litellm 1.112.2, docker 7.2.0, redis 8.2.0, structlog 26.1.0, argon2-cffi 25.1.0, pyjwt 2.15.1 |
+| Backend libs | fastapi 0.165.2, uvicorn 0.56.0, sqlalchemy 2.1.10, asyncpg 0.32.0, alembic 1.20.1, pydantic 2.14.4, pydantic-settings 2.16.4, litellm 1.112.2, docker 7.2.0, redis 8.2.0, structlog 26.1.0, argon2-cffi 25.1.0, pyjwt 2.15.1, cryptography 51.0.1 (ADR 0021) |
 | Backend dev | pytest 9.2.0, pytest-asyncio 1.5.0, pytest-cov 7.1.0, respx 0.23.1, ruff 0.17.6, mypy 2.4.1 |
 | Frontend | next 16.5.1, react 19.3.1, tailwindcss 4.3.3, shadcn 4.24.1 (Radix base, Nova preset), TanStack Query 5.108.6, zustand 5.1.0, Monaco react 4.7.0, xterm 6.0.0, recharts 3.11.3, vitest 5.1.2, Playwright 1.65.2, @axe-core/playwright 4.14.1 |
 | TypeScript | 5.9.3, as chosen by create-next-app 16.5.1. TypeScript 7.0.2 is the newest release, but the generated ESLint/Next toolchain pins `^5`; kept for compatibility. |
@@ -1045,3 +1045,25 @@ The owner asked for a stronger check that generated code does what the request s
   - screenshots `home-*`, `new-project-folder-*` and `session-push-*`, checked at both sizes and in both themes.
 - **Not done.** A real push to GitHub has not been tried: that needs the owner's repository and token.
 
+### 2026-12-11: Provider API keys from the Settings page (owner request, ADR 0021)
+- **The request.** The owner asked for a way to add their own API keys in the frontend.
+- **Backend:**
+  - new `app/core/keystore.py`: Fernet encryption with a key derived from `APP_SECRET_KEY`; saved in the `settings`
+    row `provider_keys`; `stored_env` lays saved keys over `os.environ`; reloaded at most every 5 s;
+  - new `app/api/keys.py`: `GET /settings/provider-keys`, `PUT` and `DELETE /settings/provider-keys/{name}`. Only
+    keys used by `models.yaml` endpoints are listed or accepted;
+  - the registry reads keys through `stored_env`. Turns, the models API, `/auth/me` and evaluations reload the keys
+    first;
+  - new dependency `cryptography` 51.0.1.
+- **Frontend:**
+  - `components/settings/provider-keys.tsx`: per-key status (saved here, from `.env`, cannot be read, not set) and
+    the last 4 characters only; Add / Replace with a password field; two-step Remove;
+  - hooks `useProviderKeys` and `useSetProviderKey`; the old list of `.env` instructions is replaced.
+- **Tests:**
+  - `tests/integration/test_provider_keys.py` (4), `test_core.py::test_keystore_encryption_and_overlay`; ruff, mypy
+    and 26 related tests pass;
+  - frontend typecheck, lint and 35 vitest tests pass;
+  - a browser run on the live stack saved and removed a dummy key. The full value never appeared in the page;
+  - screenshots `settings-keys-*` (both sizes, both themes), made with made-up last-4 values.
+- **Full backend suite not rerun.** Drive C: is nearly full, which makes the sandbox tests fail for reasons unrelated
+  to this change (see the push entry above).
