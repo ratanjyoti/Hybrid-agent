@@ -283,6 +283,20 @@ def test_acceptance_commands() -> None:
     assert acceptance_commands([{"kind": "test", "value": "t"}], VerifyConfig()) == []
 
 
+def test_acceptance_test_items_written_as_whole_commands_are_not_wrapped_twice() -> None:
+    cfg = VerifyConfig(test_narrow="python -m unittest -q {target}")
+    acc = [
+        {"kind": "test", "value": "python -m unittest -q tests.test_core.WordCountTest.test_empty_text"},
+        {"kind": "test", "value": "python3 -m pytest -q tests/test_a.py"},
+        {"kind": "test", "value": "tests.test_core.SlugifyTest"},
+    ]
+    assert acceptance_commands(acc, cfg) == [
+        "python -m unittest -q tests.test_core.WordCountTest.test_empty_text",
+        "python3 -m pytest -q tests/test_a.py",
+        "python -m unittest -q tests.test_core.SlugifyTest",
+    ]
+
+
 def test_verification_report() -> None:
     passed = VerificationReport(
         [StageResult("lint", "passed"), StageResult("test", "passed", tests={"passed": 2})]
@@ -296,6 +310,16 @@ def test_verification_report() -> None:
     assert "test stage" in text and "Failing tests: t::a" in text and "boom" in text
 
 
-def test_hard_tasks_route_to_the_frontier_executor() -> None:
+def test_hard_tasks_get_the_advisor_and_the_open_executor() -> None:
+    # ADR 0013 (F2): R5 hard work: a frontier advisor plans, the open executor works, a frontier review checks.
     d = get_router().route(TaskFeatures(type="feature", hard=True))
-    assert (d.rule_id, d.role) == ("R5-hard", "frontier_executor")
+    assert (d.rule_id, d.role, d.mode, d.review) == (
+        "R5-hard",
+        "open_executor",
+        "advise_then_open",
+        "required",
+    )
+    assert d.budget == get_router().budget_for("open_executor")
+    # frontier_only keeps the frontier executor.
+    d = get_router().route(TaskFeatures(type="feature", hard=True, policy="frontier_only"))
+    assert (d.role, d.mode) == ("frontier_executor", "execute")

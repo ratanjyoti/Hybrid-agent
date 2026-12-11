@@ -17,7 +17,9 @@ class _Args(BaseModel):
 class ReadFileArgs(_Args):
     path: str
     offset: int = Field(default=1, ge=1)
-    limit: int = Field(default=2000, ge=1, le=5000)
+    # ADR 0013: 400 lines by default (was 2,000). A read stays in the history for every later step; the model asks
+    # for more with offset, or a larger limit, when it needs it.
+    limit: int = Field(default=400, ge=1, le=5000)
 
 
 class WriteFileArgs(_Args):
@@ -38,7 +40,7 @@ class SearchArgs(_Args):
     glob: str | None = None
     regex: bool = True
     case_sensitive: bool = False
-    max_results: int = Field(default=200, ge=1, le=1000)
+    max_results: int = Field(default=50, ge=1, le=1000)  # ADR 0013: was 200
 
 
 class ListDirArgs(_Args):
@@ -169,14 +171,16 @@ def _schema(name: str) -> dict[str, Any]:
     }
 
 
-def tool_names(role: str, *, ask_user: bool = False) -> tuple[str, ...]:
+def tool_names(role: str, *, ask_user: bool = False, todo: bool = True) -> tuple[str, ...]:
     if role in EXECUTOR_ROLES:
-        return tuple(sorted((*EXECUTOR_TOOLS, "ask_user"))) if ask_user else EXECUTOR_TOOLS
-    if role in {"ask", "planner"}:
+        # ADR 0013: no to-do list on small tasks.
+        names = [n for n in EXECUTOR_TOOLS if todo or n != "todo_write"]
+        return tuple(sorted((*names, "ask_user"))) if ask_user else tuple(names)
+    if role in {"ask", "planner", "planner_deep"}:
         return ASK_TOOLS
     return ()
 
 
-def tools_for(role: str, *, ask_user: bool = False) -> list[dict[str, Any]]:
+def tools_for(role: str, *, ask_user: bool = False, todo: bool = True) -> list[dict[str, Any]]:
     """Tool definitions for a role, sorted by name (byte-stable: part of the cache prefix)."""
-    return [_schema(n) for n in sorted(tool_names(role, ask_user=ask_user))]
+    return [_schema(n) for n in sorted(tool_names(role, ask_user=ask_user, todo=todo))]

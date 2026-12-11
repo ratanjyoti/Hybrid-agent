@@ -13,21 +13,48 @@
 
 "Frontier" here means the role, not the tier: under the `open_only` profile `frontier_executor` is bound to an open
 model, and escalating again from there would never end.
+
+After a failed verifier ladder, `assess` (ADR 0012) replaces the plain "same signature twice" test of E1/E2 with three
+stages: (1) rules on the environment, progress and error similarity decide the clear cases; (2) a small judge model is
+asked only when the evidence is unclear; (3) `apply_judge` checks the judge's advice against the same limits.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
+from app.agent.envcheck import fix_message
 from app.agent.loop import OutcomeKind
+
+if TYPE_CHECKING:
+    from app.agent.progress import Attempt, Delta
+    from app.agent.schemas import JudgeVerdict
 
 ESCALATED_ROLES = frozenset({"frontier_executor", "devops_executor", "rescue"})
 ESCALATE_TO = "frontier_executor"
 MAX_REPLANS = 1
 MAX_SWITCHES = 1
 
-ActionKind = Literal["reflect", "escalate", "switch", "replan", "stop", "rescue"]
+# ADR 0012 limits (starting values; the evaluation harness tunes them).
+PROGRESS_BONUS = 2  # extra checks a run gets while it keeps making progress (beyond budget.max_attempts)
+JUDGE_EXTRA = 1  # extra checks the judge may grant when the rules are unsure
+MAX_TASK_FAILURES = 8  # failed check rounds per task, all runs together; then the task stops
+TASK_TIME_LIMIT_S = 30 * 60  # wall-clock limit per task
+MAX_ENV_FIXES = 1  # guided retries for a fixable environment problem
+MAX_JUDGE_CALLS = 2  # judge calls per task
+MIN_JUDGE_CONFIDENCE = 0.5  # less sure advice is ignored (the rules' fallback applies)
+LOOSE_REPEATS = 3  # the same kind of error (stage, family, file) this many times means the model is stuck
+
+ActionKind = Literal[
+    "reflect", "escalate", "switch", "replan", "stop", "rescue", "judge", "restart", "advise"
+]
+
+# ADR 0013: cheaper steps before a whole frontier run (each at most once per task).
+MAX_RESTARTS = 1
+RESTART_TRIGGERS = frozenset(
+    {"E4", "E5", "E6"}
+)  # a loop, a budget or a full context is no proof of a weak model
 
 OUTCOME_TRIGGER: dict[OutcomeKind, str] = {
     OutcomeKind.LOOP: "E4",
@@ -43,8 +70,9 @@ TRIGGER_TEXT = {
     "E4": "the run was going in circles",
     "E5": "the run used up its step or cost budget",
     "E6": "the context grew too large",
-    "E7": "the model sent tool calls that could not be parsed",
+    "E7": "the model could not be used (tool calls it sent could not be parsed, or it was not reachable)",
     "E8": "the review found blocking issues",
+    "ENV": "the sandbox environment has a problem",
 }
 
 
@@ -54,6 +82,7 @@ class Action:
     trigger: str
     role: str | None = None
     reason: str = ""
+    feedback: str = ""  # for reflect: a message to send instead of the plain check output
 
 
 @dataclass
@@ -63,6 +92,8 @@ class TaskHistory:
     replans: int = 0
     switches: int = 0
     roles: list[str] = field(default_factory=list)
+    restarts: int = 0  # ADR 0013: fresh restarts on the same model (E4, E5, E6)
+    advised: bool = False  # ADR 0013: the advisor already wrote a fix plan for this task
 
 
 def trigger_for(kind: OutcomeKind) -> str | None:
@@ -86,6 +117,128 @@ def after_check_failure(
     return escalate("E2", role, TaskHistory(), detail=why)
 
 
+@dataclass(frozen=True)
+class FailureFacts:
+    """Everything `assess` needs about a failed check. Gathered by the orchestrator; no I/O here."""
+
+    attempt: Attempt
+    delta: Delta
+    earlier: list[Attempt]  # earlier failed attempts of the task, all runs, oldest first
+    run_attempts: int  # checks in this run, this one included
+    max_attempts: int
+    role: str
+    elapsed_s: float
+    env_fixes: int = 0
+    judge_calls: int = 0
+
+    @property
+    def task_failures(self) -> int:
+        return len(self.earlier) + 1
+
+    @property
+    def top(self) -> bool:
+        """No stronger role is left: escalating from here stops the task."""
+        return self.role in ESCALATED_ROLES
+
+
+def _reflect(reason: str, role: str, *, trigger: str = "E1", feedback: str = "") -> Action:
+    return Action("reflect", trigger, role, reason, feedback)
+
+
+def _up(f: FailureFacts, detail: str, *, retry_on_top: bool = True) -> Action:
+    """Escalate; on the top role use a remaining attempt first (when allowed), then stop."""
+    if f.top and retry_on_top and f.run_attempts < f.max_attempts:
+        return _reflect(TRIGGER_TEXT["E1"] + f" ({detail})", f.role)
+    return escalate("E2", f.role, TaskHistory(), detail=detail)
+
+
+def assess(f: FailureFacts) -> Action:
+    """Stage 1 of ADR 0012: the rules. Returns reflect, escalate, stop, or `judge` when the evidence is unclear."""
+    a, d = f.attempt, f.delta
+    # Hard limits first: they hold whatever the evidence says.
+    limit = None
+    if f.task_failures >= MAX_TASK_FAILURES:
+        limit = f"{f.task_failures} failed checks for this task"
+    elif f.elapsed_s >= TASK_TIME_LIMIT_S:
+        limit = f"the task ran for {int(f.elapsed_s // 60)} minutes"
+    if limit is not None:
+        if f.top:
+            return Action("stop", "E2", None, limit)
+        return escalate("E2", f.role, TaskHistory(), detail=limit)
+
+    # The environment: a stronger model cannot fix a sandbox without network or disk.
+    if a.env is not None:
+        if not a.env.fixable:
+            return Action(
+                "stop",
+                "ENV",
+                None,
+                f"{a.env.describe()}; fix the sandbox (project settings or Docker), then retry the task",
+            )
+        if f.env_fixes < MAX_ENV_FIXES:
+            return _reflect(a.env.describe(), f.role, trigger="ENV", feedback=fix_message(a.env))
+        return _up(f, f"{a.env.describe()}, still after one fix", retry_on_top=False)
+
+    if d.verdict == "regression":
+        return _up(f, "; ".join(d.notes) or "tests that passed now fail")
+    if a.signature and any(e.signature == a.signature for e in f.earlier):
+        return _up(f, "same error as an earlier attempt", retry_on_top=False)
+    same_kind = sum(1 for e in f.earlier if e.loose == a.loose) + 1
+    if d.verdict != "progress" and same_kind >= LOOSE_REPEATS:
+        return _up(f, f"the same kind of error {same_kind} times", retry_on_top=False)
+
+    if d.verdict == "progress":
+        if f.run_attempts < f.max_attempts + PROGRESS_BONUS:
+            return _reflect("; ".join(d.notes) or "the checks are getting closer", f.role)
+        return _up(f, f"{f.run_attempts} attempts used", retry_on_top=False)
+    if d.verdict == "first":
+        if f.run_attempts < f.max_attempts:
+            return _reflect(TRIGGER_TEXT["E1"], f.role)
+        return _up(f, f"{f.run_attempts} attempts used", retry_on_top=False)
+    if d.verdict == "stalled":
+        why = "no code change since the last check" if not d.code_changed else "a similar error again"
+        return _up(f, why, retry_on_top=False)
+
+    # "changed": a different error, real code changes, no measurable progress. Unclear: ask the judge if allowed.
+    if f.judge_calls < MAX_JUDGE_CALLS and f.run_attempts < f.max_attempts + JUDGE_EXTRA:
+        return Action("judge", "E1", f.role, "a different error without measurable progress")
+    return _fallback(f)
+
+
+def _fallback(f: FailureFacts) -> Action:
+    """What the rules do when the judge is not asked or cannot answer: the plain attempt limit."""
+    if f.run_attempts < f.max_attempts:
+        return _reflect(TRIGGER_TEXT["E1"], f.role)
+    return _up(f, f"{f.run_attempts} attempts used", retry_on_top=False)
+
+
+def apply_judge(f: FailureFacts, verdict: JudgeVerdict | None) -> Action:
+    """Stage 3 of ADR 0012: the judge's advice, checked against the limits. No advice -> the rules' fallback."""
+    if verdict is None or verdict.confidence < MIN_JUDGE_CONFIDENCE:
+        return _fallback(f)
+    why = f"judge: {verdict.reason.strip()[:300]}" if verdict.reason.strip() else "judge"
+    if verdict.action == "continue":
+        if f.run_attempts < f.max_attempts + JUDGE_EXTRA:
+            return _reflect(why, f.role)
+        return _up(f, f"{f.run_attempts} attempts used", retry_on_top=False)
+    if verdict.action == "fix_environment":
+        if f.env_fixes < MAX_ENV_FIXES:
+            return _reflect(
+                why,
+                f.role,
+                trigger="ENV",
+                feedback=(
+                    "The checks seem to fail because of the sandbox setup, not the code logic. Look for a missing "
+                    "package, tool or configuration file, fix that only, and run the checks again. Do not remove or "
+                    "skip tests. Then call finish()."
+                ),
+            )
+        return _up(f, why, retry_on_top=False)
+    if verdict.action == "stop":
+        return Action("stop", "E2", None, why)
+    return _up(f, why, retry_on_top=False)
+
+
 def escalate(trigger: str, role: str, history: TaskHistory, *, detail: str = "") -> Action:
     """What to do after a run ended badly (E2-E7)."""
     reason = TRIGGER_TEXT.get(trigger, trigger) + (f" ({detail})" if detail else "")
@@ -98,3 +251,29 @@ def escalate(trigger: str, role: str, history: TaskHistory, *, detail: str = "")
     if role in ESCALATED_ROLES:
         return Action("stop", trigger, None, reason + f"; the {role.replace('_', ' ')} run failed too")
     return Action("escalate", trigger, ESCALATE_TO, reason)
+
+
+def cheaper_first(action: Action, role: str, history: TaskHistory, *, advisor: bool) -> Action:
+    """ADR 0013 (F5, M4): before a whole frontier run, try the cheaper steps, each once per task.
+
+    1. E4, E5 and E6 (a loop, a used-up budget, a full context) say little about the model's ability: one fresh run on
+       the same model, with the handoff and a short conversation, comes first.
+    2. Any other escalation from the open executor first gets one advisor call (a frontier model, no tools) that writes
+       a fix plan, and a fresh open-model run that follows it (on another model family when one is available).
+    3. Only when that fails too does the task get a frontier executor run, as before.
+    Everything else (switch, replan, stop, escalations from a frontier role) is returned unchanged.
+    """
+    if action.kind != "escalate" or action.role != ESCALATE_TO or role in ESCALATED_ROLES:
+        return action
+    if action.trigger in RESTART_TRIGGERS and history.restarts < MAX_RESTARTS:
+        return Action(
+            "restart", action.trigger, role, action.reason + "; first one fresh restart on the same model"
+        )
+    if advisor and not history.advised:
+        return Action(
+            "advise",
+            action.trigger,
+            role,
+            action.reason + "; first a fix plan from the advisor and a fresh open-model run",
+        )
+    return action

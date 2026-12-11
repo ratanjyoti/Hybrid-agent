@@ -160,7 +160,7 @@ async def test_routing_settings_roundtrip(auth_client: httpx.AsyncClient, db: As
     r = await auth_client.get("/api/v1/routing")
     base = r.json()
     assert base["profile"] == "hybrid" and not base["customised"]
-    assert base["bindings"]["hybrid"]["planner"][0] == "claude-opus-5-5"
+    assert base["bindings"]["hybrid"]["planner"][0] == "claude-sonnet-5-5"  # ADR 0013: Opus is planner_deep
     body = {
         k: base[k] for k in ("profile", "bindings", "defaults", "confidential_mode", "allow_trial_endpoints")
     }

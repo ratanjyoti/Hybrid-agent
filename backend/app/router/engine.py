@@ -33,6 +33,7 @@ class RouteDecision:
     review: str | None
     budget: Budget
     reason: str
+    mode: str = "execute"  # or advise_then_open (ADR 0013): advisor call, open executor, frontier review
 
 
 def _matches(w: When, f: TaskFeatures) -> bool:
@@ -102,15 +103,19 @@ class Router:
 
     def budget_for(self, role: str, tier: str | None = None) -> Budget:
         d = self.routing.defaults
+        if role in {"planner", "planner_deep"} and d.planner_budget is not None:
+            return d.planner_budget
         if tier == "frontier" or role in {
             "planner",
+            "planner_deep",
+            "advisor",
             "reviewer",
             "frontier_executor",
             "devops_executor",
             "rescue",
         }:
             return d.frontier_budget
-        if tier == "small" or role in {"small", "intake"}:
+        if tier == "small" or role in {"small", "intake", "judge", "reviewer_lite"}:
             return d.small_budget
         return d.open_budget
 
@@ -121,8 +126,21 @@ class Router:
                 # Session policy overrides (plan 5.3 profiles are applied by the registry; these map roles).
                 if f.policy == "frontier_only" and role == "open_executor":
                     role = "frontier_executor"
+                mode = rule.then.mode
+                if role != "frontier_executor" or f.policy == "frontier_only":
+                    mode = "execute"
+                if mode == "advise_then_open":
+                    # The open executor does the work, so it gets the open budget and a required frontier review.
+                    return RouteDecision(
+                        rule.id,
+                        "open_executor",
+                        "required",
+                        rule.then.budget or self.budget_for("open_executor"),
+                        _reason(rule, f) + " (advisor plans, open model works)",
+                        mode,
+                    )
                 budget = rule.then.budget or self.budget_for(role)
-                return RouteDecision(rule.id, role, rule.then.review, budget, _reason(rule, f))
+                return RouteDecision(rule.id, role, rule.then.review, budget, _reason(rule, f), mode)
         raise RuntimeError("routing.yaml has no catch-all rule")  # prevented by schema validation
 
 

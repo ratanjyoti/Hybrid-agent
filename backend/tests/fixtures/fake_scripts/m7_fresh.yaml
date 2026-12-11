@@ -1,0 +1,14 @@
+# ADR 0013 (L3): a retry over `fresh_retry_tokens` continues in a new, short conversation: the prefix, the task and
+# one repair note (the failed check, earlier failures, the diff so far). The edits stay; the run is the same.
+name: m7_fresh
+roles:
+  intake:
+    - json: { type: bugfix, needs_plan: false, risk_tags: [], est_files: 1, hard: false, summary: "Fix the calculator" }
+  open_executor:
+    - tools: [ { name: read_file, args: { path: "calc.py" } } ]
+    - tools: [ { name: str_replace, args: { path: "calc.py", old_str: "return a - b", new_str: "return a + b + 1" } } ]
+    - tools: [ { name: finish, args: { status: done, summary: "Changed add()." } } ]
+  open_executor@fresh:
+    - tools: [ { name: read_file, args: { path: "calc.py" } } ]
+    - tools: [ { name: str_replace, args: { path: "calc.py", old_str: "return a + b + 1", new_str: "return a + b" } } ]
+    - tools: [ { name: finish, args: { status: done, summary: "add() returns the sum." } } ]

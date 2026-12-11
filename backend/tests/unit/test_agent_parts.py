@@ -67,7 +67,7 @@ def test_tool_sets_and_schemas() -> None:
     text = json.dumps(ex, sort_keys=True)
     assert '"title"' not in text  # no pydantic titles: shorter, stable
     read = next(t for t in ex if t["function"]["name"] == "read_file")["function"]["parameters"]
-    assert read["required"] == ["path"] and read["properties"]["limit"]["default"] == 2000
+    assert read["required"] == ["path"] and read["properties"]["limit"]["default"] == 400  # ADR 0013
     assert json.dumps(tools_for("open_executor")) == json.dumps(ex)  # byte-stable
 
 

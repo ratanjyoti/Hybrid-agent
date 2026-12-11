@@ -111,7 +111,8 @@ def test_invalid_routing_is_rejected() -> None:
 
 def test_all_keys_picks_first_binding() -> None:
     reg = make(ALL_KEYS)
-    assert reg.select("planner").endpoint.id == "anthropic-opus-5-5"
+    assert reg.select("planner").endpoint.id == "anthropic-sonnet-5-5"  # ADR 0013: Opus plans new projects
+    assert reg.select("planner_deep").endpoint.id == "anthropic-opus-5-5"
     assert reg.select("open_executor").endpoint.id == "deepinfra-deepseek-v4.1-flash"
     assert reg.select("intake").endpoint.id == "nim-glm-5.3-flash"
 
@@ -121,7 +122,7 @@ def test_fallback_when_a_key_is_missing() -> None:
     reg = make(env)
     sel = reg.select("planner")
     assert sel.model_key == "gpt-5.5"
-    assert ("anthropic-opus-5-5", "ANTHROPIC_API_KEY is not set") in sel.skipped
+    assert ("anthropic-sonnet-5-5", "ANTHROPIC_API_KEY is not set") in sel.skipped
     # open_executor: deepseek (no DeepInfra/OpenRouter key), minimax-m3, glm-5.3 skipped; NIM minimax flash wins.
     assert reg.select("open_executor").endpoint.id == "nim-minimax-m3.1-flash"
 
@@ -215,8 +216,8 @@ ROUTER = Router(load_routing_file(CONFIG / "routing.yaml"))
         (TaskFeatures(type="bugfix", risk_tags=["auth"]), "R2-risky", "frontier_executor"),
         (TaskFeatures(type="docs"), "R3-utility", "small"),
         (TaskFeatures(type="devops", hard=True), "R4-devops-hard", "devops_executor"),
-        (TaskFeatures(type="feature", est_files=12), "R5-hard", "frontier_executor"),
-        (TaskFeatures(type="feature", cross_module=True), "R5-hard", "frontier_executor"),
+        (TaskFeatures(type="feature", est_files=12), "R5-hard", "open_executor"),  # advised (ADR 0013)
+        (TaskFeatures(type="feature", cross_module=True), "R5-hard", "open_executor"),
         (TaskFeatures(type="question", mode="ask"), "R6-ask", "ask"),
         (TaskFeatures(type="bugfix"), "R9-default", "open_executor"),
         (TaskFeatures(type="feature", needs_plan=True, stage="execute"), "R9-default", "open_executor"),

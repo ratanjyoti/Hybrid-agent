@@ -7,11 +7,13 @@ import json
 import re
 from typing import Any
 
+from app.agent.compaction import PACK_PREFIX
 from app.agent.schemas import FileStat, Handoff, LastVerification
 
 MAX_DIFF_LINES = 300
 MAX_LOG_CHARS = 12_000
 MAX_EXCERPT_CHARS = 3_000
+MAX_HISTORY_LINES = 8
 _DIFF_FILE = re.compile(r"^diff --git a/(.+?) b/(.+)$")
 _BULLET = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+(.*\S)")
 
@@ -55,7 +57,7 @@ def run_log(messages: list[dict[str, Any]]) -> str:
                 out.append(f"TOOL CALL {fn.get('name')}: {str(fn.get('arguments') or '')[:300]}")
         elif role == "tool":
             out.append(f"TOOL RESULT: {str(m.get('content') or '')[:400]}")
-        elif role == "user":
+        elif role == "user" and not str(m.get("content") or "").startswith(PACK_PREFIX):
             out.append(f"USER: {str(m.get('content') or '')[:800]}")
     text = "\n".join(out)
     return text[-MAX_LOG_CHARS:]
@@ -78,6 +80,7 @@ def build_handoff(
     approaches: list[str],
     trigger: str,
     from_model: str,
+    attempt_history: list[str] | None = None,
 ) -> Handoff:
     last = (
         LastVerification(stage=stage, failing_tests=failing_tests, excerpt=excerpt[-MAX_EXCERPT_CHARS:])
@@ -92,6 +95,7 @@ def build_handoff(
         last_verification=last,
         signatures_seen=signatures,
         approaches_tried=approaches,
+        attempt_history=list(attempt_history or [])[-MAX_HISTORY_LINES:],
         trigger=trigger,
         from_model=from_model,
     )

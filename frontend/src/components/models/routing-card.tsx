@@ -41,13 +41,17 @@ const PROFILE_HELP: Record<string, string> = {
 const ROLE_TEXT: Record<string, string> = {
   intake: "Intake (classifies each message)",
   planner: "Planner",
+  planner_deep: "Deep planner (new projects and hard work)",
   reviewer: "Reviewer",
+  reviewer_lite: "Light reviewer (sampled and large-diff reviews)",
+  advisor: "Advisor (writes a fix plan, no tools)",
   frontier_executor: "Frontier executor (hard and risky tasks)",
   devops_executor: "DevOps executor",
   open_executor: "Open executor (most coding)",
   small: "Small (docs, titles, summaries)",
   ask: "Ask and chat",
   rescue: "Rescue (last resort, you approve it)",
+  judge: "Escalation judge (decides when the checks are unclear)",
 };
 
 const NUMBER_FIELDS: { key: keyof Defaults; label: string; step: number; min: number; max?: number; help: string }[] = [

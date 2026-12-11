@@ -45,6 +45,7 @@ EVENT_FIELDS: dict[str, tuple[str, ...]] = {
     "approval.requested": ("approval_id", "kind", "payload", "status"),
     "approval.decided": ("approval_id", "kind", "payload", "status"),
     "task.status": ("task_id", "seq", "title", "status", "model_id", "attempts", "cost_usd"),
+    "task.assessment": ("task_id", "attempt", "progress", "action", "trigger", "reason"),  # ADR 0012
     "verification.started": ("task_id", "stage", "status"),
     "verification.completed": ("task_id", "stage", "status", "failing_tests", "excerpt"),
     "cost.updated": ("session_cost_usd", "est_frontier_cost_usd"),

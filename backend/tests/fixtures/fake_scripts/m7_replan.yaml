@@ -1,4 +1,6 @@
 # Scenario 6 (plan 14): finish(blocked, plan_conflict) -> E3: the planner rewrites the task, the router routes it again.
+# The new task is hard (R5): the advisor writes the approach, the open executor follows it, and a frontier review is
+# required (ADR 0013).
 name: m7_replan
 roles:
   intake:
@@ -17,7 +19,12 @@ roles:
         risk_tags: []
         hard: true
         est_files: 1
-  frontier_executor:
+  advisor:
+    - json:
+        diagnosis: "add() subtracts; the test and the new task expect the sum."
+        steps: [ "In calc.py, change `return a - b` in add() to `return a + b`" ]
+        risks: [ "Leave mul() as it is" ]
+  open_executor@advised:
     - tools: [ { name: read_file, args: { path: "calc.py" } } ]
     - tools: [ { name: str_replace, args: { path: "calc.py", old_str: "return a - b", new_str: "return a + b" } } ]
     - tools: [ { name: finish, args: { status: done, summary: "add() returns the sum." } } ]

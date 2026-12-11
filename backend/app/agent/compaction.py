@@ -5,11 +5,13 @@ middle with a summary from the small model (Appendix A.6). One compaction per ru
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from app.agent.context import PREFIX_PARTS
 from app.agent.prompts import system_prompt
 from app.llm.client import LlmRequest, LlmResult, ModelClient
+from app.llm.tokens import count_messages
 
 KEEP_TAIL = 6
 TRANSCRIPT_MAX_CHARS = 120_000
@@ -85,5 +87,78 @@ async def compact(
     return new, result
 
 
+MASK_MARK = "[hidden to save tokens:"
+# The start of taskpack.PACK_HEADER (not imported: that would be an import cycle).
+PACK_PREFIX = "## FILES as they were when this run started"
+_PACK_FILE = re.compile(r"^### (\S+) \(", re.M)
+MASK_MIN_CHARS = 400  # shorter results cost little to keep
+_ARG_KEYS = ("path", "pattern", "command", "target", "paths")
+
+
+def _call_index(messages: list[dict[str, Any]]) -> dict[str, tuple[str, dict[str, Any]]]:
+    out: dict[str, tuple[str, dict[str, Any]]] = {}
+    for m in messages:
+        for c in m.get("tool_calls") or []:
+            fn = c.get("function") or {}
+            try:
+                args = json.loads(fn.get("arguments") or "{}")
+            except (TypeError, ValueError):
+                args = {}
+            out[str(c.get("id"))] = (str(fn.get("name", "tool")), args if isinstance(args, dict) else {})
+    return out
+
+
+def mask_stub(name: str, args: dict[str, Any], content: str) -> str:
+    what = next((f"{k}={str(args[k])[:80]}" for k in _ARG_KEYS if args.get(k)), "")
+    lines = content.count("\n") + 1
+    head = content.strip().splitlines()[0][:120] if content.strip() else ""
+    return (
+        f"{MASK_MARK} {name}({what}), {lines} lines, first line: {head!r}. "
+        "Run the tool again if you need this output.]"
+    )
+
+
+def mask_old_results(messages: list[dict[str, Any]], keep: int, min_batch: int = 1) -> int:
+    """Replace old tool results with a one-line stub, in place (ADR 0013, C4). Returns how many were hidden.
+
+    The newest `keep` tool results stay whole. Older results longer than MASK_MIN_CHARS are hidden, but only once at
+    least `min_batch` of them are waiting: an endpoint that caches the prefix then breaks its cache rarely, while one
+    that does not cache (min_batch 1) stops paying for old outputs on every step. Like SWE-agent and OpenHands, this
+    hides observations instead of summarising them: no model call, and the model can always run the tool again.
+    """
+    tool_idx = [i for i in range(PREFIX_PARTS, len(messages)) if messages[i].get("role") == "tool"]
+    old = tool_idx[:-keep] if keep > 0 else tool_idx
+    # The task pack (the FILES message after the task) ages like a tool result: hidden once `keep` newer tool results
+    # follow it.
+    packs = [
+        i
+        for i in range(PREFIX_PARTS, len(messages))
+        if messages[i].get("role") == "user" and str(messages[i].get("content", "")).startswith(PACK_PREFIX)
+    ]
+    newer = tool_idx[-keep:] if keep > 0 else []
+    old = sorted({*old, *(i for i in packs if newer and len([t for t in tool_idx if t > i]) >= keep)})
+    todo = [
+        i
+        for i in old
+        if isinstance(messages[i].get("content"), str)
+        and len(messages[i]["content"]) > MASK_MIN_CHARS
+        and not messages[i]["content"].startswith(MASK_MARK)
+    ]
+    if not todo or len(todo) < min_batch:
+        return 0
+    calls = _call_index(messages)
+    for i in todo:
+        m = messages[i]
+        if m.get("role") == "user":
+            files = ", ".join(_PACK_FILE.findall(m["content"])) or "the task's files"
+            stub = f"{MASK_MARK} the FILES loaded at the start ({files}). read_file them again if you need them.]"
+            messages[i] = {**m, "content": stub}
+            continue
+        name, args = calls.get(str(m.get("tool_call_id")), ("tool", {}))
+        messages[i] = {**m, "content": mask_stub(name, args, m["content"])}
+    return len(todo)
+
+
 def estimate_tokens(messages: list[dict[str, Any]]) -> int:
-    return len(json.dumps(messages, default=str)) // 4
+    """Uncorrected estimate (the executor loop uses a per-run `TokenEstimator`)."""
+    return count_messages(messages)

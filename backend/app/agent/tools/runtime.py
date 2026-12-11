@@ -48,7 +48,7 @@ from app.events.writer import Coalescer, EventSink, split_utf8
 from app.llm.client import ToolCall
 from app.sandbox.detect import VerifyConfig
 from app.sandbox.manager import ExecResult, SandboxError, SandboxManager
-from app.sandbox.output import truncate_for_model
+from app.sandbox.output import clean_command_output, shape_command_output, truncate_for_model
 from app.sandbox.policy import classify
 
 log = get_logger(__name__)
@@ -538,6 +538,12 @@ class ToolRuntime:
     def _mark_files_changed(self) -> None:
         self._state = None
 
+    async def preload(self, path: str, limit: int) -> dict[str, Any]:
+        """Read the head of a file for the task pack (ADR 0013) and record it as read, like `read_file` does."""
+        rep = await self._fileops({"op": "read", "path": self._rel(path), "offset": 1, "limit": limit})
+        self.read_hashes[str(rep["path"])] = str(rep["sha256"])
+        return rep
+
     # -------------------------------------------------------------- tools
     async def _t_read_file(self, call: ToolCall, a: ReadFileArgs) -> ToolResult:
         rep = await self._fileops(
@@ -736,7 +742,7 @@ class ToolRuntime:
             call.name,
             call.args,
             status,
-            head + "\n" + truncate_for_model(res.output.strip() or "(no output)"),
+            head + "\n" + (shape_command_output(res.output).strip() or "(no output)"),
             exit_code=res.exit_code,
             summary=head,
             files=files,
@@ -789,7 +795,7 @@ class ToolRuntime:
             lines.append("No narrowed test command is configured, so the whole suite ran.")
         if tests["failing"]:
             lines.append("failing: " + ", ".join(tests["failing"][:50]))
-        excerpt = res.output.strip()[-TEST_EXCERPT_CHARS:]
+        excerpt = clean_command_output(res.output).strip()[-TEST_EXCERPT_CHARS:]
         content = "\n".join(lines) + "\n\n" + (excerpt or "(no output)")
         status = (
             "cancelled"

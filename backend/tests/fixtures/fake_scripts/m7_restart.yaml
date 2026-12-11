@@ -1,0 +1,14 @@
+# ADR 0013 (F5): a loop (E4) says little about the model's ability. The task gets one fresh run on the same role,
+# with the handoff, before the advisor or a frontier run.
+name: m7_restart
+roles:
+  intake:
+    - json: { type: bugfix, needs_plan: false, risk_tags: [], est_files: 1, hard: false, summary: "Fix the calculator" }
+  open_executor:
+    - tools: [ { name: read_file, args: { path: "calc.py" } } ]
+    - tools: [ { name: read_file, args: { path: "calc.py" } } ]
+    - tools: [ { name: read_file, args: { path: "calc.py" } } ]
+  open_executor@handoff:
+    - tools: [ { name: read_file, args: { path: "calc.py" } } ]
+    - tools: [ { name: str_replace, args: { path: "calc.py", old_str: "return a - b", new_str: "return a + b" } } ]
+    - tools: [ { name: finish, args: { status: done, summary: "Fixed add() after a fresh start." } } ]
