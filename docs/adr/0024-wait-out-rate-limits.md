@@ -20,7 +20,7 @@ A plain 429 (not an out-of-credits refusal, which still moves on at once) is wai
 - Each wait is the longest of: the usual backoff, the host's `Retry-After` header (numeric seconds), and the time
   until the first resting key of the host is ready again. With three keys that is usually one wait of just under a
   minute, not five short retries.
-- The waits count toward `RATE_LIMIT_WAIT_S` and not toward `max_retries`.
+- The waits are bounded by `RATE_LIMIT_WAIT_S`; `max_retries` does not stop them (they still raise the backoff step).
 - A call with a timeout (quick calls: intake, judge) waits no longer than its timeout.
 - 5xx errors, timeouts and stalled hosts keep the existing behaviour.
 

@@ -1082,3 +1082,43 @@ The owner asked for a stronger check that generated code does what the request s
   first only for `frontier_executor` (R2 risky tasks and escalation) and `rescue` (Fable 5.2).
   "Reset to defaults" on the Models page undoes it.
 - **Watch:** Kimi gave invalid advisor output twice in the 2026-12-11 live run; it now also plans and reviews.
+
+### 2026-12-12: Live evaluation on free open models, fixes, LM Studio and session delete (owner requests)
+- **Evaluation.** Ten tasks (`T01`-`T10`, todo API and humanize), `open_only` profile, NVIDIA free tier, USD 0.
+  Reports: `docs/eval_reports/2026-12-12-live-ats5f9.md` (T01-T04, T10) and `2026-12-12-live-qm0t1r.md`
+  (T05-T09). **Hidden tests passed on all 10.** The agent's own checks passed on 9; T02's failed (see below).
+  Escalations: 0-3 per task. Time: 410-1806 s per task (429s, 503s and stalls on NIM cost most of it).
+- **Found and fixed (each with tests):**
+  - 73dea56: masking hid tool results the model had not seen yet (5 reads in one step, 2 hidden before the model's
+    turn), which led to an endless re-read loop (T02).
+  - 0977b91: the loop detector counted re-reads of masked output as a loop (T04). Masked and compacted calls are now
+    forgotten.
+  - 3426acb: E7's reason now names the last error (a 429 reads differently from broken tool calls).
+  - b62fd89, ADR 0023: an open model in a frontier role got the 150k frontier token budget and was stopped one step
+    before finishing (T02 sub-task 2 on Nemotron 3 Ultra).
+  - b56fb48 and a165d59: a run's model that another call had already marked unhealthy gave "No model is available
+    for the planner role. Add an API key"; it is now `model_unavailable`, so the planner moves to the next model.
+    A pinned model with no key is still `no_model_available`.
+  - 0f7a3ff, ADR 0024: a 429 on every NVIDIA key is now waited out (first key ready again, or Retry-After) for up to
+    60 s per endpoint, instead of five short backoffs and a switch to a slower or paid model.
+  - 1cecffb: the intake prompt says what each risk tag means (small models missed `crypto` on a password-hash login).
+- **LM Studio (ADR 0022, 59607f6, 4932af1).** Model `lmstudio-local` = Qwen3-4B-Instruct-2507 (lmstudio-community
+  GGUF, Q4_K_M) on the owner's laptop (RTX 2050 4 GB), `LMSTUDIO_API_BASE=http://host.docker.internal:1234/v1` in
+  `.env`. A context overflow (LM Studio's own load setting) moves the call to the next model.
+  Routing overrides (Models page): intake, small and judge list `lmstudio-local` first, then Nemotron 3.5 Lightning
+  and GLM-5.3 Flash (hybrid: then Claude Haiku). Intake check, 9 requests through the real prompt: valid JSON every
+  time, 1.3-6 s, same decisions as Nemotron Lightning.
+- **Session delete (c6ef976).** A trash button on each session row in the sidebar (hover or focus on desktop, always
+  shown below 900 px), with a confirm dialog; deleting the open session goes back to `/`. Unit tests in
+  `frontend/tests/unit/session-list-delete.test.tsx`. **Screenshots still missing**: the app needs a login, and
+  `ADMIN_EMAIL`/`ADMIN_PASSWORD` are empty in `.env`; waiting for the owner.
+- **Open items (not changed):**
+  - The planner tags ordinary API work `public_api`, so rule R2 sends it to the frontier executor: paid Claude in the
+    hybrid profile. Owner decision needed (tighter tag rules, or R2 without `public_api`).
+  - Intake on both small models does not tag a stored-field rename with a migration as `migration`. A backstop on
+    the diff (files under a migrations folder) would need a design change.
+  - T02's logic check could not write valid tests, so its own checks failed although the hidden tests passed.
+  - NIM's free tier: many 429s and 503s; Kimi K3.1 Pro stalls; GLM-5.3 Flash takes ~336 s to first byte.
+  - The UI does not show a rate-limit wait (no caller passes `on_retry`); a waiting step looks like a slow step.
+- **Uncommitted, not ours:** `backend/app/agent/prompts/checker_confirm.md` has a whitespace change made outside this
+  session; left as it is.
