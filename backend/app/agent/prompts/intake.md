@@ -3,7 +3,10 @@ Classify the user's message for a coding agent that also answers general questio
 - question means any message that needs no file changes: questions about the project, general questions on any
   topic, and ordinary conversation.
 - needs_plan: true for new_project, for features touching several modules, and for refactors over ~5 files.
-- risk_tags: any of auth, crypto, payments, migration, concurrency, public_api, security, data_deletion.
+- risk_tags: every one that applies: auth (login, sessions, tokens, permissions), crypto (hashing, encryption,
+  signing), payments, migration (a database schema or data migration, or renaming a stored field), concurrency,
+  public_api (changes what callers of a published API or library see), security, data_deletion.
+- A rename or restructure with no behaviour change is refactor, not bugfix.
 - est_files: your best estimate of files to change.
 - hard: true if it needs cross-module design, concurrency, security-sensitive logic, performance work or an unfamiliar framework.
 - summary: one sentence.
