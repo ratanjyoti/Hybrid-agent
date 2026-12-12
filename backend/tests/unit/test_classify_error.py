@@ -50,3 +50,27 @@ def test_errors_wrapped_while_streaming_are_classified_by_their_cause() -> None:
     assert classify_error(wrapped) == "endpoint"
     bare = le.MidStreamFallbackError("stream failed", model="gpt-5.5", llm_provider="openai")
     assert classify_error(bare) == "retry"  # a real mid-stream 503 is still retried
+
+
+LMSTUDIO_OVERFLOW = (
+    '{"error":"The number of tokens to keep from the initial prompt is greater than the context length '
+    '(n_keep: 39600>= n_ctx: 8192). Try to load the model with a larger context length, or provide a shorter input."}'
+)
+
+
+def test_lmstudio_context_overflow_is_a_context_error() -> None:
+    """LiteLLM's message is only "Error code: 400"; the reason is in the HTTP body (ADR 0022)."""
+    import httpx
+
+    response = httpx.Response(
+        400, text=LMSTUDIO_OVERFLOW, request=httpx.Request("POST", "http://lms/v1/chat/completions")
+    )
+    err = le.BadRequestError(
+        "Lm_studioException - Error code: 400",
+        model="qwen3-4b-instruct-2507",
+        llm_provider="lm_studio",
+        response=response,
+    )
+    assert classify_error(err) == "context"
+    other = le.BadRequestError("Error code: 400 - invalid tool schema", model="m", llm_provider="openai")
+    assert classify_error(other) == "bad_request"

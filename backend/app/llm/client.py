@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import json
 import random
+import re
 import secrets
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -259,6 +260,25 @@ def root_error(exc: BaseException) -> BaseException:
     return exc
 
 
+# Context overflow said in words: LiteLLM maps only some providers' messages to ContextWindowExceededError. LM Studio
+# answers 400 "... greater than the context length (n_keep: 39600>= n_ctx: 8192) ..." (ADR 0022).
+CONTEXT_OVERFLOW = re.compile(
+    r"maximum context length|greater than the context length|exceeds? (?:the )?(?:available )?context"
+    r"|context (?:size|window) (?:has been )?exceeded|n_ctx",
+    re.I,
+)
+
+
+def _error_text(exc: BaseException) -> str:
+    """The message plus the HTTP body: for LM Studio, LiteLLM's message is only "Error code: 400"."""
+    response = getattr(exc, "response", None)
+    try:
+        body = str(getattr(response, "text", "") or "")
+    except Exception:  # an unread streamed body
+        body = ""
+    return f"{exc} {body[:2000]}"
+
+
 def classify_error(exc: BaseException) -> str:
     """retry | endpoint | context | bad_request"""
     from litellm import exceptions as litellm
@@ -278,7 +298,7 @@ def classify_error(exc: BaseException) -> str:
     if isinstance(exc, litellm.AuthenticationError | litellm.PermissionDeniedError | litellm.NotFoundError):
         return "endpoint"
     if isinstance(exc, litellm.BadRequestError):
-        return "bad_request"
+        return "context" if CONTEXT_OVERFLOW.search(_error_text(exc)) else "bad_request"
     if isinstance(status, int):
         if status == 429 or status >= 500:
             return "retry"
@@ -514,6 +534,10 @@ class ModelClient:
                     root = root_error(exc)
                     if (req.timeout_s and is_timeout(exc)) or isinstance(root, StalledEndpoint):
                         # Too slow for a quick call, or no first byte at all: move on instead of waiting again.
+                        kind = "endpoint"
+                    if kind == "context" and ep.api_base_env:
+                        # A local server's real context is its load setting (LM Studio, Ollama: ADR 0022), which can
+                        # be below the registry's figure. The next model may take this prompt.
                         kind = "endpoint"
                     last_error = f"{type(root).__name__}: {redact_text(str(root))[:300]}"
                     log.warning(

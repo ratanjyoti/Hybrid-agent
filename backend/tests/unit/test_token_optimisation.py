@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import httpx
 import pytest
 import respx
 
@@ -254,7 +255,7 @@ def test_ollama_comes_before_lmstudio_when_both_are_set() -> None:
 async def test_lmstudio_streamed_tool_call() -> None:
     usage = {"prompt_tokens": 120, "completion_tokens": 9, "total_tokens": 129}
     route = respx.post(f"{LMSTUDIO_BASE}/chat/completions").mock(
-        return_value=stream_response(openai_stream("qwen/qwen3-4b-2507", usage))
+        return_value=stream_response(openai_stream("qwen3-4b-instruct-2507", usage))
     )
     client, _h, _ = client_for({"LMSTUDIO_API_BASE": LMSTUDIO_BASE})
     res = await client.complete(LlmRequest(role="small", messages=MESSAGES, tools=TOOLS))
@@ -262,7 +263,25 @@ async def test_lmstudio_streamed_tool_call() -> None:
     assert res.endpoint_id == "lmstudio-local"
     assert res.tool_calls[0].args == {"path": "a.py"}
     assert str(res.costs.cost_usd) == "0.000000"
-    assert json.loads(route.calls.last.request.content)["model"] == "qwen/qwen3-4b-2507"
+    assert json.loads(route.calls.last.request.content)["model"] == "qwen3-4b-instruct-2507"
+
+
+@respx.mock
+async def test_lmstudio_with_a_short_loaded_context_moves_on_to_the_next_model() -> None:
+    """LM Studio loaded the model at 8k: its 400 must not end the call, the next model takes it (ADR 0022)."""
+    from tests.unit.test_classify_error import LMSTUDIO_OVERFLOW
+
+    respx.post(f"{LMSTUDIO_BASE}/chat/completions").mock(
+        return_value=httpx.Response(400, text=LMSTUDIO_OVERFLOW)
+    )
+    usage = {"prompt_tokens": 30000, "completion_tokens": 9, "total_tokens": 30009}
+    respx.post(NIM_URL).mock(
+        return_value=stream_response(openai_stream("nvidia/nemotron-3.5-lightning-30b-a3b", usage))
+    )
+    client, health, _ = client_for({"LMSTUDIO_API_BASE": LMSTUDIO_BASE, "NVIDIA_API_KEY": "nvapi-test"})
+    res = await client.complete(LlmRequest(role="judge", messages=MESSAGES))
+    assert res.endpoint_id == "nim-nemotron-3.5-lightning"
+    assert health.states["lmstudio-local"].status == "unhealthy"
 
 
 # ---------------------------------------------------------------- running session summary

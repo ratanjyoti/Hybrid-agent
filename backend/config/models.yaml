@@ -369,10 +369,12 @@ models:
   # A local model served by LM Studio (ADR 0022). Used only when LMSTUDIO_API_BASE is set in .env, e.g.
   # http://host.docker.internal:1234/v1 (LM Studio > Developer > Start server). Download the model in LM Studio
   # first; another model works if you change litellm_model to its LM Studio API identifier. LM Studio loads a model
-  # on first use with its saved load settings, so set the model's default context length to 32768 there: the app's
-  # prompts do not fit the common default of 4096. Bound like the Ollama model: small roles only.
+  # on first use with its saved load settings. 8192 tokens is enough (intake and small prompts were at most 3.3k
+  # tokens in a week of use) and fits a 4 GB GPU; a longer prompt gets a 400 "greater than the context length",
+  # and the client moves on to the next model. Bound like the Ollama model: small roles only.
   # VERIFIED 2026-12-12 with LiteLLM 1.112.2 and LM Studio on the owner's laptop: plain and streamed calls, and a
-  # streamed tool call, work through the `lm_studio/` provider (tested with llama-3.2-3b-instruct).
+  # streamed tool call, work through the `lm_studio/` provider (tested with llama-3.2-3b-instruct and
+  # qwen3-4b-instruct-2507, lmstudio-community Q4_K_M).
   lmstudio-local:
     display_name: Local model (LM Studio)
     tier: small
@@ -383,7 +385,7 @@ models:
     supports: { tools: true, parallel_tools: false, vision: false, prompt_cache: auto }
     endpoints:
       - id: lmstudio-local
-        litellm_model: lm_studio/qwen/qwen3-4b-2507
+        litellm_model: lm_studio/qwen3-4b-instruct-2507
         api_base_env: LMSTUDIO_API_BASE
         price: { input: 0, cache_read: 0, cache_write: 0, output: 0 }
         rpm: 30
