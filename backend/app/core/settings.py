@@ -27,6 +27,7 @@ PROVIDER_KEY_ENVS = (
     "FIREWORKS_API_KEY",
     "DEEPSEEK_API_KEY",
     "OLLAMA_API_BASE",  # a local Ollama server (ADR 0010): the URL is the "key" of the local endpoint
+    "LMSTUDIO_API_BASE",  # a local LM Studio server (ADR 0022), the same way
 )
 
 

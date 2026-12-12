@@ -20,7 +20,15 @@ from app.sandbox.output import (
     clean_command_output,
     shape_command_output,
 )
-from tests.unit.test_llm_client import MESSAGES, NIM_URL, client_for, sse, stream_response
+from tests.unit.test_llm_client import (
+    MESSAGES,
+    NIM_URL,
+    TOOLS,
+    client_for,
+    openai_stream,
+    sse,
+    stream_response,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -207,6 +215,54 @@ def test_ollama_endpoint_needs_its_base_url() -> None:
     assert "api_key" not in kw
     with pytest.raises(Exception):
         reg.select("open_executor", None, health={})  # never an executor
+
+
+# ---------------------------------------------------------------- local model (LM Studio, ADR 0022)
+
+LMSTUDIO_BASE = "http://host.docker.internal:1234/v1"
+
+
+def test_lmstudio_endpoint_needs_its_base_url() -> None:
+    client, _h, _ = client_for({})
+    reg = client.registry
+    _key, _model, ep = reg.endpoint("lmstudio-local")
+    assert reg.skip_reason(ep) == "LMSTUDIO_API_BASE is not set"
+
+    client, _h, _ = client_for({"LMSTUDIO_API_BASE": LMSTUDIO_BASE})
+    reg = client.registry
+    assert reg.skip_reason(ep) is None
+    for role in ("small", "intake", "judge"):
+        assert reg.select(role, None, health={}).model_key == "lmstudio-local"
+    sel = reg.select("small", None, health={})
+    kw = client.request_kwargs(sel, LlmRequest(role="small", messages=MESSAGES))
+    assert kw["api_base"] == LMSTUDIO_BASE
+    assert kw["model"].startswith("lm_studio/")
+    assert kw["max_retries"] == 0  # LiteLLM uses the OpenAI SDK here; the client does the retrying
+    assert "api_key" not in kw
+    with pytest.raises(Exception):
+        reg.select("open_executor", None, health={})  # never an executor
+
+
+def test_ollama_comes_before_lmstudio_when_both_are_set() -> None:
+    client, _h, _ = client_for(
+        {"OLLAMA_API_BASE": "http://host.docker.internal:11434", "LMSTUDIO_API_BASE": LMSTUDIO_BASE}
+    )
+    assert client.registry.select("judge", None, health={}).model_key == "ollama-local"
+
+
+@respx.mock
+async def test_lmstudio_streamed_tool_call() -> None:
+    usage = {"prompt_tokens": 120, "completion_tokens": 9, "total_tokens": 129}
+    route = respx.post(f"{LMSTUDIO_BASE}/chat/completions").mock(
+        return_value=stream_response(openai_stream("qwen/qwen3-4b-2507", usage))
+    )
+    client, _h, _ = client_for({"LMSTUDIO_API_BASE": LMSTUDIO_BASE})
+    res = await client.complete(LlmRequest(role="small", messages=MESSAGES, tools=TOOLS))
+    assert route.called
+    assert res.endpoint_id == "lmstudio-local"
+    assert res.tool_calls[0].args == {"path": "a.py"}
+    assert str(res.costs.cost_usd) == "0.000000"
+    assert json.loads(route.calls.last.request.content)["model"] == "qwen/qwen3-4b-2507"
 
 
 # ---------------------------------------------------------------- running session summary

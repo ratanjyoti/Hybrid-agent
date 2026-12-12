@@ -366,6 +366,31 @@ models:
         prompt_includes_cache: true
         params: { num_ctx: 32768 }
 
+  # A local model served by LM Studio (ADR 0022). Used only when LMSTUDIO_API_BASE is set in .env, e.g.
+  # http://host.docker.internal:1234/v1 (LM Studio > Developer > Start server). Download the model in LM Studio
+  # first; another model works if you change litellm_model to its LM Studio API identifier. LM Studio loads a model
+  # on first use with its saved load settings, so set the model's default context length to 32768 there: the app's
+  # prompts do not fit the common default of 4096. Bound like the Ollama model: small roles only.
+  # VERIFIED 2026-12-12 with LiteLLM 1.112.2 and LM Studio on the owner's laptop: plain and streamed calls, and a
+  # streamed tool call, work through the `lm_studio/` provider (tested with llama-3.2-3b-instruct).
+  lmstudio-local:
+    display_name: Local model (LM Studio)
+    tier: small
+    context: 32768
+    effective_context: 24000
+    max_output: 4000
+    licence: Apache-2.0
+    supports: { tools: true, parallel_tools: false, vision: false, prompt_cache: auto }
+    endpoints:
+      - id: lmstudio-local
+        litellm_model: lm_studio/qwen/qwen3-4b-2507
+        api_base_env: LMSTUDIO_API_BASE
+        price: { input: 0, cache_read: 0, cache_write: 0, output: 0 }
+        rpm: 30
+        terms: commercial
+        data_training: false
+        prompt_includes_cache: true
+
   # Demo mode and tests (LLM_MODE=fake): scripted, no network, nothing is paid. Plausible fake prices (copied from
   # Opus 5.5, DeepSeek V4.1 Flash on DeepInfra and GLM-5.3 Flash) so the cost and usage views have data (plan 14).
   fake-frontier:
@@ -425,7 +450,7 @@ role_limits:
 # A profile inherits from hybrid and overrides only the roles it lists (plan C.1).
 role_bindings:
   hybrid:
-    intake:            [glm-5.3-flash, claude-haiku-5-5, nemotron-3.5-lightning, ollama-local]
+    intake:            [glm-5.3-flash, claude-haiku-5-5, nemotron-3.5-lightning, ollama-local, lmstudio-local]
     # ADR 0013: Sonnet plans and reviews (half Opus's price); Opus is kept for deep plans and the advisor, whose one
     # call decides whether a whole frontier loop is needed. Sampled reviews go to a strong open model.
     planner:           [claude-sonnet-5-5, gpt-5.5, claude-opus-5-5]
@@ -436,11 +461,11 @@ role_bindings:
     frontier_executor: [claude-sonnet-5-5, gpt-5.5]
     devops_executor:   [gpt-5.5, claude-sonnet-5-5]
     open_executor:     [deepseek-v4.1-flash, minimax-m3, glm-5.3, minimax-m3.1-flash, kimi-k3.1-pro]
-    small:             [glm-5.3-flash, claude-haiku-5-5, nemotron-3.5-lightning, ollama-local]
+    small:             [glm-5.3-flash, claude-haiku-5-5, nemotron-3.5-lightning, ollama-local, lmstudio-local]
     ask:               [deepseek-v4.1-flash, claude-haiku-5-5, minimax-m3.1-flash]
     rescue:            [claude-fable-5-2]
     # The escalation judge (ADR 0012): a local model first (free, private), then free small endpoints.
-    judge:             [ollama-local, nemotron-3.5-lightning, glm-5.3-flash, claude-haiku-5-5]
+    judge:             [ollama-local, lmstudio-local, nemotron-3.5-lightning, glm-5.3-flash, claude-haiku-5-5]
     # ADR 0016: the logic check. Several families, so it can leave out the executor's own family.
     checker:           [kimi-k3.1-pro, glm-5.3, deepseek-v4.1-flash, nemotron-3-ultra, minimax-m3.1-flash, claude-haiku-5-5]
     checker_deep:      [claude-sonnet-5-5, gpt-5.5, claude-opus-5-5]
@@ -458,11 +483,11 @@ role_bindings:
     advisor:           [kimi-k3.1-pro, glm-5.3, deepseek-v4.1-flash]
     frontier_executor: [glm-5.3, deepseek-v4.1-flash, nemotron-3-ultra]
     devops_executor:   [glm-5.3, nemotron-3-ultra]
-    small:             [glm-5.3-flash, nemotron-3.5-lightning, ollama-local]
-    intake:            [glm-5.3-flash, nemotron-3.5-lightning, ollama-local]
+    small:             [glm-5.3-flash, nemotron-3.5-lightning, ollama-local, lmstudio-local]
+    intake:            [glm-5.3-flash, nemotron-3.5-lightning, ollama-local, lmstudio-local]
     ask:               [deepseek-v4.1-flash, minimax-m3.1-flash]
     rescue:            [kimi-k3.1-pro]
-    judge:             [ollama-local, nemotron-3.5-lightning, glm-5.3-flash]
+    judge:             [ollama-local, lmstudio-local, nemotron-3.5-lightning, glm-5.3-flash]
     checker:           [kimi-k3.1-pro, glm-5.3, deepseek-v4.1-flash, nemotron-3-ultra, minimax-m3.1-flash]
     checker_deep:      [kimi-k3.1-pro, glm-5.3, deepseek-v4.1-flash, nemotron-3-ultra]
   # LLM_MODE=fake replaces every profile with this one.

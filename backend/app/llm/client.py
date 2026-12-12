@@ -52,7 +52,7 @@ FIRST_CHUNK_TIMEOUT_S = 180.0
 # Once a stream has started, a gap this long between chunks is a stalled stream: give up and retry or move on.
 STREAM_IDLE_TIMEOUT_S = 120.0
 OPENAI_SDK_PROVIDERS = frozenset(
-    {"openai", "nvidia_nim", "deepinfra"}
+    {"openai", "nvidia_nim", "deepinfra", "lm_studio"}
 )  # LiteLLM calls these through the OpenAI SDK
 
 
