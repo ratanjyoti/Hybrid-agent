@@ -127,7 +127,13 @@ def mask_old_results(messages: list[dict[str, Any]], keep: int, min_batch: int =
     hides observations instead of summarising them: no model call, and the model can always run the tool again.
     """
     tool_idx = [i for i in range(PREFIX_PARTS, len(messages)) if messages[i].get("role") == "tool"]
-    old = tool_idx[:-keep] if keep > 0 else tool_idx
+    # Results after the newest assistant turn have not been shown to the model yet: never hide those. A step that
+    # reads more files than `keep` otherwise lost some of them unseen, and the model read them again and again until
+    # the loop detector stopped the run (live eval T02, 2026-12-12).
+    last_turn = max(
+        (i for i in range(PREFIX_PARTS, len(messages)) if messages[i].get("role") == "assistant"), default=-1
+    )
+    old = [i for i in (tool_idx[:-keep] if keep > 0 else tool_idx) if i < last_turn]
     # The task pack (the FILES message after the task) ages like a tool result: hidden once `keep` newer tool results
     # follow it.
     packs = [

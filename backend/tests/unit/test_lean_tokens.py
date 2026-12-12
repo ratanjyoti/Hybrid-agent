@@ -75,6 +75,35 @@ def test_mask_hides_old_long_results_and_keeps_the_newest() -> None:
     assert all(not str(m.get("content", "")).startswith(MASK_MARK) for m in messages[:PREFIX_PARTS])
 
 
+def test_mask_never_hides_results_the_model_has_not_seen() -> None:
+    """One step that reads five files: all five stay until the model has had a turn with them (live eval T02)."""
+    messages = build_messages("open_executor", "# Project context\n", "## TASK\ndo it")
+    calls = [
+        {
+            "id": f"c{i}",
+            "type": "function",
+            "function": {"name": "read_file", "arguments": json.dumps({"path": f"f{i}.py"})},
+        }
+        for i in range(5)
+    ]
+    messages.append({"role": "assistant", "content": "", "tool_calls": calls})
+    messages += [{"role": "tool", "tool_call_id": f"c{i}", "content": LONG} for i in range(5)]
+    assert mask_old_results(messages, keep=3) == 0
+    assert tool_contents(messages) == [LONG] * 5
+    # After the model's next turn they are old: the newest three stay, the rest are hidden as before.
+    messages.append({"role": "assistant", "content": "", "tool_calls": [{**calls[0], "id": "c5"}]})
+    messages.append({"role": "tool", "tool_call_id": "c5", "content": LONG})
+    assert mask_old_results(messages, keep=3) == 3
+    assert [c.startswith(MASK_MARK) for c in tool_contents(messages)] == [
+        True,
+        True,
+        True,
+        False,
+        False,
+        False,
+    ]
+
+
 def test_mask_waits_for_a_batch_on_caching_endpoints() -> None:
     messages = conversation([LONG] * 6)
     assert mask_old_results(messages, keep=3, min_batch=4) == 0  # 3 waiting: the cache is worth more
