@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from app.agent.compaction import MASK_MARK, mask_old_results
+from app.agent.compaction import MASK_MARK, mask_old_results, pinned_file_views
 from app.agent.context import (
     MAX_README_CHARS,
     PREFIX_PARTS,
@@ -336,7 +336,8 @@ async def test_run_token_budget_stops_free_endpoints(tmp_path: Path) -> None:
     assert state.steps == 1 and state.input_tokens > 0
 
 
-async def test_old_results_are_masked_during_a_run(tmp_path: Path) -> None:
+async def test_old_results_are_masked_during_a_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("app.agent.loop.MASK_FILE_KEEP_CHARS", 0)  # the keep-N rule alone (no file views)
     steps = "".join(f"    - tools: [{{name: read_file, args: {{path: f{i}.py}}}}]\n" for i in range(6))
     steps += "    - tools: [{name: finish, args: {status: done, summary: ok}}]\n"
     fake = write_script(tmp_path, "masked", steps)
@@ -405,3 +406,67 @@ def test_thinking_off_sends_the_endpoint_params_only_when_set() -> None:
     assert "thinking" not in client.request_kwargs(dataclasses.replace(sel, endpoint=ep), planner).get(
         "extra_body", {}
     )
+
+
+# ---------------------------------------------------------------- ADR 0025: the newest file views stay whole
+def steps(*calls: tuple[str, dict[str, Any], str]) -> list[dict[str, Any]]:
+    """Parts 1-3, then one assistant step per (tool, args, result)."""
+    messages = build_messages("open_executor", "# Project context\n", "## TASK\ndo it")
+    for i, (name, args, content) in enumerate(calls):
+        call = {"id": f"c{i}", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
+        messages.append({"role": "assistant", "content": "", "tool_calls": [call]})
+        messages.append({"role": "tool", "tool_call_id": f"c{i}", "content": content})
+    messages.append({"role": "assistant", "content": "next"})
+    return messages
+
+
+def test_mask_keeps_the_newest_view_of_each_file() -> None:
+    def calls() -> list[dict[str, Any]]:
+        return steps(
+            ("read_file", {"path": "number.py"}, "N" * 600),
+            ("read_file", {"path": "init.py"}, "I" * 600),
+            ("search", {"pattern": "x"}, LONG),
+            ("search", {"pattern": "y"}, LONG),
+            ("search", {"pattern": "z"}, LONG),
+        )
+
+    plain = calls()
+    assert (
+        mask_old_results(plain, keep=3) == 2
+    )  # before ADR 0025: both files gone, so the model read them again
+    pinned = calls()
+    assert mask_old_results(pinned, keep=3, file_budget=24_000) == 0
+    assert tool_contents(pinned)[:2] == ["N" * 600, "I" * 600]
+
+
+def test_mask_hides_a_view_that_a_newer_read_of_the_same_lines_replaces() -> None:
+    messages = steps(
+        ("read_file", {"path": "number.py", "offset": 1, "limit": 120}, "old" + "N" * 600),
+        ("read_file", {"path": "number.py", "offset": 390, "limit": 100}, "tail" + "N" * 600),
+        ("read_file", {"path": "number.py", "offset": 1, "limit": 100}, "new" + "N" * 600),
+        ("search", {"pattern": "x"}, LONG),
+        ("search", {"pattern": "y"}, LONG),
+        ("search", {"pattern": "z"}, LONG),
+    )
+    assert mask_old_results(messages, keep=3, file_budget=24_000) == 1
+    first, tail, newest = tool_contents(messages)[:3]
+    assert first.startswith(MASK_MARK) and tail.startswith("tail") and newest.startswith("new")
+
+
+def test_mask_does_not_keep_a_view_of_a_file_edited_after_it() -> None:
+    messages = steps(
+        ("read_file", {"path": "number.py"}, "N" * 600),
+        ("str_replace", {"path": "number.py", "old_str": "a", "new_str": "b"}, "ok"),
+        ("search", {"pattern": "x"}, LONG),
+        ("search", {"pattern": "y"}, LONG),
+        ("search", {"pattern": "z"}, LONG),
+    )
+    mask_old_results(messages, keep=3, file_budget=24_000)
+    assert tool_contents(messages)[0].startswith(MASK_MARK)  # it no longer shows the file
+
+
+def test_pinned_file_views_stay_within_the_budget() -> None:
+    messages = steps(*[("read_file", {"path": f"f{i}.py"}, "x" * 1000) for i in range(6)])
+    tool_idx = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
+    pinned = pinned_file_views(messages, tool_idx, budget=2500)
+    assert pinned == set(tool_idx[-2:])  # the two newest views fit, newest first

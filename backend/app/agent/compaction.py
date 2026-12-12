@@ -92,6 +92,10 @@ MASK_MARK = "[hidden to save tokens:"
 PACK_PREFIX = "## FILES as they were when this run started"
 _PACK_FILE = re.compile(r"^### (\S+) \(", re.M)
 MASK_MIN_CHARS = 400  # shorter results cost little to keep
+# The newest view of each part of each file stays whole up to this many characters in all (ADR 0025): a model that
+# read 3-5 files in one step lost some of them two steps later and read them again and again (live, 2026-12-12).
+MASK_FILE_KEEP_CHARS = 24_000
+WRITE_TOOLS = frozenset({"write_file", "str_replace"})
 _ARG_KEYS = ("path", "pattern", "command", "target", "paths")
 
 
@@ -118,11 +122,60 @@ def mask_stub(name: str, args: dict[str, Any], content: str) -> str:
     )
 
 
+def read_range(args: dict[str, Any]) -> tuple[int, int]:
+    """The lines a read_file call asked for (its defaults: offset 1, limit 400)."""
+    try:
+        start = max(1, int(args.get("offset") or 1))
+        limit = max(1, int(args.get("limit") or 400))
+    except (TypeError, ValueError):
+        start, limit = 1, 400
+    return start, start + limit - 1
+
+
+def pinned_file_views(messages: list[dict[str, Any]], tool_idx: list[int], budget: int) -> set[int]:
+    """The read_file results that stay whole although they are old: newest first, the newest view of each part of each
+    file, until `budget` characters are used. Not pinned: a view that a newer read of the same lines replaces, and a
+    view of a file that was written or edited after it (it no longer shows the file)."""
+    if budget <= 0:
+        return set()
+    calls = _call_index(messages)
+    pinned: set[int] = set()
+    used = 0
+    views: dict[str, list[tuple[int, int]]] = {}
+    written: set[str] = set()
+    for i in reversed(tool_idx):
+        name, args = calls.get(str(messages[i].get("tool_call_id")), ("tool", {}))
+        path = str(args.get("path") or "")
+        if not path:
+            continue
+        if name in WRITE_TOOLS:
+            written.add(path)
+            continue
+        content = messages[i].get("content")
+        if (
+            name != "read_file"
+            or path in written
+            or not isinstance(content, str)
+            or content.startswith(MASK_MARK)
+        ):
+            continue
+        start, end = read_range(args)
+        seen = views.setdefault(path, [])
+        if any(s <= end and start <= e for s, e in seen):
+            continue
+        seen.append((start, end))
+        if used + len(content) <= budget:
+            used += len(content)
+            pinned.add(i)
+    return pinned
+
+
 def mask_old_results(
     messages: list[dict[str, Any]],
     keep: int,
     min_batch: int = 1,
     hidden: list[tuple[str, dict[str, Any]]] | None = None,
+    file_budget: int = 0,
 ) -> int:
     """Replace old tool results with a one-line stub, in place (ADR 0013, C4). Returns how many were hidden.
 
@@ -131,6 +184,7 @@ def mask_old_results(
     that does not cache (min_batch 1) stops paying for old outputs on every step. Like SWE-agent and OpenHands, this
     hides observations instead of summarising them: no model call, and the model can always run the tool again.
     `hidden` collects the (tool, args) of each result hidden here, so the loop detector can forget them.
+    `file_budget` > 0: the newest file views stay whole up to that many characters (`pinned_file_views`, ADR 0025).
     """
     tool_idx = [i for i in range(PREFIX_PARTS, len(messages)) if messages[i].get("role") == "tool"]
     # Results after the newest assistant turn have not been shown to the model yet: never hide those. A step that
@@ -149,6 +203,8 @@ def mask_old_results(
     ]
     newer = tool_idx[-keep:] if keep > 0 else []
     old = sorted({*old, *(i for i in packs if newer and len([t for t in tool_idx if t > i]) >= keep)})
+    pinned = pinned_file_views(messages, tool_idx, file_budget)
+    old = [i for i in old if i not in pinned]
     todo = [
         i
         for i in old

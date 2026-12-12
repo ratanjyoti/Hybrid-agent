@@ -362,3 +362,39 @@ async def test_compact_with_the_small_model() -> None:
     assert str(new[3]["content"]).startswith(SUMMARY_HEADER)
     assert new[4]["role"] == "assistant" and all("thinking_blocks" not in m for m in new)
     assert len(new) == 4 + KEEP_TAIL
+
+
+def test_loop_detector_catches_rereads_with_changing_ranges() -> None:
+    """Live 2026-12-12: MiniMax read number.py 11 times in 29 steps with offset 1 and limit 120, 100, 110...: no two
+    calls were the same, so neither the repeat rule nor the no-progress rule fired (ADR 0025)."""
+    d = LoopDetector(repeat_threshold=3, no_progress_steps=8, reread_threshold=4)
+    reads = [{"path": "src/number.py", "offset": 1, "limit": n} for n in (120, 100, 110, 90)]
+    for args in reads:
+        assert d.observe([("read_file", args)], progressed=False) is None
+    reason = d.observe(
+        [("read_file", {"path": "src/number.py", "offset": 50, "limit": 80})], progressed=False
+    )
+    assert reason == "src/number.py was read 5 times and nothing changed"
+
+
+def test_loop_detector_lets_a_long_file_be_read_in_parts() -> None:
+    d = LoopDetector(reread_threshold=2)
+    for start in (1, 401, 801, 1201, 1601):
+        assert (
+            d.observe([("read_file", {"path": "big.py", "offset": start, "limit": 400})], progressed=False)
+            is None
+        )
+
+
+def test_loop_detector_rereads_reset_on_progress_and_compaction_not_on_masking() -> None:
+    d = LoopDetector(reread_threshold=2)
+    read = ("read_file", {"path": "a.py"})
+    assert d.observe([read], progressed=False) is None
+    assert d.observe([read], progressed=False) is None  # one re-read
+    assert d.observe([read], progressed=True) is None  # a file changed: counting starts again
+    d.forget([read])  # masking hid it: the newest view stays visible (ADR 0025), so this still counts
+    assert d.observe([read], progressed=False) is None  # one re-read since the change
+    d.forget([read])
+    assert d.observe([read], progressed=False) == "a.py was read 3 times and nothing changed"
+    d.forget_all()  # compaction summarised everything: reading again is fine
+    assert d.observe([read], progressed=False) is None

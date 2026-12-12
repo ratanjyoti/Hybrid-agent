@@ -10,6 +10,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
 from app.agent.compaction import MASK_MARK
 from app.agent.context import ProjectContextCache, TaskBrief, render_project_context
 from app.agent.loop import (
@@ -123,7 +125,10 @@ def test_near_budget_on_cost_tokens_and_steps(tmp_path: Path) -> None:
 # ---------------------------------------------------------------- masking with the planner's keep count
 
 
-async def test_planner_masking_keeps_its_newest_five_results(tmp_path: Path) -> None:
+async def test_planner_masking_keeps_its_newest_five_results(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("app.agent.loop.MASK_FILE_KEEP_CHARS", 0)  # the keep-N rule alone (no file views)
     steps = reads(8) + "    - tools: [{name: finish, args: {status: done, summary: ok}}]\n"
     fake = write_script(tmp_path, "keep5", steps)
     state, deps, *_ = make(fake, "keep5")

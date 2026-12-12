@@ -17,7 +17,7 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import Any, Protocol
 
-from app.agent.compaction import compact, mask_old_results
+from app.agent.compaction import MASK_FILE_KEEP_CHARS, compact, mask_old_results
 from app.agent.context import with_rolling_cache
 from app.agent.loopdetect import LoopDetector
 from app.agent.schemas import FinishArgs
@@ -264,6 +264,7 @@ async def executor_loop(state: RunState, deps: LoopDeps) -> Outcome:
             defaults.mask_keep_results if state.mask_keep is None else state.mask_keep,
             defaults.mask_batch_cached if state.caches else 1,
             hidden,
+            MASK_FILE_KEEP_CHARS,
         ):
             # The stub tells the model to run the tool again if it needs the output: that is not a loop (live eval
             # T04, 2026-12-12: a re-read of a hidden file was counted as a repeat and the run was stopped).
