@@ -182,6 +182,19 @@ def test_loop_detector_repeats_and_stalls() -> None:
     assert "3 steps without a change" in (d.observe([("search", {"pattern": "a"})], False) or "")
 
 
+def test_loop_detector_forgets_calls_whose_output_was_hidden() -> None:
+    d = LoopDetector(repeat_threshold=3, no_progress_steps=8)
+    call = [("read_file", {"path": "a.py"})]
+    assert d.observe(call, False) is None
+    assert d.observe(call, False) is None
+    d.forget(call)  # masking hid the output and told the model to read it again
+    assert d.observe(call, False) is None
+    assert d.observe(call, False) is None
+    assert "read_file was called 3 times" in (d.observe(call, False) or "")  # still visible: a real repeat
+    d.forget_all()  # compaction summarised the history
+    assert d.observe(call, False) is None
+
+
 # ------------------------------------------------------------------ events
 
 

@@ -353,6 +353,31 @@ async def test_old_results_are_masked_during_a_run(tmp_path: Path) -> None:
     assert all("read_file(path=f" in c for c in hidden)
 
 
+async def test_rereading_a_hidden_result_is_not_a_loop(tmp_path: Path) -> None:
+    """Live eval T04: a.py was read, hidden after three newer reads, and read again as the stub says. The third read
+    stopped the run as a loop although every earlier output of it was hidden."""
+    paths = ["a", "b", "c", "d", "a", "e", "f", "g", "a"]
+    steps = "".join(f"    - tools: [{{name: read_file, args: {{path: {p}.py}}}}]\n" for p in paths)
+    steps += "    - tools: [{name: finish, args: {status: done, summary: ok}}]\n"
+    fake = write_script(tmp_path, "reread", steps)
+    state, deps, *_ = make(fake, "reread")
+    state.caches = False
+    deps = dataclasses.replace(deps, runtime=LongRuntime())  # type: ignore[arg-type]
+    out = await executor_loop(state, deps)
+    assert out.kind == OutcomeKind.FINISHED
+
+
+async def test_rereading_a_visible_result_is_still_a_loop(tmp_path: Path) -> None:
+    steps = "    - tools: [{name: read_file, args: {path: a.py}}]\n" * 3
+    steps += "    - tools: [{name: finish, args: {status: done, summary: ok}}]\n"
+    fake = write_script(tmp_path, "visible", steps)
+    state, deps, *_ = make(fake, "visible")
+    state.caches = False
+    deps = dataclasses.replace(deps, runtime=LongRuntime())  # type: ignore[arg-type]
+    out = await executor_loop(state, deps)
+    assert out.kind == OutcomeKind.LOOP
+
+
 class LongRuntime(StubRuntime):
     async def execute(self, calls: list[Any], step: int) -> list[Any]:
         out = await super().execute(calls, step)

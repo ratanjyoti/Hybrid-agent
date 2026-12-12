@@ -118,13 +118,19 @@ def mask_stub(name: str, args: dict[str, Any], content: str) -> str:
     )
 
 
-def mask_old_results(messages: list[dict[str, Any]], keep: int, min_batch: int = 1) -> int:
+def mask_old_results(
+    messages: list[dict[str, Any]],
+    keep: int,
+    min_batch: int = 1,
+    hidden: list[tuple[str, dict[str, Any]]] | None = None,
+) -> int:
     """Replace old tool results with a one-line stub, in place (ADR 0013, C4). Returns how many were hidden.
 
     The newest `keep` tool results stay whole. Older results longer than MASK_MIN_CHARS are hidden, but only once at
     least `min_batch` of them are waiting: an endpoint that caches the prefix then breaks its cache rarely, while one
     that does not cache (min_batch 1) stops paying for old outputs on every step. Like SWE-agent and OpenHands, this
     hides observations instead of summarising them: no model call, and the model can always run the tool again.
+    `hidden` collects the (tool, args) of each result hidden here, so the loop detector can forget them.
     """
     tool_idx = [i for i in range(PREFIX_PARTS, len(messages)) if messages[i].get("role") == "tool"]
     # Results after the newest assistant turn have not been shown to the model yet: never hide those. A step that
@@ -162,6 +168,8 @@ def mask_old_results(messages: list[dict[str, Any]], keep: int, min_batch: int =
             continue
         name, args = calls.get(str(m.get("tool_call_id")), ("tool", {}))
         messages[i] = {**m, "content": mask_stub(name, args, m["content"])}
+        if hidden is not None:
+            hidden.append((name, args))
     return len(todo)
 
 

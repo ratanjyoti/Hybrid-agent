@@ -27,6 +27,15 @@ class LoopDetector:
         self.seen: set[str] = set()
         self.stall = 0
 
+    def forget(self, calls: list[tuple[str, dict[str, Any]]]) -> None:
+        """Drop the repeat counts of calls whose output was hidden (masking) or summarised (compaction): the
+        model was told to run them again, so the next call is not a repeat. The no-progress rule still applies."""
+        for name, args in calls:
+            self.counts.pop(call_key(name, args), None)
+
+    def forget_all(self) -> None:
+        self.counts.clear()
+
     def observe(self, calls: list[tuple[str, dict[str, Any]]], progressed: bool) -> str | None:
         """Record one step's tool calls. Returns the reason when a loop is detected."""
         keys = [call_key(n, a) for n, a in calls if n not in IGNORED]

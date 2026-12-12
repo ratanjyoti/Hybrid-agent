@@ -254,14 +254,20 @@ async def executor_loop(state: RunState, deps: LoopDeps) -> Outcome:
                 return Outcome(OutcomeKind.CANCELLED, reason="stopped by the user")
             except LlmError as exc:
                 return Outcome(OutcomeKind.CONTEXT, reason=f"compaction failed: {exc.message}")
+            detector.forget_all()  # earlier outputs are now a summary: reading again is not a repeat
             if state.context_tokens > state.effective_window * defaults.escalate_context_at:
                 return Outcome(OutcomeKind.CONTEXT, reason="context too large after compaction")
 
+        hidden: list[tuple[str, dict[str, Any]]] = []
         if state.mask and mask_old_results(
             state.messages,
             defaults.mask_keep_results if state.mask_keep is None else state.mask_keep,
             defaults.mask_batch_cached if state.caches else 1,
+            hidden,
         ):
+            # The stub tells the model to run the tool again if it needs the output: that is not a loop (live eval
+            # T04, 2026-12-12: a re-read of a hidden file was counted as a repeat and the run was stopped).
+            detector.forget(hidden)
             state.context_tokens = state.estimator.messages(state.messages, state.tools or None)
 
         message_id = new_id()
