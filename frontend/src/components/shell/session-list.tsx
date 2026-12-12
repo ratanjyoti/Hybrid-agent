@@ -1,38 +1,143 @@
 "use client";
 
-import { ChevronRight, FolderGit2 } from "lucide-react";
+import { ChevronRight, FolderGit2, Trash2 } from "lucide-react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { useState } from "react";
+import { toast } from "sonner";
 
 import { StatusDot } from "@/components/common/status";
 import { ListSkeleton } from "@/components/common/skeletons";
-import { useProjectSessions, useProjects, useSearchSessions, type Project, type Session } from "@/lib/api/hooks";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { errorMessage } from "@/lib/api/client";
+import {
+  useDeleteSession,
+  useProjectSessions,
+  useProjects,
+  useSearchSessions,
+  type Project,
+  type Session,
+} from "@/lib/api/hooks";
 import { relativeTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
-function SessionRow({ s, active, onNavigate }: { s: Session; active: boolean; onNavigate?: () => void }) {
+type OnDelete = (s: Session) => void;
+
+function SessionRow({
+  s,
+  active,
+  onNavigate,
+  onDelete,
+}: {
+  s: Session;
+  active: boolean;
+  onNavigate?: () => void;
+  onDelete: OnDelete;
+}) {
+  const title = s.title || "New session";
   return (
-    <li>
+    <li className="group/row relative">
       <Link
         href={`/s/${s.id}`}
         onClick={onNavigate}
         aria-current={active ? "page" : undefined}
         className={cn(
-          "group flex h-8 items-center gap-2 rounded-md px-2 text-small transition-colors hover:bg-surface-3",
+          "flex h-8 items-center gap-2 rounded-md px-2 text-small transition-colors hover:bg-surface-3 max-[899px]:h-10 max-[899px]:pr-11",
           active && "bg-brand-soft font-medium text-text hover:bg-brand-soft",
         )}
         title={s.title}
       >
         <StatusDot status={s.status} hasRun={s.last_seq > 0} />
-        <span className="min-w-0 flex-1 truncate">{s.title || "New session"}</span>
-        <span className="shrink-0 text-caption text-text-muted tabular-nums">{relativeTime(s.updated_at)}</span>
+        <span className="min-w-0 flex-1 truncate">{title}</span>
+        {/* The delete button takes the time's place on hover or focus (always shown below 900 px, plan 7.10). */}
+        <span className="shrink-0 text-caption text-text-muted tabular-nums min-[900px]:group-focus-within/row:invisible min-[900px]:group-hover/row:invisible">
+          {relativeTime(s.updated_at)}
+        </span>
       </Link>
+      <button
+        type="button"
+        onClick={() => onDelete(s)}
+        aria-label={`Delete session ${title}`}
+        title="Delete session"
+        className={cn(
+          "absolute top-1/2 right-1 inline-flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-text-muted transition-colors",
+          "hover:bg-danger-soft hover:text-danger-text focus-visible:opacity-100",
+          "min-[900px]:opacity-0 min-[900px]:group-focus-within/row:opacity-100 min-[900px]:group-hover/row:opacity-100",
+          "max-[899px]:size-10",
+        )}
+      >
+        <Trash2 className="size-3.5 max-[899px]:size-4" aria-hidden />
+      </button>
     </li>
   );
 }
 
-function ProjectGroup({ project, activeId, onNavigate }: { project: Project; activeId?: string; onNavigate?: () => void }) {
+function DeleteSessionDialog({
+  session,
+  activeId,
+  onClose,
+}: {
+  session: Session | null;
+  activeId?: string;
+  onClose: () => void;
+}) {
+  const del = useDeleteSession();
+  const router = useRouter();
+  return (
+    <AlertDialog open={Boolean(session)} onOpenChange={(o) => !o && onClose()}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>Delete “{session?.title || "New session"}”?</AlertDialogTitle>
+          <AlertDialogDescription>
+            The conversation and the session&apos;s branch are deleted. The project stays. This cannot be undone.
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>Cancel</AlertDialogCancel>
+          <AlertDialogAction
+            variant="destructive"
+            disabled={del.isPending}
+            onClick={async (e) => {
+              e.preventDefault();
+              if (!session) return;
+              try {
+                await del.mutateAsync(session.id);
+                toast.success("Session deleted");
+                onClose();
+                if (session.id === activeId) router.push("/");
+              } catch (err) {
+                toast.error(errorMessage(err));
+              }
+            }}
+          >
+            {del.isPending ? "Deleting..." : "Delete session"}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}
+
+function ProjectGroup({
+  project,
+  activeId,
+  onNavigate,
+  onDelete,
+}: {
+  project: Project;
+  activeId?: string;
+  onNavigate?: () => void;
+  onDelete: OnDelete;
+}) {
   const q = useProjectSessions(project.id);
   const [open, setOpen] = useState(true);
   const sessions = q.data?.pages.flatMap((p) => p.items) ?? [];
@@ -54,7 +159,7 @@ function ProjectGroup({ project, activeId, onNavigate }: { project: Project; act
         <ul className="mt-0.5 space-y-0.5">
           {q.isPending && <ListSkeleton rows={2} />}
           {sessions.map((s) => (
-            <SessionRow key={s.id} s={s} active={s.id === activeId} onNavigate={onNavigate} />
+            <SessionRow key={s.id} s={s} active={s.id === activeId} onNavigate={onNavigate} onDelete={onDelete} />
           ))}
           {q.hasNextPage && (
             <li>
@@ -80,17 +185,20 @@ export function SessionList({ query, onNavigate }: { query: string; onNavigate?:
   const projects = useProjects();
   const search = useSearchSessions(query);
   const activeId = params?.sessionId;
+  const [toDelete, setToDelete] = useState<Session | null>(null);
+  const dialog = <DeleteSessionDialog session={toDelete} activeId={activeId} onClose={() => setToDelete(null)} />;
 
   if (query.trim()) {
     const items = search.data?.items ?? [];
     return (
       <div aria-live="polite">
+        {dialog}
         {search.isPending ? (
           <ListSkeleton rows={3} />
         ) : items.length ? (
           <ul className="space-y-0.5">
             {items.map((s) => (
-              <SessionRow key={s.id} s={s} active={s.id === activeId} onNavigate={onNavigate} />
+              <SessionRow key={s.id} s={s} active={s.id === activeId} onNavigate={onNavigate} onDelete={setToDelete} />
             ))}
           </ul>
         ) : (
@@ -110,10 +218,13 @@ export function SessionList({ query, onNavigate }: { query: string; onNavigate?:
     );
   }
   return (
-    <ul className="space-y-2">
-      {list.map((p) => (
-        <ProjectGroup key={p.id} project={p} activeId={activeId} onNavigate={onNavigate} />
-      ))}
-    </ul>
+    <>
+      {dialog}
+      <ul className="space-y-2">
+        {list.map((p) => (
+          <ProjectGroup key={p.id} project={p} activeId={activeId} onNavigate={onNavigate} onDelete={setToDelete} />
+        ))}
+      </ul>
+    </>
   );
 }
