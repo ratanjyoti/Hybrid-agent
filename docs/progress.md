@@ -1102,6 +1102,11 @@ The owner asked for a stronger check that generated code does what the request s
   - 0f7a3ff, ADR 0024: a 429 on every NVIDIA key is now waited out (first key ready again, or Retry-After) for up to
     60 s per endpoint, instead of five short backoffs and a switch to a slower or paid model.
   - 1cecffb: the intake prompt says what each risk tag means (small models missed `crypto` on a password-hash login).
+  - 26a8986, ADR 0025: the owner's humanize chat ("add a percentage() function") ran 29 steps on MiniMax without an
+    edit: it read `number.py` about 11 times, used up the 240k budget twice, and the task ended on paid Claude Sonnet
+    (USD 0.08). Masking kept only the newest 3 results, so files read 2 steps earlier were hidden, and each re-read
+    used a new offset/limit, so the loop detector never saw a repeat. Now the newest view of each part of each file
+    stays whole (up to 24k characters), and the 5th read of the same lines with nothing changed is E4.
 - **LM Studio (ADR 0022, 59607f6, 4932af1).** Model `lmstudio-local` = Qwen3-4B-Instruct-2507 (lmstudio-community
   GGUF, Q4_K_M) on the owner's laptop (RTX 2050 4 GB), `LMSTUDIO_API_BASE=http://host.docker.internal:1234/v1` in
   `.env`. A context overflow (LM Studio's own load setting) moves the call to the next model.
