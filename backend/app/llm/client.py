@@ -793,6 +793,7 @@ class ModelClient:
             tools=req.tools,
             cache_mode=cache_mode(sel.model, sel.endpoint),
             run_key=req.run_key,
+            max_tokens=req.max_tokens,
         )
         if resp.error:
             raise _fake_exception(resp.error, sel.endpoint.litellm_model)

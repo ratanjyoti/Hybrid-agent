@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from app.db.models import Run, Verification
+from app.db.models import LlmCall, Run, Verification
 from app.sandbox.manager import session_container_name
 from app.sandbox.workspace import worktree_path
 from tests.integration.test_m7_scenarios import _calc, _db_rows, _git_log, _task
@@ -105,3 +105,23 @@ async def test_nothing_testable_asks_for_a_review(stack: Stack) -> None:
     assert "none of the checker's tests ran as valid tests" in checks[1].output_excerpt
     assert "the logic check could not test the change" in checks[2].command
     assert "logic_confirm" not in await _kinds(task.id)  # no failed test to look at again
+
+
+async def test_a_review_that_ran_out_while_reasoning_is_asked_again_with_more_room(stack: Stack) -> None:
+    # The reviewer needs 3000 tokens of reasoning; the review's 2000-token limit gives only reasoning and no text.
+    sid = await create_session(stack, "[fake:review_reasoned_out] fix add() in the calculator")
+    await wait_db(lambda: _session_status(sid, "idle"), timeout=90)
+    task = await _task(sid)
+    assert task.status == "passed"
+    checks = await _checks(task.id)
+    assert [(v.stage, v.status) for v in checks] == [
+        ("test", "passed"),
+        ("logic", "skipped"),
+        ("review", "passed"),
+    ]
+    reviews = [r for r in await _db_rows(Run, Run.task_id == task.id) if r.kind == "reviewer"]
+    assert len(reviews) == 1 and reviews[0].steps == 2
+    calls = await _db_rows(LlmCall, LlmCall.run_id == reviews[0].id, order=LlmCall.created_at)
+    assert len(calls) == 2
+    assert (calls[0].output_tokens, calls[0].reasoning_tokens) == (0, 2000)  # all reasoning, no answer
+    assert calls[1].output_tokens > 0 and calls[1].reasoning_tokens == 3000  # room to think, then the review

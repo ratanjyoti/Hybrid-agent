@@ -61,6 +61,10 @@ UTILITY_TIMEOUT_S = {
     "logic_confirm": 180.0,
 }
 UTILITY_MODEL_TRIES = 3
+# A one-shot call whose reply was all hidden reasoning is asked again with this much more room (at least
+# REASONED_OUT_MIN_BUDGET tokens, at most the model's own output limit).
+REASONED_OUT_FACTOR = 4
+REASONED_OUT_MIN_BUDGET = 8000
 TITLE_WAIT_S = 10.0  # at the end of the turn, how long to wait for a title that is still coming
 # Room for a reasoning model to think before the few words of the title (30 was all spent on reasoning on NIM).
 TITLE_MAX_TOKENS = 512
@@ -86,6 +90,16 @@ RESUME_NOTE = (
 
 TASK_SESSION_STATUS = {"passed": "idle", "blocked": "idle", "cancelled": "stopped", "failed": "failed"}
 RESCUE_REASON = "Retry with the rescue model (chosen by you)"
+
+
+def reasoned_out(result: LlmResult) -> bool:
+    """True when a model reasoned but wrote no answer at all: its token limit ran out while it was thinking."""
+    return not result.text.strip() and not result.tool_calls and result.usage.reasoning > 0
+
+
+def retry_budget(budget: int, model_max: int) -> int:
+    """The token limit for the retry of a call that ran out while reasoning."""
+    return min(model_max, max(budget * REASONED_OUT_FACTOR, REASONED_OUT_MIN_BUDGET))
 
 
 class InvalidModelOutput(Exception):
@@ -900,12 +914,13 @@ class SessionTurn:
         outcome = Outcome(OutcomeKind.ERROR, error_code="invalid_model_output")
         result: LlmResult | None = None
         parsed: BaseModel | None = None
+        budget = max_tokens
         try:
             for _attempt in range(2 if schema is not None else 1):
                 req = LlmRequest(
                     role=role,
                     messages=state.messages,
-                    max_tokens=max_tokens,
+                    max_tokens=budget,
                     profile=self.profile,
                     pin_model=selection.model_key,
                     run_key=run.id,
@@ -923,6 +938,13 @@ class SessionTurn:
                 if schema is None:
                     outcome = Outcome(OutcomeKind.FINISHED, summary=result.text)
                     break
+                if reasoned_out(result):
+                    # The model spent the whole limit on hidden reasoning and wrote no answer (Kimi K3.1 Pro as
+                    # reviewer at 2000 tokens, 2026-12-12). A schema note cannot help; room to think can. Same
+                    # messages, so the retry is the same question with a larger limit.
+                    budget = retry_budget(budget, selection.model.max_output)
+                    log.info("turn.utility_reasoned_out", role=role, kind=kind, next_budget=budget)
+                    continue
                 try:
                     parsed = schema.model_validate(json.loads(extract_json(result.text)))
                     outcome = Outcome(OutcomeKind.FINISHED, summary=result.text)

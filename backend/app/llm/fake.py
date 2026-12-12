@@ -20,14 +20,16 @@ script whose `match` fits is used, else `default`.
 The step for a call is picked by the number of assistant messages already in the run's conversation (one run = one
 conversation). Past the end, the model calls `finish` if that tool is offered, else says "Done.".
 Special steps for tests: `error: rate_limit | server_error | auth | context` raises that provider error once per
-(run, step); `raw_tool_call: {name, arguments}` returns unparseable arguments.
+(run, step); `raw_tool_call: {name, arguments}` returns unparseable arguments; `reasoning: N` makes the model think N
+tokens before it answers, so a call whose max_tokens is N or less gets only reasoning and no text (as a reasoning
+model does when its limit runs out).
 """
 
 from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -171,6 +173,7 @@ class FakeModel:
         tools: list[dict[str, Any]] | None,
         cache_mode: str = "auto",
         run_key: str = "",
+        max_tokens: int | None = None,
     ) -> FakeResponse:
         script = self.pick(messages)
         task_key = TASK_KEY.search(first_request(messages))
@@ -209,6 +212,12 @@ class FakeModel:
                 return FakeResponse(text="", error=str(error), script=script.name, step=step_no)
             # The error was raised once; the retry gets the step's normal content.
 
+        thinking = int(step.get("reasoning") or 0)
+        if thinking and max_tokens is not None and max_tokens <= thinking:
+            # The whole limit went on reasoning: no answer.
+            usage = replace(self._usage(messages, tools, "", [], cache_mode), reasoning=max_tokens)
+            return FakeResponse(text="", usage=usage, script=script.name, step=step_no)
+
         request = first_request(messages)
         text = str(step.get("say", "")).replace("{request}", request[:200])
         if "json" in step:
@@ -222,7 +231,7 @@ class FakeModel:
             calls.append(
                 FakeToolCall(str(raw.get("name", "read_file")), str(raw.get("arguments", "{bad json")))
             )
-        usage = self._usage(messages, tools, text, calls, cache_mode)
+        usage = replace(self._usage(messages, tools, text, calls, cache_mode), reasoning=thinking)
         return FakeResponse(text=text, tool_calls=calls, usage=usage, script=script.name, step=step_no)
 
     @staticmethod

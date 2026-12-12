@@ -1127,3 +1127,22 @@ The owner asked for a stronger check that generated code does what the request s
   - The UI does not show a rate-limit wait (no caller passes `on_retry`); a waiting step looks like a slow step.
 - **Uncommitted, not ours:** `backend/app/agent/prompts/checker_confirm.md` has a whitespace change made outside this
   session; left as it is.
+
+### 2026-12-12: A review that ran out of tokens while reasoning is asked again with more room (owner request)
+- **What the owner saw.** Pagination (`01M9MMXH…`) and API-key auth (`01M9MP15…`) both passed their tests and logic
+  checks, but each ended with "The review could not run (InvalidModelOutput)".
+- **Cause.** Since the Models-page override, Kimi K3.1 Pro reviews first. The review call is capped at 2000 tokens
+  (`orchestrator.py`, sized for Claude Sonnet). Kimi's hidden reasoning counts against that cap: both calls used exactly
+  2000 reasoning tokens and returned no text. The retry in `_utility_call_once` added a "did not match the schema" note
+  and sent the same 2000-token cap again, so it failed the same way. MiniMax M3.1 Flash as checker did the same at 8000.
+- **Fix (`session_turn.py`).** `reasoned_out()`: a schema call with no text and no tool calls but reasoning tokens ran
+  out while thinking. Its retry is the same messages with `retry_budget()` = 4x the cap, at least 8000, at most the
+  model's `max_output` (Kimi: 2000 -> 8000). Covers every one-shot call (reviewer, checkers, advisor, judge, intake).
+  FakeModel step `reasoning: N` (the model needs N tokens of thought; a cap of N or less gives reasoning only).
+- **Tests:** `tests/unit/test_reasoned_out.py` (3); integration
+  `test_logic_check_scenarios.py::test_a_review_that_ran_out_while_reasoning_is_asked_again_with_more_room` (script
+  `review_reasoned_out`). Ruff, format, mypy (98 files) and 366 unit tests pass; the 4 logic-check scenarios pass.
+  `test_session_flow.py` + `test_m7_scenarios.py`: 17 passed, 4 failed and 1 error in a run beside a live session
+  (Docker "No such exec instance", RPC timeouts; drive C: had 276 MB free); those 5 passed when rerun alone.
+- **Also seen, not changed:** a 98-minute pause in `01M9MP15…` (08:44-10:21 UTC) with no worker log lines for it
+  (machine or Docker asleep?); `pip install -e .` by the executor leaves `src/*.egg-info` in the change set.
