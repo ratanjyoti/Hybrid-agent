@@ -1067,3 +1067,18 @@ The owner asked for a stronger check that generated code does what the request s
   - screenshots `settings-keys-*` (both sizes, both themes), made with made-up last-4 values.
 - **Full backend suite not rerun.** Drive C: is nearly full, which makes the sandbox tests fail for reasons unrelated
   to this change (see the push entry above).
+
+### 2026-12-12: Key check, OpenAI key out, open models first (owner request; Models page setting, no file change)
+- **Key check.** One short call per endpoint and per key: Anthropic (Opus, Sonnet, Haiku 5.5, Fable 5.2) and all
+  three NVIDIA keys (15 calls) work. The Anthropic key rejected on 2026-12-11 has been replaced. OpenAI answered
+  "no credits remaining". NIM GLM-5.3 Flash took about 336 s on every key (over the 180 s first-chunk limit).
+- **OpenAI.** The owner commented out `OPENAI_API_KEY` in `.env`; `api` and `worker` were recreated (no job running),
+  so GPT-5.5 endpoints are skipped as "not set".
+- **Routing.** The owner wants Claude used only as the frontier tier. Saved as Models page overrides (`settings` row
+  `routing`, hybrid profile), not in `models.yaml`: planner, planner_deep, reviewer, reviewer_lite, advisor,
+  devops_executor, ask and checker_deep now list open models first and a Claude model last, as a fallback when no
+  open endpoint is usable. Picked today: Kimi K3.1 Pro (planner, reviewers, advisor, checkers), Nemotron 3 Ultra
+  (devops), MiniMax M3.1 Flash (ask, open executor), Nemotron 3.5 Lightning (intake, small, judge). Claude stays
+  first only for `frontier_executor` (R2 risky tasks and escalation) and `rescue` (Fable 5.2).
+  "Reset to defaults" on the Models page undoes it.
+- **Watch:** Kimi gave invalid advisor output twice in the 2026-12-11 live run; it now also plans and reviews.
