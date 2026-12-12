@@ -477,9 +477,13 @@ class ModelClient:
                 req.role, req.profile, health=health, exclude=exclude, only_model=req.pin_model
             )
         except NoModelAvailable as exc:
-            if req.pin_model and exclude:
-                # Say why: a 429 from a free tier reads very differently from a model that sends broken tool calls.
-                why = f" (last error: {last_error[:160]})" if last_error else ""
+            if req.pin_model:
+                # A run's model went away: failed in this call, or already marked unhealthy by another call (a 503 seen
+                # by a parallel session). Either way the caller should move to the next model (planner: a new run;
+                # executor: E7), not report a missing key. Say why: a 429 from a free tier reads very differently
+                # from a model that sends broken tool calls.
+                reason = last_error or "; ".join(f"{eid}: {r}" for eid, r in exc.skipped)
+                why = f" (last error: {reason[:160]})" if reason else ""
                 raise LlmError(
                     "model_unavailable",
                     f"{req.pin_model} is not reachable on any endpoint{why}",

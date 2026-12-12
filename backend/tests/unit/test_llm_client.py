@@ -373,6 +373,18 @@ async def test_pinned_model_unavailable_names_the_rate_limit() -> None:
     assert "last error: RateLimitError" in exc.value.message
 
 
+async def test_pinned_model_already_unhealthy_is_model_unavailable() -> None:
+    """A parallel call marked the run's model unhealthy (NIM 503) before this step: the planner must get
+    model_unavailable and move to the next model, not "No model is available ... Add an API key" (2026-12-12)."""
+    client, health, _ = client_for({"NVIDIA_API_KEY": "nvapi-test", "ANTHROPIC_API_KEY": "sk-ant-test"})
+    await health.unhealthy("nim-kimi-k3.1-pro", "ServiceUnavailableError: router policy")
+    with pytest.raises(LlmError) as exc:
+        await client.complete(LlmRequest(role="planner", messages=MESSAGES, pin_model="kimi-k3.1-pro"))
+    assert exc.value.code == "model_unavailable" and exc.value.retryable
+    assert "unhealthy" in exc.value.message.lower() or "ServiceUnavailable" in exc.value.message
+    assert "API key" not in exc.value.message
+
+
 async def test_missing_keys_give_no_model_available() -> None:
     client, _h, _ = client_for({})
     with pytest.raises(LlmError) as exc:
