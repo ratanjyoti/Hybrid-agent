@@ -671,3 +671,64 @@ def test_bad_spare_key_lists_are_refused(keys: dict[str, Any]) -> None:
     price = {"input": 0, "cache_read": 0, "cache_write": 0, "output": 0}
     with pytest.raises(ValidationError):
         Endpoint.model_validate({"id": "nim-x", "litellm_model": "nvidia_nim/x/y", "price": price, **keys})
+
+
+# ---------------------------------------------------------------- waiting out a rate limit (ADR 0024)
+THREE_KEYS = {**TWO_KEYS, "NVIDIA_API_KEY_3": "nvapi-three"}
+SLOW_DOWN = {"error": {"message": "slow down"}}
+
+
+@respx.mock
+async def test_when_every_key_is_rate_limited_the_call_waits_for_the_first_key() -> None:
+    route = respx.post(NIM_URL).mock(
+        side_effect=[
+            httpx.Response(429, json=SLOW_DOWN),
+            httpx.Response(429, json=SLOW_DOWN),
+            httpx.Response(429, json=SLOW_DOWN),
+            stream_response(openai_stream("minimaxai/minimax-m3.1-flash", NIM_OK)),
+        ]
+    )
+    client, health, sleeps = client_for(THREE_KEYS)
+    res = await client.complete(LlmRequest(role="open_executor", messages=MESSAGES))
+    assert res.endpoint_id == "nim-minimax-m3.1-flash" and res.failed_endpoints == []
+    assert _keys_used(route) == ["nvapi-one", "nvapi-two", "nvapi-three", "nvapi-one"]
+    # one wait, until the first key's rest (60 s from its 429) is over: no hammering with short backoffs
+    assert len(sleeps) == 1 and 55 <= sleeps[0] <= 60
+    assert health.states["nim-minimax-m3.1-flash"].status == "ok"
+
+
+@respx.mock
+async def test_a_rate_limit_that_outlasts_the_wait_moves_to_the_next_model() -> None:
+    respx.post(NIM_URL).mock(return_value=httpx.Response(429, json=SLOW_DOWN))
+    client, health, sleeps = client_for({"NVIDIA_API_KEY": "nvapi-test"})
+    with pytest.raises(LlmError) as exc:
+        await client.complete(
+            LlmRequest(role="open_executor", messages=MESSAGES, pin_model="minimax-m3.1-flash")
+        )
+    assert exc.value.code == "model_unavailable"
+    assert 59 <= sum(sleeps) <= 60  # waited out the whole minute, no longer
+    assert health.states["nim-minimax-m3.1-flash"].status == "unhealthy"
+
+
+@respx.mock
+async def test_the_hosts_retry_after_is_honoured() -> None:
+    respx.post(NIM_URL).mock(
+        side_effect=[
+            httpx.Response(429, json=SLOW_DOWN, headers={"retry-after": "12"}),
+            stream_response(openai_stream("minimaxai/minimax-m3.1-flash", NIM_OK)),
+        ]
+    )
+    client, _h, sleeps = client_for({"NVIDIA_API_KEY": "nvapi-test"})
+    await client.complete(LlmRequest(role="open_executor", messages=MESSAGES))
+    assert sleeps == [12.0]
+
+
+@respx.mock
+async def test_a_quick_call_waits_no_longer_than_its_timeout() -> None:
+    respx.post(NIM_URL).mock(return_value=httpx.Response(429, json=SLOW_DOWN))
+    client, _h, sleeps = client_for({"NVIDIA_API_KEY": "nvapi-test"})
+    with pytest.raises(LlmError):
+        await client.complete(
+            LlmRequest(role="open_executor", messages=MESSAGES, pin_model="minimax-m3.1-flash", timeout_s=10)
+        )
+    assert sum(sleeps) <= 10

@@ -209,6 +209,9 @@ def is_out_of_credits(error: str) -> bool:
 # Spare keys (ADR 0017): how long a refused key is left out when its endpoint has another key.
 KEY_REST_S = 60.0  # 429: the key's rate limit
 KEY_REST_LONG_S = 3600.0  # 401/403 or no credits: waiting minutes does not help
+# A host's rate limit (429) is waited out up to this long per endpoint before the call moves to the next model
+# (ADR 0024): free tiers limit requests per minute, so a minute's wait usually lets the same model answer.
+RATE_LIMIT_WAIT_S = 60.0
 
 
 def key_rest_s(root: BaseException, error: str) -> float | None:
@@ -224,6 +227,24 @@ def key_rest_s(root: BaseException, error: str) -> float | None:
     if isinstance(root, litellm.RateLimitError) or status == 429:
         return KEY_REST_S
     return None
+
+
+def is_rate_limit(root: BaseException, error: str) -> bool:
+    """A plain 429 (too many requests), not an out-of-credits refusal that some hosts also send as a 429."""
+    return key_rest_s(root, error) == KEY_REST_S
+
+
+def retry_after_s(root: BaseException) -> float | None:
+    """The host's Retry-After header in seconds, when it sent one as a number."""
+    response = getattr(root, "response", None)
+    headers = getattr(response, "headers", None)
+    if headers is None:
+        return None
+    try:
+        value = headers.get("retry-after")
+        return max(0.0, float(value)) if value is not None else None
+    except (TypeError, ValueError):
+        return None
 
 
 def key_bucket(ep: Endpoint, key_env: str) -> str:
@@ -524,6 +545,7 @@ class ModelClient:
                     if cached is not None and (req.cache_check is None or req.cache_check(cached.text)):
                         return cached
             attempt = 0
+            rate_waited = 0.0  # seconds spent waiting out this endpoint's rate limit (ADR 0024)
             while attempt <= self.max_retries:
                 attempts_total += 1
                 key_env: str | None = None
@@ -576,6 +598,19 @@ class ModelClient:
                             attempt += 1
                             continue
                         raise LlmError("bad_request", last_error, details={"endpoint": ep.id}) from exc
+                    if kind == "retry" and is_rate_limit(root, last_error):
+                        # Every key of the host is over its limit: wait for the first one to be ready again (or
+                        # the host's Retry-After) instead of moving to a slower or paid model at once (ADR 0024).
+                        wait_rl = self._rate_limit_wait(ep, req, root, attempt, rate_waited)
+                        if wait_rl is None:
+                            break
+                        rate_waited += wait_rl
+                        log.info("llm.rate_limit_wait", endpoint=ep.id, wait_s=round(wait_rl, 1))
+                        if on_retry is not None:
+                            await on_retry(ep.id, attempt + 1, wait_rl)
+                        await self.sleep(wait_rl)
+                        attempt += 1
+                        continue
                     if kind == "endpoint" or attempt >= self.max_retries:
                         break
                     wait = backoff_s(attempt, self.rng)
@@ -684,6 +719,24 @@ class ModelClient:
                 return name
         await self.bucket.acquire(key_bucket(ep, ready[0]), ep.rpm)
         return ready[0]
+
+    def _rate_limit_wait(
+        self, ep: Endpoint, req: LlmRequest, root: BaseException, attempt: int, waited: float
+    ) -> float | None:
+        """How long to wait before the next try on a rate-limited endpoint; None when its wait budget is spent.
+        The wait is the longest of: the usual backoff, the host's Retry-After, and the time until the first
+        resting key of the host is ready again. A quick call (one with a timeout) waits no longer than that."""
+        budget = RATE_LIMIT_WAIT_S if not req.timeout_s else min(RATE_LIMIT_WAIT_S, float(req.timeout_s))
+        left = budget - waited
+        if left < 1.0:
+            return None
+        names = self.registry.key_envs(ep)
+        ready_in = 0.0
+        if len(names) >= 2:
+            now = time.monotonic()
+            ready_in = max(0.0, min(self._key_rest.get((ep.id, n), 0.0) - now for n in names))
+        wait = max(backoff_s(attempt, self.rng), retry_after_s(root) or 0.0, ready_in)
+        return min(wait, left)
 
     def _rest_key(self, ep: Endpoint, key_env: str, root: BaseException, error: str) -> bool:
         """Rest a key the host refused; True when another key of the endpoint is ready to take the call."""
