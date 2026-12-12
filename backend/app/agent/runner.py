@@ -152,6 +152,26 @@ class ActiveRun:
         return RunReport(self.run_id, outcome, self.state)
 
 
+def run_budget(job_budget: Budget, kind: str, tier: str, defaults: RoutingDefaults) -> Budget:
+    """The budget a run gets once its model is known (ADR 0023).
+
+    Frontier budgets assume a frontier model that caches its prompt. When an open model fills a frontier role (the
+    open_only profile, or no frontier key), every step resends the whole conversation uncached, and 150k input tokens
+    end the run after about 15 steps. Such an executor gets at least the open executor's token budget, which ADR 0015
+    sized for uncached open models. The cost cap is unchanged.
+    """
+    open_tokens = defaults.open_budget.max_input_tokens
+    if (
+        kind != "executor"
+        or tier != "open"
+        or not open_tokens
+        or not job_budget.max_input_tokens
+        or job_budget.max_input_tokens >= open_tokens
+    ):
+        return job_budget
+    return job_budget.model_copy(update={"max_input_tokens": open_tokens})
+
+
 async def start_run(
     job: ExecutorJob,
     sandbox: SandboxHandle,
@@ -222,7 +242,7 @@ async def start_run(
         model_key=selection.model_key,
         tier=selection.model.tier,
         effective_window=selection.model.effective_window,
-        budget=job.budget,
+        budget=run_budget(job.budget, job.kind, selection.model.tier, defaults),
         messages=[],
         tools=tools_for(work_role, todo=job.task.todo),
         profile=job.profile,

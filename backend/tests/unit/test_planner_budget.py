@@ -22,10 +22,12 @@ from app.agent.loop import (
     budget_tokens,
     executor_loop,
 )
+from app.agent.runner import run_budget
 from app.agent.taskpack import MAX_FOCUS_FILES, build_task_pack, focus_files
 from app.agent.tools.specs import tools_for
 from app.llm.usage import TokenUsage
 from app.registry.schema import Budget
+from app.router.engine import get_router
 from app.sandbox.detect import VerifyConfig
 from tests.unit.test_executor_loop import make, write_script
 from tests.unit.test_lean_tokens import LongRuntime, PackRuntime, tool_contents
@@ -188,3 +190,22 @@ async def test_project_context_ranks_the_focus_files_and_caches_per_focus() -> N
     assert await cache.get(manager, "c", "/w", verify, priority=["a.py", "b.py"]) == focused  # type: ignore[arg-type]
     assert len(manager.map_requests) == 2
     assert plain == render_project_context("", "", "a.py:\n  function f (L1)", verify)
+
+
+# ---------------------------------------------------------------- ADR 0023: an open model in a frontier role
+
+
+def test_open_model_in_a_frontier_role_gets_the_open_token_budget() -> None:
+    d = get_router().defaults
+    frontier, open_tokens = d.frontier_budget, d.open_budget.max_input_tokens
+    assert frontier.max_input_tokens is not None and open_tokens is not None
+    assert frontier.max_input_tokens < open_tokens  # the case seen on live eval T02 (150k vs 240k)
+    raised = run_budget(frontier, "executor", "open", d)
+    assert raised.max_input_tokens == open_tokens
+    assert (raised.max_steps, raised.max_usd) == (frontier.max_steps, frontier.max_usd)  # the cost cap stays
+    # A frontier model, a planner, a small model and a larger budget are left alone.
+    assert run_budget(frontier, "executor", "frontier", d) == frontier
+    assert run_budget(d.planner_budget or frontier, "planner", "open", d) == (d.planner_budget or frontier)
+    assert run_budget(d.small_budget, "executor", "small", d) == d.small_budget
+    big = frontier.model_copy(update={"max_input_tokens": open_tokens * 2})
+    assert run_budget(big, "executor", "open", d) == big
