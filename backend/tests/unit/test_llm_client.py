@@ -358,6 +358,19 @@ async def test_pinned_model_does_not_switch_models() -> None:
             LlmRequest(role="open_executor", messages=MESSAGES, pin_model="deepseek-v4.1-flash")
         )
     assert exc.value.code == "model_unavailable"
+    assert "last error: AuthenticationError" in exc.value.message  # the escalation reason says why
+
+
+@respx.mock
+async def test_pinned_model_unavailable_names_the_rate_limit() -> None:
+    respx.post(NIM_URL).mock(return_value=httpx.Response(429, json={"error": {"message": "slow down"}}))
+    client, _h, _ = client_for({"NVIDIA_API_KEY": "nvapi-test"})
+    with pytest.raises(LlmError) as exc:
+        await client.complete(
+            LlmRequest(role="open_executor", messages=MESSAGES, pin_model="minimax-m3.1-flash")
+        )
+    assert exc.value.code == "model_unavailable"
+    assert "last error: RateLimitError" in exc.value.message
 
 
 async def test_missing_keys_give_no_model_available() -> None:

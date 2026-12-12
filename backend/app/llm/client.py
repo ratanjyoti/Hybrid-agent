@@ -445,16 +445,24 @@ class ModelClient:
             self._fake = FakeModel(get_settings().FAKE_SCRIPTS_DIR)
         return self._fake
 
-    def select(self, req: LlmRequest, health: dict[str, HealthState], exclude: list[str]) -> Selection:
+    def select(
+        self,
+        req: LlmRequest,
+        health: dict[str, HealthState],
+        exclude: list[str],
+        last_error: str = "",
+    ) -> Selection:
         try:
             return self.registry.select(
                 req.role, req.profile, health=health, exclude=exclude, only_model=req.pin_model
             )
         except NoModelAvailable as exc:
             if req.pin_model and exclude:
+                # Say why: a 429 from a free tier reads very differently from a model that sends broken tool calls.
+                why = f" (last error: {last_error[:160]})" if last_error else ""
                 raise LlmError(
                     "model_unavailable",
-                    f"{req.pin_model} is not reachable on any endpoint",
+                    f"{req.pin_model} is not reachable on any endpoint{why}",
                     retryable=True,
                     details={"skipped": exc.skipped},
                 ) from exc
@@ -472,7 +480,7 @@ class ModelClient:
         attempts_total = 0
         cache_key_: str | None = None
         while True:
-            sel = self.select(req, health, [eid for eid, _ in failed])
+            sel = self.select(req, health, [eid for eid, _ in failed], failed[-1][1] if failed else "")
             ep = sel.endpoint
             last_error = ""
             if self._cache_on(req, sel):
