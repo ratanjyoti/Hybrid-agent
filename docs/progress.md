@@ -1273,5 +1273,5 @@ The owner asked for a stronger check that generated code does what the request s
   - The executor's tokens on Sonnet would have cost 17-18× more. The Dec 12 Sonnet run ($0.137) would have cost
     $0.0072 on Haiku.
   - Report: `docs/reports/2026-12-13-cost-ladder.md`.
-- **Open:** the hybrid planner is still Sonnet for multi-step features, the largest remaining paid step. Owner
-  decision whether to try free planners first.
+- **Owner decision (2026-12-13):** the hybrid planner stays on Sonnet. Do not put free or cheap models (Haiku) in
+  front of it.
