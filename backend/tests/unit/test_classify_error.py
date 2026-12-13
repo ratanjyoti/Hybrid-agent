@@ -74,3 +74,68 @@ def test_lmstudio_context_overflow_is_a_context_error() -> None:
     assert classify_error(err) == "context"
     other = le.BadRequestError("Error code: 400 - invalid tool schema", model="m", llm_provider="openai")
     assert classify_error(other) == "bad_request"
+
+
+def test_a_402_is_out_of_credits() -> None:
+    """OpenRouter and DeepInfra answer 402 Payment Required, which LiteLLM raises as APIError (seen with 1.112)."""
+    from app.llm.client import KEY_REST_LONG_S, is_out_of_credits, key_rest_s
+
+    openrouter = le.APIError(
+        status_code=402,
+        message="OpenrouterException - This request requires more credits, or fewer max_tokens.",
+        llm_provider="openrouter",
+        model="deepseek/deepseek-v4.1-flash",
+    )
+    text = "DeepinfraException - Insufficient credits"
+    deepinfra = le.APIError(status_code=402, message=text, llm_provider="deepinfra", model="m")
+    unworded = le.APIError(status_code=402, message="Payment Required", llm_provider="openai", model="m")
+    for err in (openrouter, deepinfra, unworded):
+        assert classify_error(err) == "endpoint"
+        assert key_rest_s(err, str(err)) == KEY_REST_LONG_S  # a spare key of the host takes over at once
+    assert is_out_of_credits(str(openrouter)) and is_out_of_credits(str(deepinfra))  # parked for an hour
+
+
+def test_connection_errors() -> None:
+    """A stopped LM Studio (InternalServerError 500 "Connection error.") or Ollama (APIConnectionError): no server at
+    all, which the client moves on from for local endpoints (ADR 0022). A timeout or a busy host is not one."""
+    from app.llm.client import is_connection_error
+
+    lmstudio = le.InternalServerError(
+        "InternalServerError: Lm_studioException - Connection error.",
+        llm_provider="lm_studio",
+        model="qwen3-4b-instruct-2507",
+    )
+    ollama = le.APIConnectionError(
+        "Ollama_chatException - All connection attempts failed", llm_provider="ollama_chat", model="qwen3:8b"
+    )
+    assert is_connection_error(lmstudio) and is_connection_error(ollama)
+    assert classify_error(lmstudio) == "retry"  # on a hosted endpoint it is still retried
+    busy = le.InternalServerError("busy", llm_provider="nvidia_nim", model="m")
+    timeout = le.Timeout("Request timed out.", model="m", llm_provider="lm_studio")
+    assert not is_connection_error(busy) and not is_connection_error(timeout)
+
+
+def test_a_degraded_nim_host_moves_to_the_next_model() -> None:
+    """NVIDIA NIM answers 400 "DEGRADED function cannot be invoked" while a model's host is down (live, 2026-12-13).
+    The request is fine, so it is an endpoint error and the next model takes it; other 400s stay bad requests."""
+    import httpx
+
+    body = '{"status":400,"detail":"Function id \'eb8265c4\': DEGRADED function cannot be invoked"}'
+    response = httpx.Response(
+        400, text=body, request=httpx.Request("POST", "https://nim/v1/chat/completions")
+    )
+    degraded = le.BadRequestError(
+        "Nvidia_nimException - Error code: 400",
+        model="minimaxai/minimax-m3.1-flash",
+        llm_provider="nvidia_nim",
+        response=response,
+    )
+    assert classify_error(degraded) == "endpoint"
+    in_message = le.BadRequestError(
+        "Nvidia_nimException - DEGRADED function cannot be invoked", model="m", llm_provider="nvidia_nim"
+    )
+    assert classify_error(in_message) == "endpoint"
+    plain = le.BadRequestError(
+        "Nvidia_nimException - Error code: 400 - bad tool schema", model="m", llm_provider="nvidia_nim"
+    )
+    assert classify_error(plain) == "bad_request"

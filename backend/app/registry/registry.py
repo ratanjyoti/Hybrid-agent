@@ -224,21 +224,32 @@ class Registry:
         *,
         health: Mapping[str, HealthState] | None = None,
         exclude: Iterable[str] = (),
+        avoid: Iterable[str] = (),
         only_model: str | None = None,
         now: datetime | None = None,
     ) -> Selection:
-        """Walk the role's models in order and each model's endpoints in order; the first usable one wins."""
+        """Walk the role's models in order and each model's endpoints in order; the first usable one wins.
+        `exclude`: endpoints never to use (they failed in this request). `avoid`: endpoints to leave out only while
+        another one can serve. They still come before a frontier role's fall back to open models: the logic check
+        avoids the executor's model family, and with one frontier family set up that family checks, not a cheap open
+        model (ADR 0016)."""
         prof = self.active_profile(profile)
         excluded = set(exclude)
+        avoided = set(avoid) - excluded
         skipped: list[tuple[str, str]] = []
         models = [only_model] if only_model else self.bindings(role, prof)
-        found = self._first_usable(models, health, excluded, skipped, now)
+        found = self._first_usable(models, health, excluded, skipped, now, avoided)
+        if found is None and avoided:
+            found = self._first_usable(models, health, excluded, [], now)
         if found is not None:
             key, ep = found
             return Selection(role, prof, key, self.model(key), ep, None, tuple(skipped))
         if role in FRONTIER_ROLES and only_model is None:
             # Plan 5.2: frontier roles fall back to the best open model and the UI shows a warning.
-            found = self._first_usable(self.bindings("open_executor", prof), health, excluded, skipped, now)
+            fallback = self.bindings("open_executor", prof)
+            found = self._first_usable(fallback, health, excluded, skipped, now, avoided)
+            if found is None and avoided:
+                found = self._first_usable(fallback, health, excluded, [], now)
             if found is not None:
                 key, ep = found
                 warning = (
@@ -255,11 +266,15 @@ class Registry:
         excluded: set[str],
         skipped: list[tuple[str, str]],
         now: datetime | None,
+        avoided: set[str] | None = None,
     ) -> tuple[str, Endpoint] | None:
         for key in models:
             for ep in self.model(key).endpoints:
                 if ep.id in excluded:
                     skipped.append((ep.id, "failed in this request"))
+                    continue
+                if avoided and ep.id in avoided:
+                    skipped.append((ep.id, "avoided for this call"))
                     continue
                 reason = self.skip_reason(ep, health, now)
                 if reason is None:

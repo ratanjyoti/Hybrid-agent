@@ -14,9 +14,11 @@ from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.logging import get_logger
 from app.db.models import Setting
 from app.registry.schema import ROLES, RegistryFile, Role, RoutingDefaults, RoutingFile, _Strict
 
+log = get_logger(__name__)
 SETTING_KEY = "routing"
 Profile = Literal["hybrid", "frontier_only", "open_only"]
 
@@ -55,6 +57,24 @@ class RoutingOverrides(_Strict):
         if unknown:
             raise ValueError(f"disabled_endpoints: unknown endpoint ids {unknown}")
 
+    def known_to(self, registry: RegistryFile) -> tuple[RoutingOverrides, list[str]]:
+        """A copy without the model keys and endpoint ids `registry` no longer has (and fake models), and what was
+        left out. A role whose list ends up empty uses the file's binding again."""
+        endpoints = {ep.id for m in registry.models.values() for ep in m.endpoints}
+        dropped: list[str] = []
+        bindings: dict[Profile, dict[Role, list[str]]] = {}
+        for profile, roles in self.bindings.items():
+            for role, models in roles.items():
+                keep = [k for k in models if k in registry.models and not registry.models[k].fake]
+                dropped += [f"bindings.{profile}.{role}: {k}" for k in models if k not in keep]
+                if keep:
+                    bindings.setdefault(profile, {})[role] = keep
+        dropped += [f"disabled_endpoints: {e}" for e in self.disabled_endpoints if e not in endpoints]
+        if not dropped:
+            return self, []
+        disabled = [e for e in self.disabled_endpoints if e in endpoints]
+        return self.model_copy(update={"bindings": bindings, "disabled_endpoints": disabled}), dropped
+
     @property
     def empty(self) -> bool:
         return self == RoutingOverrides()
@@ -73,19 +93,29 @@ def effective_bindings(file: RegistryFile, o: RoutingOverrides | None, profile: 
     changed: dict[str, list[str]] = {}
     if o is not None:
         for p, roles in o.bindings.items():
-            if p == profile:
-                changed = {str(r): m for r, m in roles.items()}
+            if p == profile:  # a model no longer in the file is left out (load_overrides also drops it)
+                changed = {str(r): [k for k in m if k in file.models] for r, m in roles.items()}
     return {r: list(changed.get(r) or own.get(r) or hybrid[r]) for r in ROLES}
 
 
-async def load_overrides(db: AsyncSession) -> RoutingOverrides | None:
+async def load_overrides(db: AsyncSession, registry: RegistryFile | None = None) -> RoutingOverrides | None:
     row = (await db.execute(select(Setting).where(Setting.key == SETTING_KEY))).scalar_one_or_none()
     if row is None:
         return None
     try:
-        return RoutingOverrides.model_validate(row.value)
+        o = RoutingOverrides.model_validate(row.value)
     except ValueError:
-        return None  # a stale value (e.g. a model removed from the file) falls back to the files
+        return None  # a value that no longer fits the schema falls back to the files
+    if registry is None:
+        from app.registry.registry import get_registry  # that module imports this one
+
+        registry = get_registry().file
+    # A model removed or renamed in models.yaml since the row was saved must not break every selection (KeyError):
+    # leave it out, keep the rest of the owner's settings.
+    o, dropped = o.known_to(registry)
+    if dropped:
+        log.warning("routing.overrides_stale", dropped=dropped)
+    return o
 
 
 async def save_overrides(db: AsyncSession, o: RoutingOverrides) -> None:

@@ -342,6 +342,31 @@ models:
         data_training: false
         prompt_includes_cache: true
 
+  # VERIFY 2026-12-13 (live, free): listed by NIM's /v1/models; a tool-call round trip through LiteLLM returned a
+  # correct read_file call with thinking on (0.8 s) and off (2.4 s). Its reasoning comes back in reasoning_content.
+  # Context: about 1M by a third-party model listing (not NVIDIA's own card), so it is entered as 262k like
+  # Nemotron 3 Ultra; max_output follows NVIDIA's sample request (16384). No paid host is known, so no
+  # reference_price. NIM rejects LiteLLM's reasoning_effort, so thinking is switched with chat_template_kwargs.
+  nemotron-3.5-super-vl:
+    display_name: Nemotron 3.5 Super VL 120B
+    tier: open
+    context: 262144
+    effective_context: 131072
+    max_output: 16000
+    supports: { tools: true, parallel_tools: true, vision: true, prompt_cache: auto }
+    endpoints:
+      - id: nim-nemotron-3.5-super-vl
+        litellm_model: nvidia_nim/nvidia/nemotron-3.5-super-vl-120b-a12b
+        key_env: NVIDIA_API_KEY
+        spare_key_envs: [NVIDIA_API_KEY_2, NVIDIA_API_KEY_3]  # more free accounts (ADR 0017)
+        price: { input: 0, cache_read: 0, cache_write: 0, output: 0 }
+        rpm: 40
+        extra_body: { chat_template_kwargs: { enable_thinking: true } }
+        no_thinking_params: { extra_body: { chat_template_kwargs: { enable_thinking: false } } }
+        terms: trial
+        data_training: unknown
+        prompt_includes_cache: true
+
   # A local open-weight model through Ollama (ADR 0010). Used only when OLLAMA_API_BASE is set in .env, e.g.
   # http://host.docker.internal:11434 (Docker Desktop). Pull the model first: `ollama pull qwen3:8b`; another tag
   # works if you change litellm_model. Free and private, but small: bound to the intake and small roles only,
@@ -458,18 +483,21 @@ role_bindings:
     planner:           [claude-sonnet-5-5, gpt-5.5, claude-opus-5-5]
     planner_deep:      [claude-opus-5-5, gpt-5.5]
     reviewer:          [claude-sonnet-5-5, claude-opus-5-5]
-    reviewer_lite:     [kimi-k3.1-pro, glm-5.3, claude-haiku-5-5]
+    reviewer_lite:     [kimi-k3.1-pro, glm-5.3, nemotron-3.5-super-vl, claude-haiku-5-5]
     advisor:           [claude-opus-5-5, claude-sonnet-5-5, gpt-5.5]
     frontier_executor: [claude-sonnet-5-5, gpt-5.5]
     devops_executor:   [gpt-5.5, claude-sonnet-5-5]
-    open_executor:     [deepseek-v4.1-flash, minimax-m3, glm-5.3, minimax-m3.1-flash, kimi-k3.1-pro]
+    # Nemotron 3 Ultra and 3.5 Super VL (free on NIM) are the third and fourth NIM models: with only an NVIDIA key, an
+    # E7 switch away from MiniMax and Kimi used to find "no other model" and escalate to Sonnet (QA 2026-12-13,
+    # ADR 0027). Free NIM models also come before Claude Haiku in ask, reviewer_lite and checker.
+    open_executor:     [deepseek-v4.1-flash, minimax-m3, glm-5.3, minimax-m3.1-flash, kimi-k3.1-pro, nemotron-3-ultra, nemotron-3.5-super-vl]
     small:             [glm-5.3-flash, claude-haiku-5-5, nemotron-3.5-lightning, ollama-local, lmstudio-local]
-    ask:               [deepseek-v4.1-flash, claude-haiku-5-5, minimax-m3.1-flash]
+    ask:               [deepseek-v4.1-flash, nemotron-3.5-super-vl, minimax-m3.1-flash, claude-haiku-5-5]
     rescue:            [claude-fable-5-2]
     # The escalation judge (ADR 0012): a local model first (free, private), then free small endpoints.
     judge:             [ollama-local, lmstudio-local, nemotron-3.5-lightning, glm-5.3-flash, claude-haiku-5-5]
     # ADR 0016: the logic check. Several families, so it can leave out the executor's own family.
-    checker:           [kimi-k3.1-pro, glm-5.3, deepseek-v4.1-flash, nemotron-3-ultra, minimax-m3.1-flash, claude-haiku-5-5]
+    checker:           [kimi-k3.1-pro, glm-5.3, deepseek-v4.1-flash, nemotron-3-ultra, minimax-m3.1-flash, nemotron-3.5-super-vl, claude-haiku-5-5]
     checker_deep:      [claude-sonnet-5-5, gpt-5.5, claude-opus-5-5]
   frontier_only:
     open_executor:     [claude-sonnet-5-5, gpt-5.5]
@@ -478,19 +506,19 @@ role_bindings:
     ask:               [claude-sonnet-5-5, claude-haiku-5-5]
     checker:           [claude-sonnet-5-5, gpt-5.5, claude-haiku-5-5]
   open_only:
-    planner:           [glm-5.3, deepseek-v4.1-flash, kimi-k3.1-pro]
-    planner_deep:      [glm-5.3, deepseek-v4.1-flash, kimi-k3.1-pro]
-    reviewer:          [glm-5.3, kimi-k3.1-pro]
-    reviewer_lite:     [kimi-k3.1-pro, glm-5.3]
+    planner:           [glm-5.3, deepseek-v4.1-flash, kimi-k3.1-pro, nemotron-3.5-super-vl]
+    planner_deep:      [glm-5.3, deepseek-v4.1-flash, kimi-k3.1-pro, nemotron-3.5-super-vl]
+    reviewer:          [glm-5.3, kimi-k3.1-pro, nemotron-3.5-super-vl]
+    reviewer_lite:     [kimi-k3.1-pro, glm-5.3, nemotron-3.5-super-vl]
     advisor:           [kimi-k3.1-pro, glm-5.3, deepseek-v4.1-flash]
-    frontier_executor: [glm-5.3, deepseek-v4.1-flash, nemotron-3-ultra]
+    frontier_executor: [glm-5.3, deepseek-v4.1-flash, nemotron-3-ultra, nemotron-3.5-super-vl]
     devops_executor:   [glm-5.3, nemotron-3-ultra]
     small:             [glm-5.3-flash, nemotron-3.5-lightning, ollama-local, lmstudio-local]
     intake:            [glm-5.3-flash, nemotron-3.5-lightning, ollama-local, lmstudio-local]
-    ask:               [deepseek-v4.1-flash, minimax-m3.1-flash]
+    ask:               [deepseek-v4.1-flash, nemotron-3.5-super-vl, minimax-m3.1-flash]
     rescue:            [kimi-k3.1-pro]
     judge:             [ollama-local, lmstudio-local, nemotron-3.5-lightning, glm-5.3-flash]
-    checker:           [kimi-k3.1-pro, glm-5.3, deepseek-v4.1-flash, nemotron-3-ultra, minimax-m3.1-flash]
+    checker:           [kimi-k3.1-pro, glm-5.3, deepseek-v4.1-flash, nemotron-3-ultra, minimax-m3.1-flash, nemotron-3.5-super-vl]
     checker_deep:      [kimi-k3.1-pro, glm-5.3, deepseek-v4.1-flash, nemotron-3-ultra]
   # LLM_MODE=fake replaces every profile with this one.
   fake:

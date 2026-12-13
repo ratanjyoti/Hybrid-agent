@@ -36,6 +36,13 @@ class RouteDecision:
     mode: str = "execute"  # or advise_then_open (ADR 0013): advisor call, open executor, frontier review
 
 
+def effective_policy(policy: str, profile: str) -> str:
+    """The policy the rules see. An `auto` session under a frontier_only or open_only profile (an evaluation project's,
+    or the default set on the Models page) routes like that policy: frontier_only keeps the frontier executor and its
+    budget (ADR 0013, F2)."""
+    return profile if policy == "auto" and profile in {"frontier_only", "open_only"} else policy
+
+
 def _matches(w: When, f: TaskFeatures) -> bool:
     checks: list[bool] = []
     if w.type_in is not None:
@@ -139,7 +146,9 @@ class Router:
                         _reason(rule, f) + " (advisor plans, open model works)",
                         mode,
                     )
-                budget = rule.then.budget or self.budget_for(role)
+                # A rule's own budget is for the role it names: a role the policy changed gets that role's budget
+                # (frontier_only turns R9's open executor into the frontier executor, not onto the open budget).
+                budget = (rule.then.budget if role == rule.then.role else None) or self.budget_for(role)
                 return RouteDecision(rule.id, role, rule.then.review, budget, _reason(rule, f), mode)
         raise RuntimeError("routing.yaml has no catch-all rule")  # prevented by schema validation
 

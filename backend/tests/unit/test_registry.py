@@ -6,12 +6,14 @@ import json
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
 from pydantic import ValidationError
 
 from app.core.settings import Settings
+from app.registry.overrides import RoutingOverrides, load_overrides
 from app.registry.registry import HealthState, NoModelAvailable, Registry
 from app.registry.schema import (
     ROLES,
@@ -22,7 +24,7 @@ from app.registry.schema import (
     load_registry_file,
     load_routing_file,
 )
-from app.router.engine import Router, TaskFeatures
+from app.router.engine import Router, TaskFeatures, effective_policy
 
 CONFIG = Path(__file__).resolve().parents[2] / "config"
 FILE = load_registry_file(CONFIG / "models.yaml")
@@ -188,6 +190,69 @@ def test_exclude_and_pin_model() -> None:
         )
 
 
+CLAUDE_ENDPOINTS = ["anthropic-sonnet-5-5", "anthropic-opus-5-5"]
+
+
+def test_an_avoided_family_still_comes_before_the_open_fallback() -> None:
+    """ADR 0016: the deep logic check avoids the executor's model family. With only Anthropic and NVIDIA keys that
+    family is the only frontier one: it checks, instead of a cheap open model (whose warning was dropped)."""
+    reg = make({"ANTHROPIC_API_KEY": "x", "NVIDIA_API_KEY": "x"})
+    sel = reg.select("checker_deep", avoid=CLAUDE_ENDPOINTS)
+    assert (sel.model_key, sel.warning) == ("claude-sonnet-5-5", None)
+    # Another frontier family takes the check when it is set up.
+    both = make({"ANTHROPIC_API_KEY": "x", "OPENAI_API_KEY": "x", "NVIDIA_API_KEY": "x"})
+    assert both.select("checker_deep", avoid=CLAUDE_ENDPOINTS).model_key == "gpt-5.5"
+    # `exclude` (failed in this request) stays strict: then comes the open fallback, with its warning.
+    failed = reg.select("checker_deep", exclude=CLAUDE_ENDPOINTS)
+    assert failed.model.tier == "open" and failed.warning
+    # Open roles: another model first, the avoided one when nothing else serves.
+    nim = make({"NVIDIA_API_KEY": "x"})
+    assert nim.select("checker", avoid=["nim-kimi-k3.1-pro"]).model_key == "nemotron-3-ultra"
+    every_nim = [
+        "nim-kimi-k3.1-pro",
+        "nim-nemotron-3-ultra",
+        "nim-minimax-m3.1-flash",
+        "nim-nemotron-3.5-super-vl",
+    ]
+    assert nim.select("checker", avoid=every_nim).model_key == "kimi-k3.1-pro"
+    # The open fallback of a frontier role avoids the family too while it can.
+    fallback = nim.select("checker_deep", avoid=["nim-minimax-m3.1-flash"])
+    assert fallback.model_key == "kimi-k3.1-pro" and fallback.warning
+    assert nim.select("checker_deep").model_key == "minimax-m3.1-flash"
+
+
+class _SettingsDb:
+    """The `settings` row as load_overrides reads it."""
+
+    def __init__(self, value: dict[str, object]) -> None:
+        self.value = value
+
+    async def execute(self, _stmt: object) -> object:
+        row = SimpleNamespace(value=self.value)
+        return SimpleNamespace(scalar_one_or_none=lambda: row)
+
+
+async def test_saved_routing_that_names_a_removed_model_still_routes() -> None:
+    """A settings row saved before a model was removed or renamed in models.yaml: every selection raised KeyError."""
+    value: dict[str, object] = {
+        "profile": "hybrid",
+        "bindings": {"hybrid": {"open_executor": ["old-model", "glm-5.3"], "small": ["older-model"]}},
+        "disabled_endpoints": ["nim-minimax-m3.1-flash", "old-endpoint"],
+    }
+    o = await load_overrides(_SettingsDb(value), FILE)  # type: ignore[arg-type]
+    assert o is not None and o.profile == "hybrid"  # the rest of the owner's settings is kept
+    assert o.bindings == {"hybrid": {"open_executor": ["glm-5.3"]}}
+    assert o.disabled_endpoints == ["nim-minimax-m3.1-flash"]
+    reg = make(ALL_KEYS).with_overrides(o)
+    assert reg.select("open_executor").model_key == "glm-5.3"
+    # A role whose list ends up empty uses the file again.
+    assert reg.bindings("small") == FILE.role_bindings["hybrid"]["small"]
+    # Overrides that were never checked against the file do not break selection either.
+    raw = make(ALL_KEYS).with_overrides(RoutingOverrides.model_validate(value))
+    assert raw.select("open_executor").model_key == "glm-5.3"
+    assert raw.select("small").model_key == "glm-5.3-flash"
+
+
 def test_profiles_and_fake_mode() -> None:
     reg = make(ALL_KEYS)
     assert reg.select("open_executor", "frontier_only").model_key == "claude-sonnet-5-5"
@@ -237,6 +302,43 @@ def test_routing_budgets_and_policy() -> None:
     assert ROUTER.route(TaskFeatures(type="bugfix", policy="frontier_only")).role == "frontier_executor"
 
 
+def test_a_role_the_policy_changed_gets_that_roles_budget() -> None:
+    """frontier_only turns R9's open executor into the frontier executor; R9's own budget ($0.15) is the open
+    model's, and capped a Sonnet run so that it stopped with E5."""
+    d = ROUTER.route(TaskFeatures(type="bugfix", policy="frontier_only"))
+    assert (d.rule_id, d.role) == ("R9-default", "frontier_executor")
+    frontier = ROUTER.defaults.frontier_budget
+    assert d.budget == frontier and d.budget.max_usd == Decimal("1.50")
+    # The rule's own role keeps the rule's budget.
+    assert ROUTER.route(TaskFeatures(type="bugfix")).budget.max_usd == Decimal("0.15")
+    hard = ROUTER.route(TaskFeatures(type="feature", hard=True, policy="frontier_only"))
+    assert (hard.role, hard.mode, hard.budget) == ("frontier_executor", "execute", frontier)
+
+
+@pytest.mark.parametrize(
+    ("policy", "profile", "expected"),
+    [
+        ("auto", "frontier_only", "frontier_only"),  # an evaluation item or the Models page default
+        ("auto", "open_only", "open_only"),
+        ("auto", "hybrid", "auto"),
+        ("auto", "fake", "auto"),  # demo mode keeps its profiles apart through the bindings
+        ("open_only", "frontier_only", "open_only"),  # the session's own choice wins
+        ("frontier_only", "hybrid", "frontier_only"),
+    ],
+)
+def test_an_auto_session_routes_like_its_profile(policy: str, profile: str, expected: str) -> None:
+    assert effective_policy(policy, profile) == expected
+
+
+def test_an_auto_session_under_frontier_only_keeps_the_frontier_executor() -> None:
+    f = TaskFeatures(type="bugfix", policy=effective_policy("auto", "frontier_only"))
+    d = ROUTER.route(f)
+    assert (d.role, d.budget) == ("frontier_executor", ROUTER.defaults.frontier_budget)
+    f = TaskFeatures(type="feature", hard=True, policy=effective_policy("auto", "frontier_only"))
+    hard = ROUTER.route(f)
+    assert (hard.role, hard.mode) == ("frontier_executor", "execute")  # not advise_then_open
+
+
 def test_inline_comment_is_not_a_key() -> None:
     # Docker Compose turns `NVIDIA_API_KEY=   # comment` into the value "# comment".
     reg = make({"NVIDIA_API_KEY": "# build.nvidia.com (free developer key)", "DEEPINFRA_API_KEY": " di-key "})
@@ -246,3 +348,15 @@ def test_inline_comment_is_not_a_key() -> None:
     s = Settings(APP_ORIGIN="# optional, e.g. https://agent.example.com", ADMIN_PASSWORD=" pw ")  # type: ignore[call-arg]
     assert s.APP_ORIGIN == "" and s.origin == "http://localhost:3400"
     assert s.ADMIN_PASSWORD == " pw "  # other values are not changed
+
+
+def test_nemotron_super_vl_is_a_free_fallback_before_haiku() -> None:
+    """QA 2026-12-13: with only an NVIDIA key and Kimi busy, ask, reviewer_lite and checker get a free NIM model
+    instead of Claude Haiku; small jobs switch its thinking off through chat_template_kwargs."""
+    nim_and_claude = make({"NVIDIA_API_KEY": "x", "ANTHROPIC_API_KEY": "x"})
+    assert nim_and_claude.select("ask").model_key == "nemotron-3.5-super-vl"
+    busy = ["nim-kimi-k3.1-pro"]
+    assert nim_and_claude.select("reviewer_lite", exclude=busy).model_key == "nemotron-3.5-super-vl"
+    vl = nim_and_claude.model("nemotron-3.5-super-vl").endpoints[0]
+    assert vl.price.output == 0 and vl.extra_body == {"chat_template_kwargs": {"enable_thinking": True}}
+    assert vl.no_thinking_params == {"extra_body": {"chat_template_kwargs": {"enable_thinking": False}}}

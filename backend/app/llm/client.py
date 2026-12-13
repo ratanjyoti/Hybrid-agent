@@ -191,12 +191,15 @@ class _Fatal(Exception):
 
 
 # A 429 that means "no credits" (OpenAI insufficient_quota / credit_balance_exhausted, Anthropic credit balance),
-# not "slow down".
+# not "slow down"; and the 402 of OpenRouter ("requires more credits, or fewer max_tokens") and DeepInfra
+# ("Insufficient credits").
 QUOTA_MARKERS = (
     "insufficient_quota",
     "credit_balance",
     "credit balance is too low",
     "exceeded your current quota",
+    "insufficient credits",
+    "more credits",
 )
 QUOTA_UNHEALTHY_MINUTES = 60  # an account without credits stays out of routing for an hour, not 5 minutes
 
@@ -220,7 +223,7 @@ def key_rest_s(root: BaseException, error: str) -> float | None:
     from litellm import exceptions as litellm
 
     status = getattr(root, "status_code", None)
-    if is_out_of_credits(error):
+    if is_out_of_credits(error) or status == 402:
         return KEY_REST_LONG_S
     if isinstance(root, litellm.AuthenticationError | litellm.PermissionDeniedError) or status in (401, 403):
         return KEY_REST_LONG_S
@@ -288,6 +291,10 @@ CONTEXT_OVERFLOW = re.compile(
     r"|context (?:size|window) (?:has been )?exceeded|n_ctx",
     re.I,
 )
+# A host outage sent as 400 (VERIFY 2026-12-13, live): NVIDIA NIM answers every request to a model it has taken down
+# with 400 "Function id '...': DEGRADED function cannot be invoked". The request is fine, so the next model takes it;
+# as bad_request the task failed at its first step (live check, MiniMax M3.1 Flash).
+HOST_DOWN = re.compile(r"DEGRADED function|function cannot be invoked", re.I)
 
 
 def _error_text(exc: BaseException) -> str:
@@ -308,8 +315,10 @@ def classify_error(exc: BaseException) -> str:
     if isinstance(exc, litellm.ContextWindowExceededError):
         return "context"
     status = getattr(exc, "status_code", None)
-    if is_out_of_credits(str(exc)):
-        return "endpoint"  # out of credits: waiting does not help, move to the next endpoint or model
+    if is_out_of_credits(str(exc)) or status == 402:
+        # Out of credits (402 Payment Required, LiteLLM's APIError): waiting does not help, and the request itself is
+        # fine, so move to the next key, endpoint or model.
+        return "endpoint"
     if isinstance(
         exc, litellm.RateLimitError | litellm.InternalServerError | litellm.ServiceUnavailableError
     ):
@@ -319,7 +328,10 @@ def classify_error(exc: BaseException) -> str:
     if isinstance(exc, litellm.AuthenticationError | litellm.PermissionDeniedError | litellm.NotFoundError):
         return "endpoint"
     if isinstance(exc, litellm.BadRequestError):
-        return "context" if CONTEXT_OVERFLOW.search(_error_text(exc)) else "bad_request"
+        text = _error_text(exc)
+        if HOST_DOWN.search(text):
+            return "endpoint"
+        return "context" if CONTEXT_OVERFLOW.search(text) else "bad_request"
     if isinstance(status, int):
         if status == 429 or status >= 500:
             return "retry"
@@ -373,6 +385,31 @@ def is_timeout(exc: BaseException) -> bool:
     from litellm import exceptions as litellm
 
     return isinstance(exc, TimeoutError | litellm.Timeout)
+
+
+# No server answered at all. With LiteLLM 1.112, a stopped LM Studio gives InternalServerError (500) "Lm_studioException
+# - Connection error." over the OpenAI SDK's APIConnectionError and httpx.ConnectError; a stopped Ollama gives
+# APIConnectionError "All connection attempts failed".
+CONNECTION_FAILED = re.compile(
+    r"connection error|connection refused|all connection attempts failed|connect call failed", re.I
+)
+
+
+def is_connection_error(exc: BaseException) -> bool:
+    """The host could not be reached (connection refused, no server listening), as opposed to a slow or busy one."""
+    from litellm import exceptions as litellm
+
+    seen: set[int] = set()
+    e: BaseException | None = exc
+    while e is not None and id(e) not in seen:
+        seen.add(id(e))
+        if is_timeout(e):
+            return False
+        if isinstance(e, litellm.APIConnectionError | ConnectionError) or CONNECTION_FAILED.search(str(e)):
+            return True
+        inner = getattr(e, "original_exception", None)
+        e = inner if isinstance(inner, BaseException) else (e.__cause__ or e.__context__)
+    return False
 
 
 def backoff_s(attempt: int, rng: random.Random | None = None) -> float:
@@ -546,7 +583,9 @@ class ModelClient:
                         return cached
             attempt = 0
             rate_waited = 0.0  # seconds spent waiting out this endpoint's rate limit (ADR 0024)
-            while attempt <= self.max_retries:
+            # Every way out is below: retries stop at max_retries, rate-limit waits at RATE_LIMIT_WAIT_S (they raise
+            # `attempt` for the backoff step but are not bounded by max_retries, so a wait is always followed by a call).
+            while True:
                 attempts_total += 1
                 key_env: str | None = None
                 try:
@@ -564,9 +603,12 @@ class ModelClient:
                     if (req.timeout_s and is_timeout(exc)) or isinstance(root, StalledEndpoint):
                         # Too slow for a quick call, or no first byte at all: move on instead of waiting again.
                         kind = "endpoint"
-                    if kind == "context" and ep.api_base_env:
-                        # A local server's real context is its load setting (LM Studio, Ollama: ADR 0022), which can
-                        # be below the registry's figure. The next model may take this prompt.
+                    local = bool(ep.api_base_env)
+                    if local and (kind == "context" or (kind == "retry" and is_connection_error(exc))):
+                        # A local server (LM Studio, Ollama: ADR 0022). Its real context is its load setting, which
+                        # can be below the registry's figure; and a server that is not running refuses at once, so
+                        # retrying it for half a minute helps nobody. The next model may take this call, and the
+                        # endpoint is parked so the next call does not try it again.
                         kind = "endpoint"
                     last_error = f"{type(root).__name__}: {redact_text(str(root))[:300]}"
                     log.warning(

@@ -732,3 +732,93 @@ async def test_a_quick_call_waits_no_longer_than_its_timeout() -> None:
             LlmRequest(role="open_executor", messages=MESSAGES, pin_model="minimax-m3.1-flash", timeout_s=10)
         )
     assert sum(sleeps) <= 10
+
+
+@respx.mock
+async def test_every_rate_limit_wait_is_followed_by_another_try() -> None:
+    """The waits are not bounded by max_retries (ADR 0024), but they used to raise `attempt` past it: after the
+    sixth 429 the client waited about 25 s more and then gave up without calling again."""
+    route = respx.post(NIM_URL).mock(
+        side_effect=[
+            *(httpx.Response(429, json=SLOW_DOWN) for _ in range(6)),
+            stream_response(openai_stream("minimaxai/minimax-m3.1-flash", NIM_OK)),
+        ]
+    )
+    client, health, sleeps = client_for({"NVIDIA_API_KEY": "nvapi-test"})
+    res = await client.complete(
+        LlmRequest(role="open_executor", messages=MESSAGES, pin_model="minimax-m3.1-flash")
+    )
+    assert res.endpoint_id == "nim-minimax-m3.1-flash"
+    assert route.call_count == 7 and len(sleeps) == 6 and sum(sleeps) <= 60
+    assert health.states["nim-minimax-m3.1-flash"].status == "ok"
+
+
+# ---------------------------------------------------------------- out of credits (402)
+OUT_OF_CREDITS_402 = {
+    "error": {
+        "message": "This request requires more credits, or fewer max_tokens. You requested up to 8000 tokens, but "
+        "can only afford 120.",
+        "code": 402,
+    }
+}
+
+
+@respx.mock
+async def test_a_402_out_of_credits_moves_to_the_next_endpoint() -> None:
+    """OpenRouter answers 402 Payment Required (LiteLLM: APIError) when the account is short of credits. It was a
+    bad_request: the call failed with no fallback and the endpoint was never parked."""
+    respx.post(OPENROUTER_URL).mock(return_value=httpx.Response(402, json=OUT_OF_CREDITS_402))
+    respx.post(NIM_URL).mock(
+        return_value=stream_response(openai_stream("minimaxai/minimax-m3.1-flash", NIM_OK))
+    )
+    client, health, sleeps = client_for({"OPENROUTER_API_KEY": "or-test", "NVIDIA_API_KEY": "nvapi-test"})
+    res = await client.complete(LlmRequest(role="open_executor", messages=MESSAGES))
+    assert res.endpoint_id == "nim-minimax-m3.1-flash"
+    assert [eid for eid, _ in res.failed_endpoints] == [
+        "openrouter-deepseek-v4.1-flash",
+        "openrouter-minimax-m3",
+    ]
+    assert sleeps == []  # no retries: waiting does not bring credits
+    assert health.states["openrouter-deepseek-v4.1-flash"].status == "unhealthy"
+
+
+# ---------------------------------------------------------------- a local server that is not running (ADR 0022)
+LMSTUDIO_BASE = "http://lmstudio.test:1234/v1"
+
+
+@respx.mock
+async def test_a_stopped_local_server_moves_on_at_once() -> None:
+    """LM Studio closed: LiteLLM 1.112 reports the refused connection as InternalServerError (500) "Connection
+    error.", which was retried six times over about 40 s before the next model got the call."""
+    respx.post(f"{LMSTUDIO_BASE}/chat/completions").mock(
+        side_effect=httpx.ConnectError("[Errno 111] Connection refused")
+    )
+    respx.post(NIM_URL).mock(
+        return_value=stream_response(openai_stream("nvidia/nemotron-3.5-lightning-30b-a3b", NIM_OK))
+    )
+    client, health, sleeps = client_for({"LMSTUDIO_API_BASE": LMSTUDIO_BASE, "NVIDIA_API_KEY": "nvapi-test"})
+    res = await client.complete(LlmRequest(role="judge", messages=MESSAGES))
+    assert res.endpoint_id == "nim-nemotron-3.5-lightning"
+    [(failed_id, error)] = res.failed_endpoints
+    assert failed_id == "lmstudio-local" and error.startswith("InternalServerError")  # the shape seen live
+    assert sleeps == []
+    assert health.states["lmstudio-local"].status == "unhealthy"  # parked: the next call does not wait again
+    # A utility call pins its model: it gets model_unavailable at once and moves to the next model itself.
+    client, _h, sleeps = client_for({"LMSTUDIO_API_BASE": LMSTUDIO_BASE})
+    with pytest.raises(LlmError) as exc:
+        await client.complete(LlmRequest(role="judge", messages=MESSAGES, pin_model="lmstudio-local"))
+    assert exc.value.code == "model_unavailable" and sleeps == []
+
+
+@respx.mock
+async def test_a_hosted_endpoint_keeps_retrying_a_connection_error() -> None:
+    """Only local servers move on at once: a hosted API's connection error is usually a passing network fault."""
+    route = respx.post(NIM_URL).mock(
+        side_effect=[
+            httpx.ConnectError("[Errno 111] Connection refused"),
+            stream_response(openai_stream("minimaxai/minimax-m3.1-flash", NIM_OK)),
+        ]
+    )
+    client, _h, sleeps = client_for({"NVIDIA_API_KEY": "nvapi-test"})
+    res = await client.complete(LlmRequest(role="open_executor", messages=MESSAGES))
+    assert res.endpoint_id == "nim-minimax-m3.1-flash" and route.call_count == 2 and len(sleeps) == 1

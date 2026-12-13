@@ -47,6 +47,7 @@ log = get_logger(__name__)
 TEST_TIMEOUT_S = 600
 SETUP_TIMEOUT_S = 900
 OUTPUT_TAIL = 4000
+COST_POLL_S = 5.0  # how often a running item's spending is compared with what is left of the run's cap
 
 
 @dataclass(frozen=True)
@@ -129,6 +130,7 @@ class EvalRunner:
         self.fake = get_settings().LLM_MODE == "fake"
         self._scripts_dir: tempfile.TemporaryDirectory[str] | None = None
         self.cache_volume: str | None = None
+        self.cost_poll_s = COST_POLL_S
 
     # ------------------------------------------------------------------ run
     async def run(self) -> dict[str, Any]:
@@ -156,7 +158,7 @@ class EvalRunner:
                 if spent >= max_usd:
                     await self._record_skip(item, f"cost cap of ${max_usd} reached")
                     continue
-                cost = await self._run_item(item, owner_id)
+                cost = await self._run_item(item, owner_id, max_usd - spent)
                 spent += cost
                 async with self.sessionmaker() as db:
                     run = await db.get(EvalRun, self.run_id)
@@ -208,6 +210,8 @@ class EvalRunner:
 
     def _deps(self) -> TurnDeps:
         deps = self.deps_factory()
+        # Evaluation runs never answer from the response cache (plan 5.12, ADR 0010): repeats stay independent.
+        deps.client.response_cache = None
         if self._scripts_dir is not None:
             scripts = [Path(get_settings().FAKE_SCRIPTS_DIR), Path(self._scripts_dir.name)]
             deps.client = ModelClient(
@@ -316,7 +320,29 @@ class EvalRunner:
         out = (res.stdout + ("\n" + res.stderr if res.stderr else "")).strip()
         return res.exit_code == 0, out[-OUTPUT_TAIL:]
 
-    async def _run_item(self, item: Item, owner_id: str) -> Decimal:
+    async def _session_cost(self, session_id: str) -> Decimal:
+        query = select(func.coalesce(func.sum(LlmCall.cost_usd), 0)).where(LlmCall.session_id == session_id)
+        async with self.sessionmaker() as db:
+            return Decimal((await db.execute(query)).scalar_one())
+
+    async def _stop_at_cap(self, session_id: str, left: Decimal, redis: Any) -> bool:
+        """Stop a running item once its session has spent what is left of the run's cap; True when it did. The cap is
+        also checked between items, but one item alone could otherwise spend far past it. Spending is read every
+        `cost_poll_s` seconds, so an item may still go over by the calls of one interval."""
+        try:
+            while True:  # polled: spending is written to llm_calls by the session, not signalled
+                if await self._session_cost(session_id) >= left:
+                    await control.request_stop(redis, session_id)
+                    break
+                await asyncio.sleep(self.cost_poll_s)
+        except Exception as exc:  # the check between items still applies
+            log.warning("eval.cost_watch_failed", error_type=type(exc).__name__)
+            return False
+        log.info("eval.item_cost_cap", session_id=session_id, left=str(left))
+        return True
+
+    async def _run_item(self, item: Item, owner_id: str, left: Decimal | None = None) -> Decimal:
+        """One task under one profile. `left`: what is left of the run's cost cap; the item is stopped there."""
         started = time.monotonic()
         session_id: str | None = None
         error: str | None = None
@@ -326,11 +352,20 @@ class EvalRunner:
             project_id = await self._import(item, owner_id)
             session_id, payload = await self._start_session(item, project_id)
             deps = self._deps()
+            watch: asyncio.Task[bool] | None = None
+            if left is not None:
+                watch = asyncio.create_task(self._stop_at_cap(session_id, left, deps.redis))
             try:
                 await asyncio.wait_for(run_session_turn(payload, deps), timeout=item.task.timeout_s)
             except TimeoutError:
                 await control.request_stop(deps.redis, session_id)
                 error = f"timed out after {item.task.timeout_s} s"
+            finally:
+                capped = watch is not None and watch.done() and not watch.cancelled() and watch.result()
+                if watch is not None:
+                    watch.cancel()
+            if capped and error is None:
+                error = f"stopped at the run's cost cap (${left} was left)"
             resolved, output = await self._hidden_tests(item, session_id)
         except Exception as exc:  # one broken task must not end the run
             log.warning(

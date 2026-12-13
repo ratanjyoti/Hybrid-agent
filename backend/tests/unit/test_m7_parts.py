@@ -19,7 +19,7 @@ from app.agent.review import blocking, review_feedback, review_reason
 from app.agent.schemas import PlanTask, ReviewIssue, ReviewResult
 from app.agent.signature import error_signature, first_app_frame, normalise, top_exception
 from app.agent.verifier import StageResult, VerificationReport, acceptance_commands
-from app.router.engine import TaskFeatures, get_router
+from app.router.engine import RouteDecision, TaskFeatures, get_router
 from app.sandbox.detect import VerifyConfig
 
 
@@ -323,3 +323,30 @@ def test_hard_tasks_get_the_advisor_and_the_open_executor() -> None:
     # frontier_only keeps the frontier executor.
     d = get_router().route(TaskFeatures(type="feature", hard=True, policy="frontier_only"))
     assert (d.role, d.mode) == ("frontier_executor", "execute")
+
+
+async def test_an_auto_session_under_a_frontier_only_profile_routes_frontier_only() -> None:
+    """An evaluation item (or the Models page default) pins frontier_only while the session policy stays `auto`. The
+    router used to see only `auto`: R9 sent the task to the open executor on $0.15, R5 to advise_then_open."""
+    from types import SimpleNamespace
+
+    from app.agent.orchestrator import TaskRunner
+    from app.core.settings import Settings
+    from app.registry.registry import Registry, get_registry
+
+    registry = Registry(file=get_registry().file, settings=Settings(LLM_MODE="live"), env={})  # type: ignore[call-arg]
+    turn = SimpleNamespace(mode="build", policy="auto", profile=None, settings={})
+    runner = SimpleNamespace(turn=turn, deps=SimpleNamespace(client=SimpleNamespace(registry=registry)))
+
+    async def route(profile: str, hard: bool) -> RouteDecision:
+        runner.deps.client.registry = registry.with_profile(profile)
+        task = SimpleNamespace(type="feature", risk_tags=[], hard=hard, est_files=1, cross_module=False)
+        return get_router().route(await TaskRunner.route_features(runner, task))  # type: ignore[arg-type]
+
+    frontier = get_router().defaults.frontier_budget
+    d = await route("frontier_only", hard=False)
+    assert (d.rule_id, d.role, d.budget) == ("R9-default", "frontier_executor", frontier)
+    d = await route("frontier_only", hard=True)
+    assert (d.rule_id, d.role, d.mode, d.budget) == ("R5-hard", "frontier_executor", "execute", frontier)
+    d = await route("hybrid", hard=False)  # the hybrid profile is unchanged
+    assert (d.role, d.budget.max_usd) == ("open_executor", get_router().defaults.open_budget.max_usd)
