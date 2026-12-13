@@ -29,7 +29,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { errorMessage } from "@/lib/api/client";
 import { useModels, useRefreshModels, useSetEndpointEnabled, useTestModel, type ModelsList } from "@/lib/api/hooks";
-import { usd } from "@/lib/format";
+import { contextTokens, usd } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 import { RoutingCard } from "./routing-card";
@@ -59,7 +59,6 @@ export function StatusText({ status, reason }: { status: string; reason?: string
   );
 }
 
-const tokens = (n: number) => (n >= 1_000_000 ? `${n / 1_000_000}M` : `${Math.round(n / 1000)}k`);
 const price = (v: string) => `$${Number(v).toFixed(Number(v) < 1 && Number(v) > 0 ? 3 : 2)}`;
 
 function EndpointActions({ m, ep, onTest }: { m: Model; ep: Endpoint; onTest: (m: Model, ep: Endpoint) => void }) {
@@ -120,7 +119,7 @@ function ModelRow({ m, onTest }: { m: Model; onTest: (m: Model, ep: Endpoint) =>
           <StatusText status={m.status} reason={ep.status_reason} />
           {ep.status_reason && m.status !== "available" && <p className="max-w-56 text-caption text-text-muted">{ep.status_reason}</p>}
         </td>
-        <td className="py-2.5 pr-3 text-right tabular-nums">{tokens(m.context)}</td>
+        <td className="py-2.5 pr-3 text-right tabular-nums">{contextTokens(m.context)}</td>
         <td className="py-2.5 pr-3 text-right tabular-nums" title="USD per 1M tokens: input / output">
           {price(ep.price.input)} / {price(ep.price.output)}
         </td>

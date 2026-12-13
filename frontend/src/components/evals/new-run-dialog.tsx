@@ -147,7 +147,10 @@ export function NewRunDialog({ open, onOpenChange }: { open: boolean; onOpenChan
               aria-invalid={cap !== "" && !capOk}
               placeholder="e.g. 20"
               value={cap}
-              onChange={(e) => setCap(e.target.value)}
+              onChange={(e) => {
+                setCap(e.target.value);
+                setApproved(false); // the approval covers spending up to this cap
+              }}
             />
           </div>
         </div>

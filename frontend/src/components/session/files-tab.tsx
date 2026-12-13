@@ -90,6 +90,9 @@ function Viewer({ sessionId, path }: { sessionId: string; path: string }) {
   const actions = useWorkspaceActions();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
+  // The file's hash when editing started: the file refetches when the agent changes files, and a save must still
+  // be refused (stale_file) if the agent changed this one meanwhile.
+  const [base, setBase] = useState<string | null>(null);
   const [conflict, setConflict] = useState<string | null>(null);
 
   if (file.isPending) return <div className="p-3"><ListSkeleton rows={8} /></div>;
@@ -104,7 +107,7 @@ function Viewer({ sessionId, path }: { sessionId: string; path: string }) {
   const doSave = async (force: boolean) => {
     setConflict(null);
     try {
-      await save.mutateAsync({ path, content: draft, base_hash: force ? null : (f.sha256 ?? null), force });
+      await save.mutateAsync({ path, content: draft, base_hash: force ? null : base, force });
       toast.success("Saved");
       setEditing(false);
     } catch (err) {
@@ -144,6 +147,7 @@ function Viewer({ sessionId, path }: { sessionId: string; path: string }) {
             variant="outline"
             onClick={() => {
               setDraft(f.content ?? "");
+              setBase(f.sha256 ?? null);
               setEditing(true);
             }}
           >

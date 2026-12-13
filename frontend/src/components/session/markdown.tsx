@@ -38,7 +38,9 @@ const cache = new Map<string, string>();
 /** Highlighted code with Shiki (both themes as CSS variables), loaded on first use. Plain text until it is ready. */
 function Highlighted({ code, lang }: { code: string; lang: string }) {
   const key = `${lang}\0${code}`;
-  const [html, setHtml] = useState<string | null>(cache.get(key) ?? null);
+  // The result is kept with its key: while code streams in, an older (shorter) highlight must not be shown.
+  const [done, setDone] = useState<{ key: string; html: string } | null>(null);
+  const html = cache.get(key) ?? (done?.key === key ? done.html : null);
   useEffect(() => {
     if (cache.has(key)) return;
     let alive = true;
@@ -52,7 +54,7 @@ function Highlighted({ code, lang }: { code: string; lang: string }) {
           defaultColor: false,
         });
         cache.set(key, out);
-        if (alive) setHtml(out);
+        if (alive) setDone({ key, html: out });
       } catch {
         /* keep plain text */
       }

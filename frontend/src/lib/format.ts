@@ -30,13 +30,21 @@ export function relativeTime(iso: string | null | undefined, now: number = Date.
   return "just now";
 }
 
+/** "250 ms", "1.5 s", "42 s", "2 min 0 s". Rounded before it is split, so 119.6 s is "2 min 0 s", not "1 min 60 s". */
 export function duration(ms: number | null | undefined): string {
   if (ms == null) return "";
   if (ms < 1000) return `${ms} ms`;
-  const s = ms / 1000;
-  if (s < 60) return `${s.toFixed(s < 10 ? 1 : 0)} s`;
-  const m = Math.floor(s / 60);
-  return `${m} min ${Math.round(s % 60)} s`;
+  const tenths = Math.round(ms / 100);
+  if (tenths < 100) return `${(tenths / 10).toFixed(1)} s`;
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s} s`;
+  return `${Math.floor(s / 60)} min ${s % 60} s`;
+}
+
+/** A context window: "128k", "1M", "1.05M" (1,048,576 tokens). */
+export function contextTokens(n: number): string {
+  if (n >= 999_500) return `${Number((n / 1_000_000).toFixed(2))}M`;
+  return `${Math.round(n / 1000)}k`;
 }
 
 export type StatusKind = "idle" | "running" | "waiting" | "done" | "failed" | "interrupted" | "stopped";

@@ -1,5 +1,5 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { BudgetDialog } from "@/components/session/budget-dialog";
 import { applyEvent, emptyTranscript, type TranscriptState } from "@/lib/transcript/reducer";
@@ -19,18 +19,37 @@ const withEvents = (base: TranscriptState, ...events: { seq: number; type: strin
   events.reduce(applyEvent, base);
 
 describe("BudgetDialog (plan 7.7, scenario 7)", () => {
+  afterEach(cleanup);
+
   it("does not open for a budget error replayed from history", () => {
     const state = withEvents(emptyTranscript(), budgetError(5, "task"));
-    render(<BudgetDialog state={state} loaded />);
+    const { rerender } = render(<BudgetDialog state={state} since={null} />);
+    expect(screen.queryByTestId("budget-dialog")).toBeNull();
+    act(() => rerender(<BudgetDialog state={state} since={5} />));
+    expect(screen.queryByTestId("budget-dialog")).toBeNull();
+  });
+
+  it("does not open when the replay is applied after the page counts as loaded", () => {
+    // The transcript shows once the first chunk arrives, but events are applied a frame later and the replay can
+    // span many chunks: the baseline is the session's last seq at page load, not what the state holds then.
+    const { rerender } = render(<BudgetDialog state={emptyTranscript()} since={7} />);
+    act(() =>
+      rerender(
+        <BudgetDialog
+          state={withEvents(emptyTranscript(), { seq: 1, type: "session.status", payload: { status: "running" } }, budgetError(5, "task"))}
+          since={7}
+        />,
+      ),
+    );
     expect(screen.queryByTestId("budget-dialog")).toBeNull();
   });
 
   it("opens for a new budget error, names the budget, the spend and where to raise it", () => {
     const loaded = withEvents(emptyTranscript(), { seq: 1, type: "session.status", payload: { status: "running" } });
-    const { rerender } = render(<BudgetDialog state={loaded} loaded />);
+    const { rerender } = render(<BudgetDialog state={loaded} since={1} />);
     expect(screen.queryByTestId("budget-dialog")).toBeNull();
 
-    act(() => rerender(<BudgetDialog state={withEvents(loaded, budgetError(2, "task"))} loaded />));
+    act(() => rerender(<BudgetDialog state={withEvents(loaded, budgetError(2, "task"))} since={1} />));
     const dialog = screen.getByTestId("budget-dialog");
     expect(dialog).toHaveTextContent("The task budget is reached");
     expect(dialog).toHaveTextContent("Spent $2.0131 of the $2.00 task budget");
@@ -43,8 +62,8 @@ describe("BudgetDialog (plan 7.7, scenario 7)", () => {
 
   it("points a run budget to the Models page", () => {
     const loaded = emptyTranscript();
-    const { rerender } = render(<BudgetDialog state={loaded} loaded />);
-    act(() => rerender(<BudgetDialog state={withEvents(loaded, budgetError(3, "run"))} loaded />));
+    const { rerender } = render(<BudgetDialog state={loaded} since={0} />);
+    act(() => rerender(<BudgetDialog state={withEvents(loaded, budgetError(3, "run"))} since={0} />));
     expect(screen.getByRole("link", { name: "Open Models" })).toHaveAttribute("href", "/models");
   });
 });

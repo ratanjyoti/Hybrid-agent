@@ -45,7 +45,8 @@ export function useConfirm(): [(r: ConfirmRequest) => void, ReactNode] {
                 await req.onConfirm();
               } finally {
                 setBusy(false);
-                setReq(null);
+                // onConfirm may have asked a follow-up question (409 agent_running: "Revert anyway?"); keep that one.
+                setReq((cur) => (cur === req ? null : cur));
               }
             }}
           >

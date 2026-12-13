@@ -6,7 +6,7 @@ import { useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { ApiError } from "@/lib/api/client";
+import { ApiError, safeNextPath } from "@/lib/api/client";
 import { useLogin } from "@/lib/api/hooks";
 
 import { APP_NAME } from "./sidebar";
@@ -25,8 +25,7 @@ export function SignIn() {
     setError(null);
     try {
       await login.mutateAsync({ email: email.trim(), password });
-      const next = params.get("next");
-      router.replace(next && next.startsWith("/") && !next.startsWith("//") ? next : "/");
+      router.replace(safeNextPath(params.get("next"), window.location.origin));
     } catch (err) {
       if (err instanceof ApiError && err.status === 429) setError("Too many attempts. Wait a minute and try again.");
       else if (err instanceof ApiError && (err.status === 401 || err.status === 422)) setError("Email or password is wrong.");

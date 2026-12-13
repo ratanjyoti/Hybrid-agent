@@ -155,6 +155,27 @@ describe("applyEvent", () => {
     expect((s.items[0] as MessageItem).pending).toBeFalsy();
     expect(s.index["msg:m1"]).toBe(0);
   });
+
+  it("treats a confirmed user message as the start of a turn (the server set the session running)", () => {
+    seq = 0;
+    let s = applyEvent(emptyTranscript(), ev("session.status", { status: "failed", reason: "budget" }));
+    s = applyEvent(s, ev("message.created", { message_id: "m2", role: "user", content: { text: "again" } }));
+    expect(s.status).toBe("running");
+    expect(s.statusReason).toBeNull();
+    expect(s.activity).toBe("Starting");
+    // The worker's own status events still win, in order.
+    s = applyEvent(s, ev("session.status", { status: "idle" }));
+    expect(s.status).toBe("idle");
+    // Replaying a finished turn ends idle, not running.
+    expect(applyEvents(emptyTranscript(), quickEditEvents()).status).toBe("idle");
+  });
+
+  it("does not change the status for an assistant message", () => {
+    seq = 0;
+    let s = applyEvent(emptyTranscript(), ev("session.status", { status: "idle" }));
+    s = applyEvent(s, ev("message.created", { message_id: "a9", role: "assistant", content: { text: "hi" } }));
+    expect(s.status).toBe("idle");
+  });
 });
 
 describe("plans, tasks and checks (M7)", () => {
@@ -199,6 +220,19 @@ describe("plans, tasks and checks (M7)", () => {
     expect((cards[0].data.stages as { status: string }[]).map((x) => x.status)).toEqual(["failed"]);
     expect((cards[1].data.stages as { stage: string }[]).map((x) => x.stage)).toEqual(["test", "acceptance"]);
     expect(cards[1].data.title).toBe("Fix add");
+  });
+
+  it("gives each /test command its own card of checks", () => {
+    seq = 0;
+    const run = () => [
+      ev("verification.started", { task_id: null, stage: "test" }),
+      ev("verification.completed", { task_id: null, stage: "test", status: "passed" }),
+      ev("session.summary", { text: "All checks passed (test)." }),
+    ];
+    const st = applyEvents(emptyTranscript(), [...run(), ...run()]);
+    const cards = st.items.filter((i) => i.kind === "verification") as NoteItem[];
+    expect(cards).toHaveLength(2);
+    expect(cards.every((c) => (c.data.stages as unknown[]).length === 1)).toBe(true);
   });
 
   it("maps model ids to display names from runs", () => {

@@ -38,8 +38,12 @@ import { RightPanel } from "./right-panel";
 import { Transcript } from "./transcript";
 
 const BUSY = new Set(["running", "waiting_approval"]);
+/** After a 409 session_busy, wait this long before the queued message is tried again (no tight POST loop). */
+const BUSY_RETRY_MS = 2000;
 
 type Live = ReturnType<typeof useSessionEvents>;
+/** A follow-up waiting for the agent; it is not sent before `notBefore` (ms since epoch). */
+type Queued = { v: ComposerSubmit; notBefore: number };
 
 function Conversation({ sessionId, live }: { sessionId: string; live: Live }) {
   const router = useRouter();
@@ -49,7 +53,7 @@ function Conversation({ sessionId, live }: { sessionId: string; live: Live }) {
   const resume = useResumeSession(sessionId);
   const actions = useWorkspaceActions();
   const composer = useRef<ComposerHandle>(null);
-  const [queued, setQueued] = useState<ComposerSubmit | null>(null);
+  const [queued, setQueued] = useState<Queued | null>(null);
   const [mode, setMode] = useState<Mode | null>(null);
   const [policy, setPolicy] = useState<Policy | null>(null);
 
@@ -68,7 +72,8 @@ function Conversation({ sessionId, live }: { sessionId: string; live: Live }) {
       } catch (err) {
         live.dropPending();
         if (err instanceof ApiError && err.code === "session_busy") {
-          setQueued(v);
+          // The server is ahead of the live status (a turn is queued): retry later, or when the run ends.
+          setQueued({ v, notBefore: Date.now() + BUSY_RETRY_MS });
           return;
         }
         toast.error(errorMessage(err));
@@ -78,14 +83,17 @@ function Conversation({ sessionId, live }: { sessionId: string; live: Live }) {
     [live, send],
   );
 
-  // A queued follow-up goes out when the agent finishes (plan 7.7).
+  // A queued follow-up goes out when the agent finishes (plan 7.7), but never before its `notBefore`.
   useEffect(() => {
-    if (queued && !running && live.connection === "open") {
-      const v = queued;
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- the queue empties as the message is sent
-      setQueued(null);
-      void post(v).catch(() => undefined);
-    }
+    if (!queued || running || live.connection !== "open") return;
+    const t = setTimeout(
+      () => {
+        setQueued(null);
+        void post(queued.v).catch(() => undefined);
+      },
+      Math.max(0, queued.notBefore - Date.now()),
+    );
+    return () => clearTimeout(t);
   }, [queued, running, live.connection, post]);
 
   // Waiting for approval: move focus to the approval card (plan 7.7).
@@ -235,7 +243,7 @@ function Conversation({ sessionId, live }: { sessionId: string; live: Live }) {
         )}
         <div className="mx-auto w-full max-w-[var(--reading-width)] shrink-0 px-3 pb-3 min-[900px]:px-6 min-[900px]:pb-4">
           <ProgressStrip state={live.state} />
-          <BudgetDialog state={live.state} loaded={live.loaded} />
+          <BudgetDialog state={live.state} since={live.replayEnd} />
           <Composer
             ref={composer}
             sessionId={sessionId}
@@ -251,7 +259,7 @@ function Conversation({ sessionId, live }: { sessionId: string; live: Live }) {
             disabled={!s}
             onSubmit={async (v) => {
               if (running) {
-                setQueued(v);
+                setQueued({ v, notBefore: 0 });
                 return;
               }
               await post(v);
@@ -291,51 +299,48 @@ export function SessionWorkspace({ sessionId }: { sessionId: string }) {
   const readingWidth = {
     "--reading-width": panelOpen && wide ? "100%" : "820px",
   } as CSSProperties;
+  // Below 1280px the group holds only the conversation; the library's touch-action (pan-y) would block pinch-zoom.
+  const fill = wide ? "h-full" : "h-full !touch-auto";
 
   return (
     <WorkspaceActionsProvider sessionId={sessionId} running={BUSY.has(status)} branch={session.data?.branch ?? "the session branch"}>
       <div className="flex h-full min-h-0" style={readingWidth}>
-        {wide ? (
-          <Group
-            orientation="horizontal"
-            className="h-full"
-            onLayoutChanged={(layout) => {
-              const v = layout["panel"];
-              if (panelOpen && typeof v === "number") setPanelSize(v);
-            }}
-          >
-            <Panel id="conversation" minSize="30" className="h-full">
-              <Conversation sessionId={sessionId} live={live} />
-            </Panel>
-            {panelOpen && (
-              <>
-                <Separator className="w-px bg-border transition-colors outline-none hover:bg-brand focus-visible:w-1 focus-visible:bg-brand data-[separator=active]:bg-brand" />
-                <Panel id="panel" defaultSize={String(panelSize)} minSize={380} maxSize="70" className="h-full border-l">
-                  {panel}
-                </Panel>
-              </>
-            )}
-          </Group>
-        ) : (
-          <>
-            <div className="min-w-0 flex-1">
-              <Conversation sessionId={sessionId} live={live} />
-            </div>
-            <Sheet open={panelOpen} onOpenChange={setPanelOpen}>
-              <SheetContent
-                side="right"
-                showCloseButton={false}
-                className={
-                  narrow
-                    ? "p-0 data-[side=right]:w-screen data-[side=right]:max-w-none data-[side=right]:sm:max-w-none"
-                    : "p-0 data-[side=right]:w-[min(560px,90vw)] data-[side=right]:max-w-none data-[side=right]:sm:max-w-none"
-                }
-              >
-                <SheetTitle className="sr-only">Workspace panel</SheetTitle>
+        {/* One tree at every width: crossing 1280px must not remount the conversation (queued follow-up, draft). */}
+        <Group
+          orientation="horizontal"
+          className={fill}
+          onLayoutChanged={(layout) => {
+            const v = layout["panel"];
+            if (panelOpen && typeof v === "number") setPanelSize(v);
+          }}
+        >
+          <Panel id="conversation" minSize="30" className={fill}>
+            <Conversation sessionId={sessionId} live={live} />
+          </Panel>
+          {wide && panelOpen && (
+            <>
+              <Separator className="w-px bg-border transition-colors outline-none hover:bg-brand focus-visible:w-1 focus-visible:bg-brand data-[separator=active]:bg-brand" />
+              <Panel id="panel" defaultSize={String(panelSize)} minSize={380} maxSize="70" className="h-full border-l">
                 {panel}
-              </SheetContent>
-            </Sheet>
-          </>
+              </Panel>
+            </>
+          )}
+        </Group>
+        {!wide && (
+          <Sheet open={panelOpen} onOpenChange={setPanelOpen}>
+            <SheetContent
+              side="right"
+              showCloseButton={false}
+              className={
+                narrow
+                  ? "p-0 data-[side=right]:w-screen data-[side=right]:max-w-none data-[side=right]:sm:max-w-none"
+                  : "p-0 data-[side=right]:w-[min(560px,90vw)] data-[side=right]:max-w-none data-[side=right]:sm:max-w-none"
+              }
+            >
+              <SheetTitle className="sr-only">Workspace panel</SheetTitle>
+              {panel}
+            </SheetContent>
+          </Sheet>
         )}
       </div>
     </WorkspaceActionsProvider>

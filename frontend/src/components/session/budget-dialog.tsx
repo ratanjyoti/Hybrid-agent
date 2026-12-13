@@ -2,7 +2,7 @@
 
 import { Wallet } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -19,31 +19,22 @@ const WHERE: Record<string, { text: string; href?: string; link?: string }> = {
 
 /**
  * Budget reached (plan 7.7): a dialog naming the budget, the spend and where to raise it. It opens for a
- * `budget_reached` error that arrives while the page is open, not for old ones replayed from history.
+ * `budget_reached` error that arrives while the page is open, not for old ones replayed from history: `since` is the
+ * session's last seq when the page opened (useSessionEvents' `replayEnd`; null until known, and nothing opens).
  */
-export function BudgetDialog({ state, loaded }: { state: TranscriptState; loaded: boolean }) {
-  const baseline = useRef<number | null>(null);
-  const [shown, setShown] = useState<NoteItem | null>(null);
+export function BudgetDialog({ state, since }: { state: TranscriptState; since: number | null }) {
   const [dismissed, setDismissed] = useState(0);
-
-  useEffect(() => {
-    if (loaded && baseline.current === null) baseline.current = state.lastSeq;
-  }, [loaded, state.lastSeq]);
-
-  useEffect(() => {
-    if (baseline.current === null) return;
-    const latest = [...state.items]
-      .reverse()
-      .find((i): i is NoteItem => i.kind === "error" && (i as NoteItem).data.code === "budget_reached");
-    if (latest && latest.seq > baseline.current && latest.seq > dismissed && shown?.seq !== latest.seq) setShown(latest);
-  }, [state.items, dismissed, shown]);
+  const latest = [...state.items]
+    .reverse()
+    .find((i): i is NoteItem => i.kind === "error" && (i as NoteItem).data.code === "budget_reached");
+  // The newest budget error that arrived after the page opened, until it is dismissed.
+  const shown = since !== null && latest && latest.seq > since && latest.seq > dismissed ? latest : null;
 
   const d = shown?.data ?? {};
   const budget = String(d.budget ?? "");
   const where = WHERE[budget];
   const close = () => {
     if (shown) setDismissed(shown.seq);
-    setShown(null);
   };
   return (
     <Dialog open={shown !== null} onOpenChange={(o) => !o && close()}>

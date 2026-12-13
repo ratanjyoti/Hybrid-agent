@@ -56,6 +56,19 @@ function toEdited(t: PlanTaskData): EditedTask {
   };
 }
 
+type Acceptance = NonNullable<EditedTask["acceptance"]>;
+
+const acceptanceText = (a: Acceptance | undefined) => (a ?? []).map((x) => x.value).join("\n");
+
+/** The acceptance textarea -> checks, one per non-empty line; a line that was already a check keeps its kind. */
+function parseAcceptance(text: string, before: Acceptance | undefined): Acceptance {
+  return text
+    .split("\n")
+    .map((v) => v.trim())
+    .filter(Boolean)
+    .map((value) => ({ kind: (before ?? []).find((a) => a.value === value)?.kind ?? "command", value }));
+}
+
 /** Plan card (plan 7.5): summary, Spec / Plan / Decisions, tasks; Approve and build, Edit tasks, Reject. */
 export function PlanCard({ note, sessionId }: { note: NoteItem; sessionId: string }) {
   const d = note.data;
@@ -67,12 +80,16 @@ export function PlanCard({ note, sessionId }: { note: NoteItem; sessionId: strin
   const reject = useRejectPlan(sessionId);
   const [editing, setEditing] = useState(false);
   const [rows, setRows] = useState<EditedTask[]>([]);
+  // The acceptance textareas as typed (by task id); parsed into checks only when the plan is approved.
+  const [checks, setChecks] = useState<Record<string, string>>({});
   const [rejecting, setRejecting] = useState(false);
   const [feedback, setFeedback] = useState("");
   const [error, setError] = useState<string | null>(null);
 
   const startEdit = () => {
-    setRows(tasks.map(toEdited));
+    const edited = tasks.map(toEdited);
+    setRows(edited);
+    setChecks(Object.fromEntries(edited.map((t) => [t.id, acceptanceText(t.acceptance)])));
     setEditing(true);
   };
   const move = (i: number, by: number) =>
@@ -87,7 +104,10 @@ export function PlanCard({ note, sessionId }: { note: NoteItem; sessionId: strin
   const onApprove = async () => {
     setError(null);
     try {
-      await approve.mutateAsync({ planId: note.id!, tasks: editing ? rows : undefined });
+      const edited = editing
+        ? rows.map((t) => ({ ...t, acceptance: parseAcceptance(checks[t.id] ?? "", t.acceptance) }))
+        : undefined;
+      await approve.mutateAsync({ planId: note.id!, tasks: edited });
       setEditing(false);
     } catch (err) {
       setError(errorMessage(err));
@@ -182,16 +202,8 @@ export function PlanCard({ note, sessionId }: { note: NoteItem; sessionId: strin
               <Textarea
                 aria-label={`Task ${i + 1} acceptance criteria, one command per line`}
                 placeholder="Acceptance checks, one command per line"
-                value={(t.acceptance ?? []).map((a) => a.value).join("\n")}
-                onChange={(e) =>
-                  update(i, {
-                    acceptance: e.target.value
-                      .split("\n")
-                      .map((v) => v.trim())
-                      .filter(Boolean)
-                      .map((value) => ({ kind: "command", value })),
-                  })
-                }
+                value={checks[t.id] ?? ""}
+                onChange={(e) => setChecks((c) => ({ ...c, [t.id]: e.target.value }))}
                 className="min-h-14 font-mono text-code"
               />
             </li>

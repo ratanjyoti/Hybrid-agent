@@ -43,6 +43,20 @@ const redirectOn401: Middleware = {
   },
 };
 
+/**
+ * The sign-in page's `?next=` as a path on this site, else "/". Browsers read "/\evil.example" as "//evil.example",
+ * so the check resolves the URL instead of looking at its first characters.
+ */
+export function safeNextPath(next: string | null, origin: string): string {
+  if (!next || !next.startsWith("/")) return "/";
+  try {
+    const url = new URL(next, origin);
+    return url.origin === origin ? `${url.pathname}${url.search}${url.hash}` : "/";
+  } catch {
+    return "/";
+  }
+}
+
 export const api = createClient<paths>({ baseUrl: "", credentials: "same-origin" });
 api.use(redirectOn401);
 

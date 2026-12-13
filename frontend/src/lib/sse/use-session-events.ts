@@ -7,11 +7,14 @@
  * on page load, applies events in requestAnimationFrame batches, and reconnects with backoff 1, 2, 4, 8 ... 30 s. After
  * MAX_FAILURES failures in a row it stops and reports "lost" until `retry()` is called. A stream the server ends
  * cleanly (long-poll mode, ADR 0019) is asked for again after CLEAN_END_RECONNECT_MS, from the last seq.
+ *
+ * `replayEnd` is the session's last seq when the page opened (null until known): events up to it are history, so
+ * one-off reactions (the budget dialog) skip them however many chunks and frames the replay takes.
  */
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { keys, type Session } from "@/lib/api/hooks";
+import { keys, sessionQuery, type Session } from "@/lib/api/hooks";
 import {
   addPending as addPendingItem,
   applyEvents,
@@ -34,10 +37,12 @@ export function useSessionEvents(sessionId: string) {
   const [connection, setConnection] = useState<Connection>("connecting");
   const [loaded, setLoaded] = useState(false);
   const [generation, setGeneration] = useState(0);
+  const [replayEnd, setReplayEnd] = useState<number | null>(null);
   const lastSeq = useRef(0);
   const streamFor = useRef<string | null>(null);
   const queue = useRef<SessionEvent[]>([]);
-  const frame = useRef<number | null>(null);
+  /** Cancels the scheduled flush (an animation frame or a timer). */
+  const frame = useRef<(() => void) | null>(null);
 
   // Reset when the session changes.
   const [prevId, setPrevId] = useState(sessionId);
@@ -45,6 +50,7 @@ export function useSessionEvents(sessionId: string) {
     setPrevId(sessionId);
     setState(emptyTranscript());
     setLoaded(false);
+    setReplayEnd(null);
     setConnection("connecting");
   }
 
@@ -77,6 +83,8 @@ export function useSessionEvents(sessionId: string) {
     if ([...types].some((t) => WORKSPACE_EVENTS.has(t))) {
       qc.invalidateQueries({ queryKey: keys.changes(sessionId) });
       qc.invalidateQueries({ queryKey: ["tree", sessionId] });
+      qc.invalidateQueries({ queryKey: ["file", sessionId] }); // the Files viewer
+      qc.invalidateQueries({ queryKey: ["files", sessionId] }); // the composer's @ picker
       qc.invalidateQueries({ queryKey: keys.tasks(sessionId) });
     }
     if (types.has("plan.proposed") || types.has("plan.decided")) qc.invalidateQueries({ queryKey: keys.plan(sessionId) });
@@ -97,6 +105,13 @@ export function useSessionEvents(sessionId: string) {
     if (streamFor.current !== sessionId) {
       streamFor.current = sessionId; // a manual retry keeps its place; a new session starts from 0
       lastSeq.current = 0;
+      void qc
+        .fetchQuery({ ...sessionQuery(sessionId), staleTime: 0 })
+        .then((s) => s.last_seq)
+        .catch(() => lastSeq.current) // best effort: what has arrived so far
+        .then((seq) => {
+          if (streamFor.current === sessionId) setReplayEnd(seq);
+        });
     }
 
     const enqueue = (ev: SessionEvent) => {
@@ -104,10 +119,13 @@ export function useSessionEvents(sessionId: string) {
       lastSeq.current = ev.seq;
       queue.current.push(ev);
       if (frame.current === null) {
-        frame.current =
-          typeof requestAnimationFrame === "function" && document.visibilityState === "visible"
-            ? requestAnimationFrame(flush)
-            : (setTimeout(flush, 16) as unknown as number);
+        if (typeof requestAnimationFrame === "function" && document.visibilityState === "visible") {
+          const raf = requestAnimationFrame(flush);
+          frame.current = () => cancelAnimationFrame(raf);
+        } else {
+          const t = setTimeout(flush, 16);
+          frame.current = () => clearTimeout(t);
+        }
       }
     };
 
@@ -181,14 +199,11 @@ export function useSessionEvents(sessionId: string) {
       stopped = true;
       ctrl?.abort();
       if (timer) clearTimeout(timer);
-      if (frame.current !== null) {
-        cancelAnimationFrame(frame.current);
-        clearTimeout(frame.current);
-        frame.current = null;
-      }
+      frame.current?.();
+      frame.current = null;
       queue.current = [];
     };
-  }, [sessionId, generation, flush]);
+  }, [sessionId, generation, flush, qc]);
 
   const retry = useCallback(() => {
     setConnection("connecting");
@@ -198,5 +213,5 @@ export function useSessionEvents(sessionId: string) {
   const addPending = useCallback((text: string, mode: string) => setState((s) => addPendingItem(s, text, mode)), []);
   const dropPending = useCallback(() => setState((s) => dropPendingItems(s)), []);
 
-  return { state, connection, loaded, retry, addPending, dropPending };
+  return { state, connection, loaded, replayEnd, retry, addPending, dropPending };
 }

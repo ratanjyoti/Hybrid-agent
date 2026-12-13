@@ -205,6 +205,13 @@ export function applyEvent(prev: TranscriptState, ev: SessionEvent): TranscriptS
       } else {
         put(s, item);
       }
+      // The server sets the session running in the same transaction as a user message (it queues the turn), but the
+      // worker's session.status comes later: without this a second message looks sendable and gets 409 session_busy.
+      if (item.role === "user") {
+        s.status = "running";
+        s.statusReason = null;
+        if (!prev.activity) s.activity = "Starting";
+      }
       break;
     }
     case "message.delta": {
@@ -399,6 +406,12 @@ export function applyEvent(prev: TranscriptState, ev: SessionEvent): TranscriptS
       break;
     case "session.summary":
       put<NoteItem>(s, { kind: "summary", key: `summary:${ev.seq}`, seq: ev.seq, data: p });
+      if (s.verifyRound[""]) {
+        // Checks without a task (/test, /review) end with the turn: the next command gets a card of its own.
+        const rounds = { ...s.verifyRound };
+        delete rounds[""];
+        s.verifyRound = rounds;
+      }
       break;
     case "error":
       put<NoteItem>(s, { kind: "error", key: `error:${ev.seq}`, seq: ev.seq, data: p });

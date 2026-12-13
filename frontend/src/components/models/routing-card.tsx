@@ -25,7 +25,8 @@ import { errorMessage } from "@/lib/api/client";
 import { useResetRouting, useRouting, useSaveRouting, type Routing, type RoutingSave } from "@/lib/api/hooks";
 import { cn } from "@/lib/utils";
 
-type Draft = Pick<Routing, "profile" | "bindings" | "defaults" | "confidential_mode" | "allow_trial_endpoints" | "disabled_endpoints">;
+// Disabled endpoints are not part of the draft: the Models table changes them, and Save sends the current list.
+type Draft = Pick<Routing, "profile" | "bindings" | "defaults" | "confidential_mode" | "allow_trial_endpoints">;
 type Defaults = Routing["defaults"];
 
 const PROFILE_TEXT: Record<string, string> = {
@@ -75,7 +76,6 @@ function draftOf(r: Routing): Draft {
     defaults: structuredClone(r.defaults),
     confidential_mode: r.confidential_mode,
     allow_trial_endpoints: r.allow_trial_endpoints,
-    disabled_endpoints: r.disabled_endpoints,
   };
 }
 
@@ -167,7 +167,7 @@ export function RoutingCard({ demo }: { demo?: boolean }) {
   const setDefaults = (patch: Partial<Defaults>) => setDraft({ ...d, defaults: { ...d.defaults, ...patch } });
 
   const onSave = () =>
-    save.mutate({ ...d, profile: d.profile as RoutingSave["profile"] }, {
+    save.mutate({ ...d, profile: d.profile as RoutingSave["profile"], disabled_endpoints: r.disabled_endpoints }, {
       onSuccess: (data) => {
         setDraft(draftOf(data));
         toast.success("Routing saved. New turns use it.");

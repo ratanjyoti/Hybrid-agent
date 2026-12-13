@@ -300,8 +300,9 @@ function ModelsTable({ u }: { u: Usage }) {
 
 function SessionsTable({ u }: { u: Usage }) {
   const s = useSorted(u.by_session, "cost_usd");
-  const [page, setPage] = useState(0);
+  const [wanted, setPage] = useState(0);
   const pages = Math.max(1, Math.ceil(s.sorted.length / PAGE));
+  const page = Math.min(wanted, pages - 1); // a narrower filter can leave fewer pages
   const rows = s.sorted.slice(page * PAGE, page * PAGE + PAGE);
   return (
     <section aria-labelledby="by-session" className="space-y-2 rounded-xl border bg-surface p-4">
@@ -336,13 +337,13 @@ function SessionsTable({ u }: { u: Usage }) {
       </div>
       {pages > 1 && (
         <div className="flex items-center justify-end gap-2 text-small">
-          <Button size="xs" variant="outline" disabled={page === 0} onClick={() => setPage((p) => p - 1)}>
+          <Button size="xs" variant="outline" disabled={page === 0} onClick={() => setPage(page - 1)}>
             Previous
           </Button>
           <span className="text-text-muted tabular-nums">
             Page {page + 1} of {pages}
           </span>
-          <Button size="xs" variant="outline" disabled={page >= pages - 1} onClick={() => setPage((p) => p + 1)}>
+          <Button size="xs" variant="outline" disabled={page >= pages - 1} onClick={() => setPage(page + 1)}>
             Next
           </Button>
         </div>

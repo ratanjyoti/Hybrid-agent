@@ -2,6 +2,7 @@
 
 /** TanStack Query hooks over the typed client (server state, plan 7.10). */
 import {
+  queryOptions,
   useInfiniteQuery,
   useMutation,
   useQuery,
@@ -255,12 +256,14 @@ export function useSearchSessions(query: string) {
   });
 }
 
-export function useSession(id: string) {
-  return useQuery({
+export const sessionQuery = (id: string) =>
+  queryOptions({
     queryKey: keys.session(id),
     queryFn: () => unwrap(api.GET("/api/v1/sessions/{session_id}", { params: { path: { session_id: id } } })),
-    enabled: Boolean(id),
   });
+
+export function useSession(id: string) {
+  return useQuery({ ...sessionQuery(id), enabled: Boolean(id) });
 }
 
 export function invalidateSessionLists(qc: QueryClient) {

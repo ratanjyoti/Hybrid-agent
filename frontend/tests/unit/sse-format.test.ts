@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { duration, plural, relativeTime, sessionStatus, usd } from "@/lib/format";
+import { contextTokens, duration, plural, relativeTime, sessionStatus, usd } from "@/lib/format";
 import { backoffMs, SSEParser } from "@/lib/sse/parse";
 
 describe("SSEParser", () => {
@@ -47,9 +47,25 @@ describe("format", () => {
   });
 
   it("formats durations", () => {
+    expect(duration(null)).toBe("");
     expect(duration(250)).toBe("250 ms");
     expect(duration(1500)).toBe("1.5 s");
+    expect(duration(9_940)).toBe("9.9 s");
+    expect(duration(9_960)).toBe("10 s");
+    expect(duration(42_400)).toBe("42 s");
+    expect(duration(59_600)).toBe("1 min 0 s");
     expect(duration(75_000)).toBe("1 min 15 s");
+    expect(duration(119_600)).toBe("2 min 0 s");
+    expect(duration(3_599_700)).toBe("60 min 0 s");
+  });
+
+  it("formats context windows", () => {
+    expect(contextTokens(8_192)).toBe("8k");
+    expect(contextTokens(131_072)).toBe("131k");
+    expect(contextTokens(200_000)).toBe("200k");
+    expect(contextTokens(1_000_000)).toBe("1M");
+    expect(contextTokens(1_048_576)).toBe("1.05M");
+    expect(contextTokens(2_000_000)).toBe("2M");
   });
 
   it("maps session statuses to labels", () => {
