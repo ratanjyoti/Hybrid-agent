@@ -93,6 +93,9 @@ Source of truth: `project_development_plan.md`. This log says where the build st
   open model (`intake_analyst`) read the matching code; code checks the answer (files, risks, plan) against the
   repository. On the 10 evaluation tasks it named the files of each reference solution, at $0 for the analysis.
   `INTAKE_ANALYSIS=auto|always|off`.
+- **No plan for small tasks (2026-12-13, ADR 0030):** a small task (at most 3 files; not hard, cross-module, risky
+  or a new project) runs as one task with no planner run, even when the intake asked for a plan. Plan mode still
+  plans. Setting `skip_plan_small_tasks` in `routing.yaml`.
 
 ## Milestone checklist
 - [x] M0 Bootstrap
@@ -1320,3 +1323,20 @@ The owner asked for a stronger check that generated code does what the request s
   - The review still takes risk from the task's tags, not from the diff.
   - No screenshots yet of the Models page label (one string in `routing-card.tsx`).
   - The triage waits about 50 s when NIM GLM-5.3 Flash times out before Haiku answers (not new).
+
+### 2026-12-13: No plan for small tasks (owner request; ADR 0030)
+- **Owner ask:** skip planning for small tasks. The planner stays on Sonnet (owner decision of the same day).
+- **Built:**
+  - `session_turn.plan_skip_note`: when the intake asks for a plan and the task is small, the plan is dropped and a
+    note is added to the intake's adjustments (log `turn.plan_skipped`). Plan mode, chosen by the user, still plans.
+  - "Small" is `router.small_task`, the same test as the cheap executor's (ADR 0028): at most `cheap_max_files` (3)
+    files, not hard, cross-module, risky or a new project.
+  - It runs after ADR 0029's own plan rule, and only while a plan is still asked for, so the same skip is not noted
+    twice.
+  - Setting `skip_plan_small_tasks: true` in `routing.yaml` (schema regenerated).
+- **Tests:**
+  - New unit test `test_a_small_task_is_not_planned`; new scenario `m30_small_noplan` with integration test
+    `test_a_small_task_runs_without_a_plan` (no Plan row, no planner run, one open_executor run, code fixed).
+  - `m7_plan` now uses a 6-file task.
+  - Backend unit 472 passed, 2 skipped; ruff, format and mypy clean.
+  - Full integration suite 109 passed, 0 failed (10 min 17 s).

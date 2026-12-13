@@ -1,0 +1,9 @@
+# ADR 0030: the intake asks for a plan, but the request is small (2 files, not hard or risky). It runs as one task on
+# the open executor: no planner run and no plan to approve.
+name: m30_small_noplan
+roles:
+  intake:
+    - json: { type: feature, needs_plan: true, risk_tags: [], est_files: 2, hard: false, summary: "Make add() add" }
+  open_executor:
+    - tools: [ { name: str_replace, args: { path: "calc.py", old_str: "return a - b", new_str: "return a + b" } } ]
+    - tools: [ { name: finish, args: { status: done, summary: "add() returns the sum." } } ]

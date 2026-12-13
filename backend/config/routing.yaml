@@ -48,6 +48,9 @@ defaults:
   # do, or cannot reach (rate limits, outages), goes to the cheap executor (Claude Haiku) before the frontier executor.
   cheap_executor: true
   cheap_max_files: 3
+  # ADR 0030: a small task (same test as above) is never planned, whatever the intake said: it runs as one task, and
+  # the planner (Sonnet) is kept for work that needs several steps. Plan mode, chosen by the user, still plans.
+  skip_plan_small_tasks: true
   # ADR 0016: after the checks pass, an independent model writes a contract from the request, then tries to break the
   # change with tests it writes (run in the sandbox). Only a confirmed failing test goes back to the executor.
   logic_check:

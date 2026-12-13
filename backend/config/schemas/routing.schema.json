@@ -201,6 +201,11 @@
           "title": "Review Sample Rate",
           "type": "number"
         },
+        "skip_plan_small_tasks": {
+          "default": true,
+          "title": "Skip Plan Small Tasks",
+          "type": "boolean"
+        },
         "small_budget": {
           "$ref": "#/$defs/Budget"
         },

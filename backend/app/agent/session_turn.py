@@ -52,7 +52,8 @@ from app.llm.budget import BudgetReached, check_budgets
 from app.llm.client import LlmError, LlmRequest, LlmResult, ModelClient
 from app.registry.overrides import load_overrides
 from app.registry.registry import NoModelAvailable
-from app.router.engine import RouteDecision, Router
+from app.registry.schema import RoutingDefaults
+from app.router.engine import RouteDecision, Router, TaskFeatures, small_task
 from app.sandbox.detect import VerifyConfig, config_from_dict, merge_settings
 from app.sandbox.manager import SandboxManager
 from app.sandbox.workspace import Workspace
@@ -420,6 +421,13 @@ class SessionTurn:
             self._title_task = asyncio.create_task(self._save_title(intake.summary or self.text))
         if intake.type == "question":
             return await self._ask(sandbox)
+        if self.mode != "plan" and intake.needs_plan:
+            note = plan_skip_note(intake, self.deps.router.defaults)
+            if note:
+                log.info("turn.plan_skipped", session_id=self.session_id, est_files=intake.est_files)
+                intake = intake.model_copy(
+                    update={"needs_plan": False, "adjustments": [*intake.adjustments, note]}
+                )
         if self.mode == "plan" or intake.needs_plan:
             # ADR 0013 (F3): the top model plans new projects and hard requests; the cheaper frontier model the rest.
             return await self._propose_plan(
@@ -1271,6 +1279,24 @@ class SessionTurn:
                 "plan_tasks": plan_tasks,
             },
         )
+
+
+def plan_skip_note(intake: IntakeResult, defaults: RoutingDefaults) -> str | None:
+    """ADR 0030 (owner request): a small task needs no plan, whatever the intake said. Small is the cheap executor's
+    test (ADR 0028): a few files, not hard, cross-module, risky or a new project. Returns the note for the intake's
+    adjustments, or None when the plan stays."""
+    if not defaults.skip_plan_small_tasks:
+        return None
+    features = TaskFeatures(
+        type=intake.type,
+        risk_tags=list(intake.risk_tags),
+        hard=intake.hard,
+        est_files=intake.est_files,
+        cross_module=intake.cross_module,
+    )
+    if not small_task(features, defaults):
+        return None
+    return f"no plan: a small task ({intake.est_files} file(s), not hard or risky) runs as one task"
 
 
 async def run_session_turn(payload: dict[str, Any], deps: TurnDeps | None = None) -> TurnResult:

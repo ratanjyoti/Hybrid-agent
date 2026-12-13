@@ -119,3 +119,23 @@ def test_the_cheap_executor_works_like_an_executor_and_writes_little() -> None:
     prompt = system_prompt(CHEAP_ROLE)
     assert prompt == system_prompt("frontier_executor")  # same tools, same frugal block
     assert "You run on a paid model" in prompt
+
+
+def test_a_small_task_is_not_planned() -> None:
+    """ADR 0030: whatever the intake said, a small task runs as one task (the planner stays Sonnet for bigger work)."""
+    from app.agent.schemas import IntakeResult
+    from app.agent.session_turn import plan_skip_note
+
+    small = IntakeResult(type="feature", needs_plan=True, est_files=2, summary="Add a helper")
+    note = plan_skip_note(small, DEFAULTS)
+    assert note is not None and note.startswith("no plan: a small task (2 file(s)")
+    bigger = [
+        small.model_copy(update={"est_files": DEFAULTS.cheap_max_files + 1}),
+        small.model_copy(update={"hard": True}),
+        small.model_copy(update={"cross_module": True}),
+        small.model_copy(update={"risk_tags": ["auth"]}),
+        small.model_copy(update={"type": "new_project"}),
+    ]
+    assert [plan_skip_note(b, DEFAULTS) for b in bigger] == [None] * len(bigger)
+    off = DEFAULTS.model_copy(update={"skip_plan_small_tasks": False})
+    assert plan_skip_note(small, off) is None

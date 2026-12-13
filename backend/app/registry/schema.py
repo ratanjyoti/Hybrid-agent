@@ -291,9 +291,11 @@ class RoutingDefaults(_Strict):
     advisor: bool = True  # escalation from the open executor: an advisor call and an open retry first
     # ADR 0028: a small task the open models cannot do (or reach) goes to the cheap executor before the frontier one
     cheap_executor: bool = True
-    cheap_max_files: int = Field(
-        default=3, ge=1
-    )  # a task is small up to this many files (and not hard or risky)
+    # A task is small up to this many files (and not hard, cross-module or risky).
+    cheap_max_files: int = Field(default=3, ge=1)
+    # ADR 0030: a small task (the same test as the cheap executor's) is one task: no planner run, whatever the
+    # intake said. Plan mode, chosen by the user, still plans.
+    skip_plan_small_tasks: bool = True
     logic_check: LogicCheckSettings = Field(default_factory=LogicCheckSettings)  # ADR 0016
 
 

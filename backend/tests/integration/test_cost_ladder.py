@@ -94,3 +94,17 @@ async def test_no_open_model_at_the_start_goes_to_the_cheap_model(
     esc = next(e.payload for e in events if e.type == "escalation")
     assert "no open model is reachable" in esc["reason"]
     assert "return a + b" in await _calc(stack, sid)
+
+
+async def test_a_small_task_runs_without_a_plan(stack: Stack) -> None:
+    """ADR 0030: the intake asked for a plan, but the task is small: no planner run, no plan to approve."""
+    from app.db.models import Plan
+
+    sid = await create_session(stack, "[fake:m30_small_noplan] make add() add")
+    await wait_db(lambda: _session_status(sid, "idle"), timeout=90)
+    task = await _task(sid)
+    assert task.status == "passed" and task.plan_id is None
+    assert await _db_rows(Plan, Plan.session_id == sid) == []
+    assert await _db_rows(Run, Run.session_id == sid, Run.role.in_(["planner", "planner_deep"])) == []
+    assert await _runs(task.id) == [("open_executor", "fake-open")]
+    assert "return a + b" in await _calc(stack, sid)

@@ -1,8 +1,9 @@
 # Scenario 5 (plan 14): intake says needs_plan; the planner proposes 3 tasks; after approval they run in order.
+# Six files: a small task (3 files or fewer) is never planned (ADR 0030).
 name: m7_plan
 roles:
   intake:
-    - json: { type: feature, needs_plan: true, risk_tags: [], est_files: 3, hard: false, summary: "Calculator improvements" }
+    - json: { type: feature, needs_plan: true, risk_tags: [], est_files: 6, hard: false, summary: "Calculator improvements" }
   planner:
     - say: "Reading the project first."
       tools: [ { name: list_dir, args: { path: "." } }, { name: read_file, args: { path: "calc.py" } } ]
