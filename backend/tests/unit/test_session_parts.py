@@ -24,6 +24,12 @@ def test_slash_modes_commands_and_mentions() -> None:
     assert parse("email me at a@b.com").mentions == []  # not a mention
     plain = parse("  fix the /ask handler ")
     assert plain.mode is None and plain.text == "fix the /ask handler"
+    # A newline or tab after the command (Shift+Enter in the composer) still ends it; the rest keeps its lines.
+    multi = parse("/plan\nadd login\nwith tests")
+    assert multi.mode == "plan" and multi.text == "add login\nwith tests"
+    assert parse("/test\textra").command == "test" and parse("/test\textra").text == "extra"
+    assert parse("/compact\n").command == "compact" and parse("/compact\n").text == ""
+    assert parse("").text == "" and parse("").mode is None
 
 
 def test_title_from() -> None:

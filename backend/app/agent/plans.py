@@ -12,6 +12,7 @@ from app.agent.schemas import PlanResult, PlanTask
 from app.db.models import Plan, Task
 
 MAX_TASKS = 30
+SKIPPED_SUMMARY = "Skipped by you"  # a plan task the user skipped after it failed (status cancelled)
 SPEC_EXCERPT = 1500
 PLAN_EXCERPT = 3000
 
@@ -22,8 +23,9 @@ def clean_tasks(tasks: list[PlanTask]) -> list[PlanTask]:
     seen: set[str] = set()
     for i, t in enumerate(tasks[:MAX_TASKS]):
         key = (t.id or f"t{i + 1}").strip()[:32] or f"t{i + 1}"
-        if key in seen:
-            key = f"t{i + 1}"
+        n = i + 1
+        while key in seen:  # ids ["t2", "t2"]: the second "t2" must not become "t2" again
+            key, n = f"t{n}", n + 1
         deps = [d for d in dict.fromkeys(t.depends_on) if d in seen]
         out.append(t.model_copy(update={"id": key, "depends_on": deps}))
         seen.add(key)

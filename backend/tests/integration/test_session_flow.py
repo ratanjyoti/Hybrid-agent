@@ -365,6 +365,26 @@ async def test_stop_within_two_seconds(stack: Stack) -> None:
     await wait_db(lambda: _session_status(sid, "idle"), timeout=30)
 
 
+async def test_resume_after_stop_continues_the_stopped_task(stack: Stack) -> None:
+    """Resume after a Stop goes on with the same task: no second intake, no second task."""
+    sid = await create_session(stack, "[fake:turn_resume] fix add()")
+    await read_sse(stack.http, sid, lambda e: e.event == "tool.started" and e.data["tool"] == "bash")
+    r = await stack.http.post(f"/api/v1/sessions/{sid}/stop")
+    assert r.json()["status"] == "stopping"
+    await wait_db(lambda: _session_status(sid, "stopped"), timeout=10)
+
+    r = await stack.http.post(f"/api/v1/sessions/{sid}/resume")
+    assert r.status_code == 202, r.text
+    await wait_db(lambda: _session_status(sid, "idle"), timeout=60)
+    async with get_sessionmaker()() as db:
+        tasks = list((await db.execute(select(Task).where(Task.session_id == sid))).scalars())
+        assert len(tasks) == 1 and tasks[0].status == "passed" and tasks[0].attempts == 2
+        runs = list((await db.execute(select(Run).where(Run.session_id == sid))).scalars())
+        kinds = sorted(r.kind for r in runs if r.kind in {"intake", "planner", "executor"})
+        assert kinds == ["executor", "executor", "intake"]  # one intake: the resume did not start over
+        assert sorted(r.outcome or "" for r in runs if r.kind == "executor") == ["cancelled", "finished"]
+
+
 async def _job_status(sid: str, status: str) -> bool:
     async with get_sessionmaker()() as db:
         return status in set((await db.execute(select(Job.status).where(Job.session_id == sid))).scalars())
@@ -407,17 +427,20 @@ async def test_worker_dies_mid_run_then_resume_completes(
         assert session is not None and session.status == "interrupted"
     assert await has_event(sid, "session.status", lambda p: p["status"] == "interrupted")
 
-    # Resume: a new job runs the turn again; the interrupted task is reused and finishes.
+    # Resume: a new job runs the turn again; the interrupted task is reused and finishes. Two Resume clicks at once
+    # (a double click, two tabs) start one turn: the other gets 409.
     stop = asyncio.Event()
     worker = asyncio.create_task(_worker_loop(stop))
     try:
-        r = await stack.http.post(f"/api/v1/sessions/{sid}/resume")
-        assert r.status_code == 202, r.text
+        replies = await asyncio.gather(*(stack.http.post(f"/api/v1/sessions/{sid}/resume") for _ in range(2)))
+        assert sorted(r.status_code for r in replies) == [202, 409], [r.text for r in replies]
         await wait_db(lambda: _session_status(sid, "idle"), timeout=60)
     finally:
         stop.set()
         await asyncio.wait_for(worker, 10)
     async with get_sessionmaker()() as db:
+        jobs = list((await db.execute(select(Job).where(Job.session_id == sid))).scalars())
+        assert len(jobs) == 2  # the crashed one and one resume
         tasks = list((await db.execute(select(Task).where(Task.session_id == sid))).scalars())
         assert len(tasks) == 1 and tasks[0].status == "passed" and tasks[0].attempts == 2
         outcomes = sorted(
@@ -530,6 +553,55 @@ async def test_invalid_intake_output_falls_back_to_a_feature(stack: Stack) -> No
         assert len(executor) >= 1  # the build went ahead (the verifier may escalate it)
 
 
+async def test_server_commands_test_review_compact(stack: Stack) -> None:
+    """`/test`, `/review` and `/compact` each do their own job (FR-S7): never an intake or an executor run."""
+    sid = await create_session(stack, "[fake:turn_ask] Explain the payment flow", mode="ask")
+    await wait_db(lambda: _session_status(sid, "idle"), timeout=30)
+
+    async def command(text: str) -> dict[str, Any]:
+        before = len(await events_of(sid))
+        r = await stack.http.post(f"/api/v1/sessions/{sid}/messages", json={"text": text})
+        assert r.status_code == 202, r.text
+        await wait_db(lambda: _session_status(sid, "idle"), timeout=60)
+        new = (await events_of(sid))[before:]
+        assert not [e for e in new if e.type in {"run.started", "routing.decision"}], (
+            text
+        )  # no intake, no executor
+        return next(e.payload for e in new if e.type == "session.summary")
+
+    # /test runs the project's checks with no model: calc.py's add() is wrong, so the test stage fails.
+    out = await command("/test")
+    assert "failed at the test stage" in out["text"] and "failed" in str(out["tests"])
+    stages = [e.payload for e in await events_of(sid) if e.type == "verification.completed"]
+    assert stages[-1]["stage"] == "test" and stages[-1]["status"] == "failed"
+
+    # /review: nothing changed yet; then a change is reviewed by the open reviewer.
+    assert (await command("/review"))["text"] == "There are no changes in this session to review."
+    container = await stack.manager.get_container(session_container_name(sid))
+    assert container is not None
+    await stack.manager.exec(
+        container, ["sh", "-c", "echo '# note' >> calc.py"], workdir=f"/workspace/.worktrees/{sid}"
+    )
+    text = (await command("/review [fake:turn_review] the new comment"))["text"]
+    assert text.startswith("The review found minor points.") and "[minor] calc.py:9 The new comment" in text
+    stages = [e.payload for e in await events_of(sid) if e.type == "verification.completed"]
+    assert stages[-1]["stage"] == "review" and stages[-1]["status"] == "passed"
+    async with get_sessionmaker()() as db:
+        reviews = list(
+            (
+                await db.execute(select(Run).where(Run.session_id == sid, Run.role == "reviewer_lite"))
+            ).scalars()
+        )
+        assert len(reviews) == 1 and reviews[0].model_id == "fake-open"
+
+    # /compact folds every earlier message into the session summary.
+    out = await command("/compact")
+    assert out["text"].startswith("Compacted ") and "earlier messages" in out["text"]
+    async with get_sessionmaker()() as db:
+        session = await db.get(SessionRow, sid)
+        assert session is not None and session.history_summary and session.history_summary_until is not None
+
+
 # ---------------------------------------------------------------------- endpoints without a worker run
 async def test_session_endpoints(stack: Stack) -> None:
     http = stack.http
@@ -553,8 +625,19 @@ async def test_session_endpoints(stack: Stack) -> None:
     )
     assert r.status_code == 422
 
-    # Idempotency: the same key gives the same message and job.
-    sid = await create_session(stack, "[fake:turn_ask] Explain the payment flow", mode="ask")
+    # Idempotency: the same key gives the same session (on create), the same message and job.
+    url, first = (
+        f"/api/v1/projects/{stack.project_id}/sessions",
+        {"text": "[fake:turn_ask] Explain the payment flow"},
+    )
+    c1 = await http.post(url, json={**first, "mode": "ask"}, headers={"Idempotency-Key": "new-1"})
+    c2 = await http.post(url, json={**first, "mode": "ask"}, headers={"Idempotency-Key": "new-1"})
+    assert c1.status_code == c2.status_code == 201, c2.text
+    assert (
+        c1.json()["session"]["id"] == c2.json()["session"]["id"]
+        and c1.json()["job_id"] == c2.json()["job_id"]
+    )
+    sid = c1.json()["session"]["id"]
     await wait_db(lambda: _session_status(sid, "idle"), timeout=30)
     body = {"text": "[fake:turn_ask] /ask and the tests?"}
     r1 = await http.post(f"/api/v1/sessions/{sid}/messages", json=body, headers={"Idempotency-Key": "k-1"})

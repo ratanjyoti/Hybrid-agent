@@ -470,3 +470,19 @@ def test_pinned_file_views_stay_within_the_budget() -> None:
     tool_idx = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
     pinned = pinned_file_views(messages, tool_idx, budget=2500)
     assert pinned == set(tool_idx[-2:])  # the two newest views fit, newest first
+
+
+def test_parts_of_a_read_cut_at_the_output_limit_both_stay_pinned() -> None:
+    """ADR 0026: a read that asked for lines 1-560 but showed 1-187 does not overlap the next part (188-374), so the
+    newer part does not push the older one out."""
+    first = "N" * 600 + "\n[lines 1-187 of 560; call read_file with offset=188 for more]"
+    second = "M" * 600 + "\n[lines 188-374 of 560; call read_file with offset=375 for more]"
+    messages = steps(
+        ("read_file", {"path": "number.py", "offset": 1, "limit": 560}, first),
+        ("read_file", {"path": "number.py", "offset": 188, "limit": 400}, second),
+        ("search", {"pattern": "x"}, LONG),
+        ("search", {"pattern": "y"}, LONG),
+        ("search", {"pattern": "z"}, LONG),
+    )
+    assert mask_old_results(messages, keep=3, file_budget=24_000) == 0
+    assert tool_contents(messages)[:2] == [first, second]

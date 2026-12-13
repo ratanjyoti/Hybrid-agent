@@ -12,6 +12,7 @@ from app.agent.context import PREFIX_PARTS
 from app.agent.prompts import system_prompt
 from app.llm.client import LlmRequest, LlmResult, ModelClient
 from app.llm.tokens import count_messages
+from app.sandbox.output import shown_lines
 
 KEEP_TAIL = 6
 TRANSCRIPT_MAX_CHARS = 120_000
@@ -122,8 +123,12 @@ def mask_stub(name: str, args: dict[str, Any], content: str) -> str:
     )
 
 
-def read_range(args: dict[str, Any]) -> tuple[int, int]:
-    """The lines a read_file call asked for (its defaults: offset 1, limit 400)."""
+def read_range(args: dict[str, Any], content: str | None = None) -> tuple[int, int]:
+    """The lines a read_file call showed: from its result's footer when the window was cut short (ADR 0026), else the
+    lines it asked for (its defaults: offset 1, limit 400)."""
+    shown = shown_lines(content) if content else None
+    if shown is not None:
+        return shown
     try:
         start = max(1, int(args.get("offset") or 1))
         limit = max(1, int(args.get("limit") or 400))
@@ -159,7 +164,7 @@ def pinned_file_views(messages: list[dict[str, Any]], tool_idx: list[int], budge
             or content.startswith(MASK_MARK)
         ):
             continue
-        start, end = read_range(args)
+        start, end = read_range(args, content)
         seen = views.setdefault(path, [])
         if any(s <= end and start <= e for s, e in seen):
             continue

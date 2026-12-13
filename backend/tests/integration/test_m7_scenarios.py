@@ -8,6 +8,7 @@ Run in the worker service: `docker compose run --rm worker pytest tests/integrat
 
 from __future__ import annotations
 
+import asyncio
 from decimal import Decimal
 from typing import Any
 
@@ -15,7 +16,7 @@ import pytest
 from sqlalchemy import select
 
 from app.core.settings import get_settings
-from app.db.models import Approval, Escalation, Plan, RoutingDecision, Run, Task, Verification
+from app.db.models import Approval, Escalation, Job, Plan, RoutingDecision, Run, Task, Verification
 from app.sandbox.manager import session_container_name
 from app.sandbox.workspace import worktree_path
 from tests.integration.test_session_flow import (  # noqa: F401 - `stack` is a fixture
@@ -153,6 +154,31 @@ async def test_plan_edit_and_reject(stack: Stack) -> None:
     assert r.status_code == 200 and r.json()["status"] == "rejected"
     await wait_db(lambda: _session_status(sid, "idle"), timeout=10)
     assert (await stack.http.get(f"/api/v1/sessions/{sid}/plan")).json()["status"] == "rejected"
+
+
+async def test_concurrent_plan_decisions_start_one_turn(stack: Stack) -> None:
+    """A double click (or two tabs) on Approve and Reject at once: one wins, the others get 409, one turn runs."""
+    sid = await create_session(stack, "[fake:m7_plan] improve the calculator")
+    await wait_db(lambda: _session_status(sid, "waiting_approval"), timeout=60)
+    plan = (await stack.http.get(f"/api/v1/sessions/{sid}/plan")).json()
+    url = f"/api/v1/plans/{plan['id']}"
+    replies = await asyncio.gather(
+        stack.http.post(f"{url}/approve", json={}),
+        stack.http.post(f"{url}/approve", json={}),
+        stack.http.post(f"{url}/reject", json={"feedback": ""}),
+    )
+    codes = sorted(r.status_code for r in replies)
+    assert codes.count(409) == 2 and codes[0] in {200, 202}, [r.text for r in replies]
+    assert all(
+        r.json()["error"]["code"] in {"plan_decided", "session_busy"} for r in replies if r.status_code == 409
+    )
+    await wait_db(lambda: _session_status(sid, "idle"), timeout=120)
+    jobs = await _db_rows(Job, Job.session_id == sid, Job.kind == "run_session_turn")
+    tasks = await _db_rows(Task, Task.plan_id == plan["id"])
+    if codes[0] == 202:  # approve won: one plan turn, the three tasks once
+        assert len(jobs) == 2 and len(tasks) == 3
+    else:  # reject won: no plan turn, no tasks
+        assert len(jobs) == 1 and tasks == []
 
 
 async def test_scenario_6_plan_conflict_replans(stack: Stack) -> None:

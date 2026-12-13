@@ -360,9 +360,15 @@ class LogicChecker:
             # Cases the checker found earlier run again first: deterministic, no model call.
             await self.verifier.started(task_id, run_id, "logic")
             again = await self._run_cases([c.test for c in state.confirmed])
-            still = [c for c in again if c.status != "passed"]
+            # Only a case that ran and failed is evidence; one that no longer runs (a renamed function, a timeout)
+            # proves nothing either way (classify_run), and must not keep the task failing on the same signature.
+            still = [c for c in again if c.status == "failed"]
             if still:
                 return await self._violation(task_id, run_id, state, still, started, rerun=True)
+            if any(c.status == "error" for c in again):
+                return await self._insufficient(
+                    task_id, run_id, started, "the cases it found earlier no longer run", state.contract
+                )
             if state.hunts >= self.settings.max_hunts:
                 excerpt = f"The {len(again)} case(s) the logic check found earlier now pass."
                 stage = StageResult("logic", "passed", "logic check (earlier cases)", excerpt)

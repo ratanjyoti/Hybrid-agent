@@ -48,8 +48,17 @@ from app.events.writer import Coalescer, EventSink, split_utf8
 from app.llm.client import ToolCall
 from app.sandbox.detect import VerifyConfig
 from app.sandbox.manager import ExecResult, SandboxError, SandboxManager
-from app.sandbox.output import clean_command_output, shape_command_output, truncate_for_model
+from app.sandbox.output import (
+    CUT_LINE_MARKER,
+    clean_command_output,
+    cut_read_window,
+    read_footer,
+    shape_command_output,
+    truncate_for_model,
+)
 from app.sandbox.policy import classify
+from app.sandbox.secret_files import SECRET_GLOBS as SECRET_GLOBS  # re-exported (taskpack)
+from app.sandbox.secret_files import SECRET_PATHSPECS, is_secret
 
 log = get_logger(__name__)
 
@@ -59,16 +68,10 @@ TEST_EXCERPT_CHARS = 6000
 REPOMAP = "/opt/agent-tools/repomap.py"
 TESTREPORT = "/opt/agent-tools/testreport.py"
 JUNIT = "/tmp/ca-junit.xml"  # noqa: S108 - inside the sandbox (tmpfs)
-SECRET_GLOBS = ("!.env", "!.env.*", "!*.pem", "!id_rsa*", "!*.key")
-SECRET_PATHSPECS = (
-    ":!:.env",
-    ":!:*/.env",
-    ":!:.env.*",
-    ":!:*/.env.*",
-    ":!:*.pem",
-    ":!:id_rsa*",
-    ":!:*/id_rsa*",
-    ":!:*.key",
+CUT_LINE_ERROR = (
+    "the new text contains the marker read_file puts at the end of a line it cut ([... N more characters on this "
+    "line]). Writing it would lose the rest of that line. Edit around the cut line with str_replace, or change it "
+    "with bash (sed, python)."
 )
 
 ApprovalHook = Callable[[str, dict[str, Any]], Awaitable[bool]]
@@ -538,10 +541,16 @@ class ToolRuntime:
     def _mark_files_changed(self) -> None:
         self._state = None
 
+    def _remember_hash(self, asked: str, rep: dict[str, Any]) -> None:
+        """Record a file's hash under the path the model gave and under the real path the sandbox answered with. They
+        differ for a symlink (CLAUDE.md -> AGENTS.md), and an edit looks the hash up by the path the model gives."""
+        self.read_hashes[str(rep["path"])] = self.read_hashes[asked] = str(rep["sha256"])
+
     async def preload(self, path: str, limit: int) -> dict[str, Any]:
         """Read the head of a file for the task pack (ADR 0013) and record it as read, like `read_file` does."""
-        rep = await self._fileops({"op": "read", "path": self._rel(path), "offset": 1, "limit": limit})
-        self.read_hashes[str(rep["path"])] = str(rep["sha256"])
+        rel = self._rel(path)
+        rep = await self._fileops({"op": "read", "path": rel, "offset": 1, "limit": limit})
+        self._remember_hash(rel, rep)
         return rep
 
     # -------------------------------------------------------------- tools
@@ -550,7 +559,7 @@ class ToolRuntime:
             {"op": "read", "path": self._rel(a.path), "offset": a.offset, "limit": a.limit}
         )
         path = str(rep["path"])
-        self.read_hashes[path] = str(rep["sha256"])
+        self._remember_hash(self._rel(a.path), rep)
         if rep.get("binary"):
             return ToolResult(
                 call.id, call.name, call.args, "ok", str(rep["content"]), summary=f"{path} (binary)"
@@ -564,24 +573,28 @@ class ToolRuntime:
         content = str(rep["content"])
         if start > total:
             content = f"{path} has {total} lines; offset {start} is past the end."
-        elif rep.get("truncated"):
-            content += f"\n[lines {start}-{end} of {total}; call read_file with offset={end + 1} for more]"
+        else:
+            content, end = cut_read_window(content, start, end)
+            if end < total:
+                content += read_footer(start, end, total)
         return ToolResult(
             call.id,
             call.name,
             call.args,
             "ok",
-            truncate_for_model(content),
+            content,
             summary=f"{path}: lines {start}-{end}",
         )
 
     async def _t_write_file(self, call: ToolCall, a: WriteFileArgs) -> ToolResult:
         rel = self._rel(a.path)
+        if CUT_LINE_MARKER.search(a.content):
+            raise ToolError("cut_line", CUT_LINE_ERROR)
         rep = await self._fileops(
             {"op": "write", "path": rel, "content": a.content, "expected_sha256": self.read_hashes.get(rel)}
         )
         path = str(rep["path"])
-        self.read_hashes[path] = str(rep["sha256"])
+        self._remember_hash(rel, rep)
         self._mark_files_changed()
         created = bool(rep.get("created"))
         adds, dels = int(rep.get("additions", 0)), int(rep.get("deletions", 0))
@@ -602,6 +615,8 @@ class ToolRuntime:
 
     async def _t_str_replace(self, call: ToolCall, a: StrReplaceArgs) -> ToolResult:
         rel = self._rel(a.path)
+        if len(CUT_LINE_MARKER.findall(a.new_str)) > len(CUT_LINE_MARKER.findall(a.old_str)):
+            raise ToolError("cut_line", CUT_LINE_ERROR)
         rep = await self._fileops(
             {
                 "op": "str_replace",
@@ -613,7 +628,7 @@ class ToolRuntime:
             }
         )
         path = str(rep["path"])
-        self.read_hashes[path] = str(rep["sha256"])
+        self._remember_hash(rel, rep)
         self._mark_files_changed()
         adds, dels = int(rep.get("additions", 0)), int(rep.get("deletions", 0))
         line = f"Edited {path} (+{adds} -{dels})"
@@ -648,7 +663,16 @@ class ToolRuntime:
         if not self.ctx.allow_secrets:
             for g in SECRET_GLOBS:
                 cmd += ["--glob", g]
-        cmd += ["--", a.pattern, self._rel(a.path)]
+        rel = self._rel(a.path)
+        if rel != ".":
+            # ripgrep searches a file named on its command line whatever the globs say, and follows a symlink given
+            # there: check the path, and where it leads, like read_file does (fileops refuses one that leaves).
+            if not self.ctx.allow_secrets and is_secret(rel):
+                raise ToolError("secret_file", f"{rel} looks like a secret file and is not searched")
+            st = await self._fileops({"op": "stat", "path": rel})
+            if not self.ctx.allow_secrets and st.get("exists") and is_secret(str(st.get("path", ""))):
+                raise ToolError("secret_file", f"{rel} leads to a secret file and is not searched")
+        cmd += ["--", a.pattern, rel]
         res = await self.ctx.manager.exec(self.ctx.container, cmd, workdir=self.ctx.root, timeout_s=60)
         if res.exit_code == 1:
             return ToolResult(call.id, call.name, call.args, "ok", "No matches.", summary="0 matches")

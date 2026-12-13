@@ -1,0 +1,8 @@
+# /review (ADR 0027): the open reviewer (reviewer_lite, scripted as reviewer) reads the session's changes.
+name: turn_review
+roles:
+  reviewer:
+    - json:
+        verdict: approve
+        issues:
+          - { severity: minor, file: calc.py, line: 9, message: "The new comment says nothing" }

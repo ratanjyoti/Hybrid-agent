@@ -17,7 +17,7 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import Any, Protocol
 
-from app.agent.compaction import MASK_FILE_KEEP_CHARS, compact, mask_old_results
+from app.agent.compaction import MASK_FILE_KEEP_CHARS, compact, mask_old_results, read_range
 from app.agent.context import with_rolling_cache
 from app.agent.loopdetect import LoopDetector
 from app.agent.schemas import FinishArgs
@@ -299,8 +299,11 @@ async def executor_loop(state: RunState, deps: LoopDeps) -> Outcome:
             if exc.code == "context_too_long" and not state.compacted:
                 try:
                     await cancellable(_compact(state, deps), deps.cancel)
-                except (RunCancelled, LlmError):
+                except RunCancelled:  # a Stop during this compaction is a Stop, not a context problem (E6)
+                    return Outcome(OutcomeKind.CANCELLED, reason="stopped by the user")
+                except LlmError:
                     return Outcome(OutcomeKind.CONTEXT, reason=exc.message)
+                detector.forget_all()  # as after the planned compaction above
                 continue
             if exc.code == "context_too_long":
                 return Outcome(OutcomeKind.CONTEXT, reason=exc.message)
@@ -377,6 +380,13 @@ async def executor_loop(state: RunState, deps: LoopDeps) -> Outcome:
                     OutcomeKind.TOOL_ERRORS, reason=f"{n_parse} tool calls with invalid JSON arguments"
                 )
 
-        reason = detector.observe([(c.name, c.args or {}) for c in result.tool_calls], progressed)
+        # A read cut short at the output limit only showed part of what it asked for (ADR 0026): reading on from
+        # there is not a re-read.
+        reads = [
+            (str((r.args or {}).get("path") or ""), *read_range(r.args or {}, r.content))
+            for r in results
+            if r.name == "read_file" and r.status == "ok"
+        ]
+        reason = detector.observe([(c.name, c.args or {}) for c in result.tool_calls], progressed, reads)
         if reason is not None:
             return Outcome(OutcomeKind.LOOP, reason=reason)

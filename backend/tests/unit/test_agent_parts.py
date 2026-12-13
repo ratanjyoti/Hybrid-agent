@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 from pathlib import Path
 
@@ -36,6 +37,8 @@ from app.llm.fake import FakeModel
 from app.registry.registry import Registry
 from app.registry.schema import load_registry_file
 from app.sandbox.detect import VerifyConfig
+from app.sandbox.manager import ExecResult
+from app.sandbox.output import READ_MAX_CHARS, read_footer, shown_lines
 
 BACKEND = Path(__file__).resolve().parents[2]
 FILE = load_registry_file(BACKEND / "config" / "models.yaml")
@@ -230,6 +233,25 @@ async def test_coalescer_flushes_by_size_and_time() -> None:
     assert len(out) == 3
 
 
+async def test_coalescer_flush_during_a_timer_emit_loses_nothing() -> None:
+    """QA 2026-12-13: a command that ended while the timer's emit (database + Redis) was in flight cancelled that
+    emit, and its text, already taken from the buffer, was never stored."""
+    out: list[str] = []
+    emitting = asyncio.Event()
+
+    async def slow_sink(text: str) -> None:
+        emitting.set()
+        await asyncio.sleep(0.05)  # the database write
+        out.append(text)
+
+    c = Coalescer(slow_sink, interval_s=0.01, max_chars=1000)
+    await c.add("first ")
+    await emitting.wait()  # the timer is now inside the emit
+    await c.add("second")
+    await c.flush()  # the command ended
+    assert out == ["first ", "second"]
+
+
 def test_split_utf8_keeps_characters_whole() -> None:
     text = "é" * 3000  # 2 bytes each
     parts = split_utf8(text, 4096)
@@ -386,6 +408,76 @@ def test_loop_detector_lets_a_long_file_be_read_in_parts() -> None:
         )
 
 
+def test_loop_detector_counts_the_lines_a_cut_read_showed() -> None:
+    """ADR 0026: a read cut at the output limit showed fewer lines than it asked for. Reading on from the offset its
+    note names is new information; reading lines it did show is still a re-read."""
+    d = LoopDetector(reread_threshold=2)
+    parts = [(1, 560, 1, 187), (188, 400, 188, 374), (375, 400, 375, 560)]
+    for offset, limit, first, last in parts:
+        call = ("read_file", {"path": "n.py", "offset": offset, "limit": limit})
+        assert d.observe([call], False, [("n.py", first, last)]) is None
+    again = ("read_file", {"path": "n.py", "offset": 100, "limit": 50})
+    assert d.observe([again], False, [("n.py", 100, 149)]) is None  # one re-read
+    again2 = ("read_file", {"path": "n.py", "offset": 1, "limit": 40})
+    assert d.observe([again2], False, [("n.py", 1, 40)]) == "n.py was read 3 times and nothing changed"
+
+
+def _numbered(start: int, end: int, width: int = 60) -> str:
+    return "\n".join(f"{n}\t" + "x" * width for n in range(start, end + 1))
+
+
+async def test_read_file_cuts_a_long_window_at_a_whole_line() -> None:
+    """Live 2026-12-12: a 560-line read lost its middle to the 2,000 + 8,000 character cut, so MiniMax read number.py
+    12 times in one run looking for lines it was never shown (ADR 0026)."""
+    rt = _runtime()
+    total = 560
+
+    async def fileops(req: dict[str, object]) -> dict[str, object]:
+        start = int(str(req["offset"]))
+        end = min(total, start + int(str(req["limit"])) - 1)
+        return {
+            "path": req["path"],
+            "sha256": "h",
+            "total_lines": total,
+            "offset": start,
+            "end": end,
+            "truncated": end < total,
+            "content": _numbered(start, end),
+        }
+
+    rt._fileops = fileops  # type: ignore[method-assign]
+    call = ToolCall("c1", "read_file", "{}", {"path": "n.py", "offset": 1, "limit": 560})
+    (first,) = await rt.execute([call], step=1)
+    assert first.status == "ok" and "omitted" not in first.content
+    shown = shown_lines(first.content)
+    assert shown is not None and shown[0] == 1
+    last = shown[1]
+    body, note = first.content.rsplit("\n", 1)
+    assert len(body) <= READ_MAX_CHARS and 150 < last < total
+    assert body.splitlines()[-1] == f"{last}\t" + "x" * 60  # whole lines only, no hole in the middle
+    assert [int(line.split("\t")[0]) for line in body.splitlines()] == list(range(1, last + 1))
+    assert note == f"[lines 1-{last} of {total}; call read_file with offset={last + 1} for more]"
+    assert first.summary == f"n.py: lines 1-{last}"
+    assert rt.read_hashes["n.py"] == "h"  # still counts as read for a later edit
+
+    # Reading on from the named offset reaches the end; the last part has no note.
+    shown_parts = [(1, last)]
+    offset = last + 1
+    while offset <= total:
+        nxt = ToolCall("c2", "read_file", "{}", {"path": "n.py", "offset": offset, "limit": 400})
+        (part,) = await rt.execute([nxt], step=2)
+        rng = shown_lines(part.content) or (offset, total)
+        shown_parts.append(rng)
+        offset = rng[1] + 1
+    assert shown_parts[-1][1] == total and "[lines" not in part.content
+    assert all(b[0] == a[1] + 1 for a, b in itertools.pairwise(shown_parts))
+
+    # A short window is returned as it is, with the usual note when the file goes on.
+    short = ToolCall("c3", "read_file", "{}", {"path": "n.py", "offset": 1, "limit": 20})
+    (small,) = await rt.execute([short], step=3)
+    assert small.content == _numbered(1, 20) + read_footer(1, 20, total)
+
+
 def test_loop_detector_rereads_reset_on_progress_and_compaction_not_on_masking() -> None:
     d = LoopDetector(reread_threshold=2)
     read = ("read_file", {"path": "a.py"})
@@ -398,3 +490,108 @@ def test_loop_detector_rereads_reset_on_progress_and_compaction_not_on_masking()
     assert d.observe([read], progressed=False) == "a.py was read 3 times and nothing changed"
     d.forget_all()  # compaction summarised everything: reading again is fine
     assert d.observe([read], progressed=False) is None
+
+
+async def test_a_symlinked_file_can_be_edited_after_reading_it() -> None:
+    """CLAUDE.md -> AGENTS.md: the sandbox answers with the real path, the model edits by the name it used. The edit
+    found no recorded read ("not_read"), the model read the file again, and looped."""
+    rt = _runtime()
+    sent: list[dict[str, object]] = []
+    hashes = iter(["h1", "h2", "h3", "h4"])
+
+    async def fileops(req: dict[str, object]) -> dict[str, object]:
+        sent.append(req)
+        rep: dict[str, object] = {"path": "AGENTS.md", "sha256": next(hashes)}
+        if req["op"] == "read":
+            rep |= {"total_lines": 1, "offset": 1, "end": 1, "content": "1\t# Rules"}
+        return rep
+
+    rt._fileops = fileops  # type: ignore[method-assign]
+    read = ToolCall("c1", "read_file", "{}", {"path": "CLAUDE.md"})
+    edit = ToolCall("c2", "str_replace", "{}", {"path": "CLAUDE.md", "old_str": "Rules", "new_str": "R"})
+    again = ToolCall("c3", "str_replace", "{}", {"path": "CLAUDE.md", "old_str": "R", "new_str": "Rules"})
+    write = ToolCall("c4", "write_file", "{}", {"path": "./CLAUDE.md", "content": "# New\n"})
+    results = await rt.execute([read, edit, again, write], step=1)
+    assert [r.status for r in results] == ["ok"] * 4, [r.content for r in results]
+    sent_hashes = [r.get("expected_sha256") for r in sent[1:]]
+    assert sent_hashes == ["h1", "h2", "h3"]  # each edit sends the latest hash
+    assert rt.read_hashes == {"CLAUDE.md": "h4", "AGENTS.md": "h4"}
+
+    rt2 = _runtime()
+    rt2._fileops = fileops  # type: ignore[method-assign]
+    hashes = iter(["p1"])
+    await rt2.preload("CLAUDE.md", 50)  # the task pack's head start counts as a read too
+    assert rt2.read_hashes == {"CLAUDE.md": "p1", "AGENTS.md": "p1"}
+
+
+async def test_edits_refuse_the_marker_of_a_cut_line() -> None:
+    """read_file shows at most 2,000 characters of a line and marks the cut. Writing the marked line back would
+    silently drop the rest of it, so write_file and str_replace refuse new text that carries the marker."""
+    rt = _runtime()
+    sent: list[dict[str, object]] = []
+
+    async def fileops(req: dict[str, object]) -> dict[str, object]:
+        sent.append(req)
+        return {"path": req["path"], "sha256": "h"}
+
+    rt._fileops = fileops  # type: ignore[method-assign]
+    cut = "x" * 2000 + " [... 3000 more characters on this line]"
+    calls = [
+        ToolCall("c1", "write_file", "{}", {"path": "a.txt", "content": f"line 1\n{cut}\n"}),
+        ToolCall(
+            "c2", "str_replace", "{}", {"path": "a.txt", "old_str": "line 1", "new_str": f"{cut}\nline 1"}
+        ),
+        # The marker on both sides (the model copied the cut line into old_str too): the sandbox decides (no match).
+        ToolCall("c3", "str_replace", "{}", {"path": "a.txt", "old_str": cut, "new_str": cut + "!"}),
+        ToolCall(
+            "c4", "write_file", "{}", {"path": "b.txt", "content": "[... more characters on this line]"}
+        ),
+    ]
+    results = await rt.execute(calls, step=1)
+    assert [r.status for r in results] == ["error", "error", "ok", "ok"]
+    assert all("Error (cut_line)" in r.content for r in results[:2])
+    assert [r["path"] for r in sent] == ["a.txt", "b.txt"]
+
+
+class _SearchManager:
+    def __init__(self) -> None:
+        self.commands: list[list[str]] = []
+
+    async def exec(self, _container: object, cmd: list[str], **_: object) -> ExecResult:
+        self.commands.append(cmd)
+        return ExecResult(0, f"{cmd[-1]}:1:SECRET=x\n")
+
+
+async def test_search_refuses_a_secret_file_named_as_its_path() -> None:
+    """ripgrep ignores --glob for a file named on its command line, so `search(".", path=".env")` printed the file.
+    The ask and planner roles have no bash: this was their way to read secrets."""
+    rt = _runtime()
+    mgr = _SearchManager()
+    rt.ctx.manager = mgr  # type: ignore[assignment]
+    stats: list[str] = []
+
+    async def fileops(req: dict[str, object]) -> dict[str, object]:
+        stats.append(str(req["path"]))
+        real = {"notes.txt": ".env", "src": "src", "conf/key.txt": "conf/server.key", ".env": ".env"}[
+            str(req["path"])
+        ]
+        return {"exists": True, "path": real, "type": "dir" if real == "src" else "file"}
+
+    rt._fileops = fileops  # type: ignore[method-assign]
+
+    def search(path: str) -> ToolCall:
+        return ToolCall("c", "search", "{}", {"pattern": ".", "path": path})
+
+    paths = (".env", "sub/.env.local", "notes.txt", "conf/key.txt")
+    results = await rt.execute([search(p) for p in paths], 1)
+    assert all(r.status == "error" and "secret_file" in r.content for r in results), results
+    assert mgr.commands == [] and sorted(stats) == ["conf/key.txt", "notes.txt"]  # symlinks: where they lead
+
+    (ok,) = await rt.execute([search("src")], 2)
+    (whole,) = await rt.execute([search(".")], 3)
+    assert ok.status == whole.status == "ok" and stats[-1] == "src" and len(stats) == 3  # "." needs no check
+    assert [c[-1] for c in mgr.commands] == ["src", "."] and "!.env" in mgr.commands[0]
+
+    rt.ctx.allow_secrets = True  # the user allowed secret files for this session
+    (allowed,) = await rt.execute([search(".env")], 4)
+    assert allowed.status == "ok" and mgr.commands[-1][-1] == ".env"

@@ -50,15 +50,21 @@ class LoopDetector:
         self.ranges.clear()
         self.rereads.clear()
 
-    def _reread(self, calls: list[tuple[str, dict[str, Any]]]) -> str | None:
+    def _reread(
+        self, calls: list[tuple[str, dict[str, Any]]], reads: list[tuple[str, int, int]] | None
+    ) -> str | None:
         """Count reads of lines already read since the last change. Masking does not reset this (unlike the repeat
         count): the newest view of each file stays visible (ADR 0025), so reading the same lines again and again is a
-        loop."""
-        for name, args in calls:
-            path = str(args.get("path") or "")
-            if name != "read_file" or not path:
+        loop. `reads` are the (path, first, last) lines each read showed (ADR 0026); without it, the lines asked for."""
+        if reads is None:
+            reads = [
+                (str(args.get("path") or ""), *read_range(args))
+                for name, args in calls
+                if name == "read_file"
+            ]
+        for path, start, end in reads:
+            if not path:
                 continue
-            start, end = read_range(args)
             seen = self.ranges.setdefault(path, [])
             if any(s <= end and start <= e for s, e in seen):
                 self.rereads[path] += 1
@@ -67,7 +73,12 @@ class LoopDetector:
             seen.append((start, end))
         return None
 
-    def observe(self, calls: list[tuple[str, dict[str, Any]]], progressed: bool) -> str | None:
+    def observe(
+        self,
+        calls: list[tuple[str, dict[str, Any]]],
+        progressed: bool,
+        reads: list[tuple[str, int, int]] | None = None,
+    ) -> str | None:
         """Record one step's tool calls. Returns the reason when a loop is detected."""
         keys = [call_key(n, a) for n, a in calls if n not in IGNORED]
         new_info = any(k not in self.seen for k in keys)
@@ -77,7 +88,7 @@ class LoopDetector:
             self.ranges.clear()
             self.rereads.clear()
         self.counts.update(keys)
-        reread = self._reread(calls)
+        reread = self._reread(calls, reads)
         for k in keys:
             if self.counts[k] >= self.repeat_threshold:
                 name = k.split(":", 1)[0]

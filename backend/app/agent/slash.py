@@ -27,7 +27,8 @@ def parse(text: str) -> ParsedMessage:
     raw = text.strip()
     mode: str | None = None
     command: str | None = None
-    head, _, rest = raw.partition(" ")
+    # Any whitespace ends the command, as in the web app: "/plan" then Shift+Enter is still a plan request.
+    head, rest = [*raw.split(maxsplit=1), "", ""][:2]
     word = head.lower()
     if word in MODE_COMMANDS:
         mode, raw = MODE_COMMANDS[word], rest.strip()

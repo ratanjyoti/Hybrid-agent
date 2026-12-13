@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -68,7 +69,7 @@ from app.core.logging import get_logger
 from app.db.models import Escalation, RoutingDecision, Task, Verification
 from app.llm.client import LlmError
 from app.registry.registry import NoModelAvailable
-from app.router.engine import RouteDecision, TaskFeatures
+from app.router.engine import RouteDecision, TaskFeatures, effective_policy
 from app.sandbox.workspace import Workspace
 
 if TYPE_CHECKING:
@@ -157,11 +158,17 @@ class TaskRunner:
             verifier=self.verifier,
             utility_call=turn.utility_call,
         )
+        self.open_run: ActiveRun | None = None  # the task's run that is not closed yet (run_task)
+        self.task_clock = time.monotonic()  # when run_task started the task in this turn
 
     # ------------------------------------------------------------------ routing
     async def route_features(self, task: Task) -> TaskFeatures:
+        profile = self.deps.client.registry.active_profile(self.turn.profile)
         return features_of(
-            task, self.turn.mode, self.turn.policy, list(self.turn.settings.get("languages") or [])
+            task,
+            self.turn.mode,
+            effective_policy(self.turn.policy, profile),
+            list(self.turn.settings.get("languages") or []),
         )
 
     async def last_failure(self, task: Task) -> StageResult | None:
@@ -276,6 +283,43 @@ class TaskRunner:
         handoff: Handoff | None = None,
         trigger: str | None = None,
     ) -> TaskOutcome:
+        """Run the task to its end. A Stop or an error outside the executor loop (a check, the review, a replan)
+        closes the open run and the task before it goes up: they no longer stay "running" in the transcript.
+        A worker shutdown (CancelledError) leaves them open on purpose: Resume continues them."""
+        self.open_run = None
+        self.task_clock = (
+            time.monotonic()
+        )  # the time limit counts this turn's work, not a Retry's earlier one
+        try:
+            return await self._run_task(
+                task, decision, plan_excerpt=plan_excerpt, handoff=handoff, trigger=trigger
+            )
+        except Exception as exc:
+            stopped = isinstance(exc, RunCancelled)
+            if stopped:
+                outcome = Outcome(OutcomeKind.CANCELLED)
+            else:
+                reason = f"internal error: {type(exc).__name__}"
+                outcome = Outcome(OutcomeKind.ERROR, reason=reason, error_code="internal")
+            try:
+                if self.open_run is not None:
+                    await self.open_run.close(outcome)
+                await self.set_task(
+                    task, status="cancelled" if stopped else "failed", ended_at=datetime.now(UTC)
+                )
+            except Exception:
+                log.warning("task.close_failed", task_id=task.id)
+            raise
+
+    async def _run_task(
+        self,
+        task: Task,
+        decision: RouteDecision,
+        *,
+        plan_excerpt: str = "",
+        handoff: Handoff | None = None,
+        trigger: str | None = None,
+    ) -> TaskOutcome:
         history = TaskHistory()
         seen: set[str] = set()
         failures = FailureLog()
@@ -336,6 +380,7 @@ class TaskRunner:
             if isinstance(active, RunReport):
                 task = await self.set_task(task, status="failed", ended_at=datetime.now(UTC))
                 return TaskOutcome("failed", active.outcome, reason=active.outcome.reason or "", tried=tried)
+            self.open_run = active
             history.roles.append(role)
             if pending is not None:
                 await self.record_escalation(
@@ -620,8 +665,9 @@ class TaskRunner:
             diff = ""
         attempt = snapshot(report, diff)
         delta = compare(failures.attempts, attempt)
-        started = task.started_at
-        elapsed = (datetime.now(UTC) - started).total_seconds() if started is not None else 0.0
+        # From this turn's start of the task: task.started_at is the first attempt's, so after a Retry or Resume (an
+        # hour later, say) the 30-minute limit fired at the first failed check.
+        elapsed = time.monotonic() - self.task_clock
         facts = FailureFacts(
             attempt=attempt,
             delta=delta,

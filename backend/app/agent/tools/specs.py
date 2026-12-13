@@ -115,8 +115,9 @@ DESCRIPTIONS = {
     "git_diff": "Show the diff of the worktree against the last checkpoint (staged=true: only staged changes).",
     "list_dir": "List files and folders (ignored files excluded) up to `depth` levels, max 500 entries.",
     "read_file": (
-        "Read a text file. Returns numbered lines from `offset` (1-based), up to `limit` lines. You must read a file "
-        "before you edit or replace it."
+        "Read a text file. Returns numbered lines from `offset` (1-based), up to `limit` lines. A long window ends at "
+        "a whole line with a note naming the lines shown and the offset to read next; read on from there instead of "
+        "reading the same lines again. You must read a file before you edit or replace it."
     ),
     "repo_map": "Summarise code symbols (classes, functions, methods) per file, most relevant files first.",
     "run_tests": (
