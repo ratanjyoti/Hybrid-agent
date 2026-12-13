@@ -26,11 +26,19 @@ ALLOW = Decision("allow")
 
 _SEGMENT_SPLIT = re.compile(r"\|\||&&|;|\||&|\n|\$\(|`|\(|\)")
 _FORK_BOMB = re.compile(r":\s*\(\s*\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:")
+_SHELL = r"(?:ba|z|da|k)?sh\b"
 _PIPE_TO_SHELL = re.compile(
-    r"\b(curl|wget)\b[^|]*\|\s*(sudo\s+)?(ba|z|da|k)?sh\b|\b(ba|z)?sh\s+(-c\s+)?[\"']?\$\(\s*(curl|wget)\b"
+    # curl ... | sh, | /bin/bash, | sudo bash, | env bash (also after another pipe: curl ... | tee x | sh)
+    rf"\b(?:curl|wget)\b[^\n;&]*\|\s*(?:sudo\s+(?:-\S+\s+)*)?(?:env\s+)?(?:\S*/)?{_SHELL}"
+    # sh -c "$(curl ...)", eval "$(curl ...)", source "$(curl ...)"
+    rf"|\b(?:{_SHELL}|eval|source)\s+(?:-c\s+)?[\"']?\$\(\s*(?:curl|wget)\b"
+    # bash <(curl ...), source <(curl ...), . <(curl ...)
+    rf"|(?:\b{_SHELL}|\bsource|(?:^|\s)\.)\s+<\(\s*(?:curl|wget)\b"
 )
 _WRITE_REDIRECT = re.compile(r"(?:>>?|\btee\s+(?:-a\s+)?)\s*[\"']?(/(?:etc|usr)(?:/|\b)[^\s\"']*)")
 _SYSTEM_PREFIXES = ("/etc", "/usr")
+# Shell words that can start a segment before the command itself: `if x; then git push; fi`, `do sudo ...; done`
+_KEYWORDS = {"if", "then", "else", "elif", "do", "while", "until", "!", "{"}
 
 
 def _tokens(segment: str) -> list[str]:
@@ -41,14 +49,15 @@ def _tokens(segment: str) -> list[str]:
 
 
 def _strip_env_and_wrappers(tokens: list[str]) -> list[str]:
-    """Drop leading VAR=value assignments and harmless wrappers (env, nohup, time, nice, timeout N)."""
+    """Drop leading VAR=value assignments, shell keywords (if, then, do, ...) and harmless wrappers (env, nohup,
+    time, nice, timeout N)."""
     i = 0
     while i < len(tokens):
         t = tokens[i]
         if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", t):
             i += 1
             continue
-        if t in {"env", "nohup", "time", "nice", "command", "exec", "xargs"}:
+        if t in _KEYWORDS or t in {"env", "nohup", "time", "nice", "command", "exec", "xargs"}:
             i += 1
             continue
         if t == "timeout":
@@ -63,16 +72,34 @@ def _is_system_path(path: str) -> bool:
     return any(norm == p or norm.startswith(p + "/") for p in _SYSTEM_PREFIXES)
 
 
-def _outside_worktree(path: str, worktree: str) -> bool:
-    if path in {"", "."}:
-        return False
+def _outside_worktree(path: str, worktree: str, cwd: str | None) -> bool:
+    """Whether `path`, relative to `cwd` (the folder the command runs in), is outside the worktree. `cwd` is None
+    after a `cd` the policy cannot follow: a relative path then counts as outside."""
     if path.startswith("~") or path.startswith("$HOME"):
         return True
     base = posixpath.normpath(worktree)
-    full = posixpath.normpath(path if path.startswith("/") else posixpath.join(base, path))
+    if not path.startswith("/"):
+        if cwd is None:
+            return True
+        path = posixpath.join(cwd, path)
+    full = posixpath.normpath(path)
     if "*" in path and full.rstrip("/*") == base:
         return False
     return not (full == base or full.startswith(base + "/")) or full == "/"
+
+
+def _after_cd(tokens: list[str], cwd: str | None) -> str | None:
+    """The folder the shell is in after this segment: changed by `cd` and `pushd`; None when the policy cannot tell
+    (`cd` alone, `cd -`, `cd ~`, `cd "$X"`, `popd`)."""
+    toks = _strip_env_and_wrappers(tokens)
+    if not toks or toks[0] not in {"cd", "pushd", "popd"}:
+        return cwd
+    args = [a for a in toks[1:] if a == "-" or not a.startswith("-")]
+    if toks[0] == "popd" or not args or args[0] == "-" or args[0].startswith(("~", "$", "+")):
+        return None
+    if args[0].startswith("/"):
+        return posixpath.normpath(args[0])
+    return posixpath.normpath(posixpath.join(cwd, args[0])) if cwd is not None else None
 
 
 _GIT_OPTS_WITH_VALUE = {"-c", "-C", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"}
@@ -93,7 +120,7 @@ def _git_subcommand(args: list[str]) -> list[str]:
     return [a for a in args[i:] if not a.startswith("-")]
 
 
-def _check_segment(tokens: list[str], worktree: str) -> Decision:
+def _check_segment(tokens: list[str], worktree: str, cwd: str | None) -> Decision:
     toks = _strip_env_and_wrappers(tokens)
     if not toks:
         return ALLOW
@@ -132,6 +159,8 @@ def _check_segment(tokens: list[str], worktree: str) -> Decision:
             targets = [a.split("=", 1)[1] for a in args if a.startswith("of=")]
         if prog == "sed" and not any(a.startswith("-i") for a in args):
             targets = []
+        if cwd is not None:  # after `cd /etc`, a relative target is in /etc
+            targets = [posixpath.join(cwd, t) for t in targets]
         if any(_is_system_path(t) for t in targets):
             return Decision("deny", "Writing to /etc or /usr is not allowed")
 
@@ -147,7 +176,7 @@ def _check_segment(tokens: list[str], worktree: str) -> Decision:
         force = "f" in flags or "--force" in args
         if recursive and force:
             paths = [a for a in args if not a.startswith("-")]
-            if any(_outside_worktree(p, worktree) for p in paths):
+            if any(_outside_worktree(p, worktree, cwd) for p in paths):
                 return Decision("ask", "The agent wants to delete files outside the project folder")
     return ALLOW
 
@@ -163,14 +192,18 @@ def classify(command: str, worktree: str = "/workspace") -> Decision:
         return Decision("deny", "Writing to /etc or /usr is not allowed")
 
     worst = ALLOW
+    # Follows `cd`, so that `cd .. && rm -rf x` is judged in the folder it runs in.
+    cwd: str | None = posixpath.normpath(worktree)
     for segment in _SEGMENT_SPLIT.split(text):
         if not segment.strip():
             continue
-        d = _check_segment(_tokens(segment), worktree)
+        tokens = _tokens(segment)
+        d = _check_segment(tokens, worktree, cwd)
         if d.action == "deny":
             return d
         if d.action == "ask" and worst.action == "allow":
             worst = d
+        cwd = _after_cd(tokens, cwd)
     if _PIPE_TO_SHELL.search(text) and worst.action == "allow":
         worst = Decision("ask", "The agent wants to run a script downloaded from the internet")
     return worst

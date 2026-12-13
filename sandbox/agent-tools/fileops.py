@@ -25,6 +25,7 @@ from typing import Any
 MAX_READ_BYTES = 5 * 1024 * 1024
 MAX_RAW_BYTES = 1024 * 1024
 MAX_WRITE_BYTES = 10 * 1024 * 1024
+MAX_LINE_CHARS = 2000  # read shows at most this much of one line, then a marker (the agent refuses to write it back)
 SECRET_PATTERNS = (".env", ".env.*", "*.pem", "id_rsa*", "*.key")
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", ".next", "dist", "build", ".mypy_cache",
              ".pytest_cache", ".ruff_cache", ".tox", "target", ".gradle"}
@@ -119,6 +120,13 @@ def write_atomic(full: str, data: bytes) -> None:
     os.replace(tmp, full)
 
 
+def cut_line(line: str) -> str:
+    """A line as read shows it: one longer than MAX_LINE_CHARS is cut and says so (never silently)."""
+    if len(line) <= MAX_LINE_CHARS:
+        return line
+    return f"{line[:MAX_LINE_CHARS]} [... {len(line) - MAX_LINE_CHARS} more characters on this line]"
+
+
 def small_diff(path: str, before: str, after: str, max_lines: int = 60) -> tuple[str, int, int]:
     lines = list(difflib.unified_diff(before.splitlines(), after.splitlines(), f"a/{path}", f"b/{path}", lineterm="", n=2))
     adds = sum(1 for ln in lines if ln.startswith("+") and not ln.startswith("+++"))
@@ -151,7 +159,7 @@ def op_read(req: dict[str, Any]) -> dict[str, Any]:
     limit = min(max(int(req.get("limit", 2000)), 1), 5000)
     window = lines[offset - 1: offset - 1 + limit]
     width = len(str(offset + len(window)))
-    numbered = "\n".join(f"{str(offset + i).rjust(width)}\t{ln[:2000]}" for i, ln in enumerate(window))
+    numbered = "\n".join(f"{str(offset + i).rjust(width)}\t{cut_line(ln)}" for i, ln in enumerate(window))
     end = offset - 1 + len(window)
     return {"ok": True, "path": relpath(root, full), "sha256": digest, "total_lines": len(lines),
             "offset": offset, "end": end, "truncated": end < len(lines), "content": numbered}

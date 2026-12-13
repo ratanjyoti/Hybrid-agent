@@ -11,6 +11,7 @@ import codecs
 import contextlib
 import io
 import json
+import posixpath
 import shlex
 import socket
 import tarfile
@@ -107,8 +108,9 @@ def session_container_name(session_id: str) -> str:
     return f"ca-sbx-{short_id(session_id)}"
 
 
-def import_container_name(project_id: str) -> str:
-    return f"ca-imp-{project_id.lower()}"
+def import_container_name(project_id: str, op_id: str) -> str:
+    """One maintenance container per operation (import, push, session cleanup): two at once must not share one."""
+    return f"ca-imp-{project_id.lower()}-{op_id.lower()}"
 
 
 def worktree_path(session_id: str) -> str:
@@ -349,6 +351,20 @@ class SandboxManager:
         return removed
 
     # ------------------------------------------------------------------ exec
+    def _exec_create(self, container: Container, cmd: list[str], **kwargs: Any) -> str:
+        """Create an exec (in a worker thread). A container that stop_idle() stopped is started again first: a run
+        that waits for an approval or an answer longer than SANDBOX_IDLE_MINUTES must still be able to go on."""
+        api = self.client.api
+        try:
+            created = api.exec_create(container.id, cmd, **kwargs)
+        except docker.errors.APIError as exc:
+            if getattr(exc, "status_code", None) != 409:  # 409: the container is not running
+                raise
+            log.info("sandbox.restarted", container=container.name)
+            api.start(container.id)
+            created = api.exec_create(container.id, cmd, **kwargs)
+        return str(created["Id"])
+
     async def exec(
         self,
         container: Container,
@@ -365,8 +381,8 @@ class SandboxManager:
 
         def _exec() -> ExecResult:
             api = self.client.api
-            created = api.exec_create(
-                container.id,
+            exec_id = self._exec_create(
+                container,
                 cmd,
                 stdin=stdin is not None,
                 stdout=True,
@@ -375,7 +391,6 @@ class SandboxManager:
                 environment=env,
                 user=AGENT_USER,
             )
-            exec_id = created["Id"]
             out = bytearray()
             err = bytearray()
             if stdin is not None:
@@ -460,8 +475,8 @@ class SandboxManager:
         def _pump() -> None:
             api = self.client.api
             try:
-                created = api.exec_create(
-                    container.id,
+                exec_id = self._exec_create(
+                    container,
                     ["bash", "-c", _GROUP_WRAPPER, "ca-exec", command, pidfile],
                     stdout=True,
                     stderr=True,
@@ -469,12 +484,12 @@ class SandboxManager:
                     environment=env,
                     user=AGENT_USER,
                 )
-                exec_holder["id"] = created["Id"]
+                exec_holder["id"] = exec_id
                 decoders = {
                     "stdout": _Utf8Stream(),
                     "stderr": _Utf8Stream(),
                 }
-                for stdout, stderr in api.exec_start(created["Id"], stream=True, demux=True):
+                for stdout, stderr in api.exec_start(exec_id, stream=True, demux=True):
                     for name, chunk in (("stdout", stdout), ("stderr", stderr)):
                         if chunk:
                             text = decoders[name].feed(chunk)
@@ -569,7 +584,17 @@ class SandboxManager:
         return reply
 
     async def put_files(self, container: Container, dest_dir: str, files: dict[str, bytes]) -> None:
-        """Copy files into the container (tar via the Docker API), owned by the agent user."""
+        """Copy files into the container (tar via the Docker API), owned by the agent user.
+
+        Missing folders are made first, as the agent user: Docker would create them as root, and the agent could then
+        not add or remove files in them (a merge into a project made from a template failed)."""
+        dirs = sorted({posixpath.dirname(posixpath.normpath(rel)) for rel in files} - {"", "."})
+        if dirs:
+            made = await self.exec(container, ["mkdir", "-p", "--", *dirs], workdir=dest_dir, timeout_s=60)
+            if made.exit_code != 0:
+                raise SandboxError(
+                    "copy_failed", (made.stderr or made.stdout).strip()[-500:] or "mkdir failed"
+                )
         buf = io.BytesIO()
         with tarfile.open(fileobj=buf, mode="w") as tar:
             for rel, data in files.items():

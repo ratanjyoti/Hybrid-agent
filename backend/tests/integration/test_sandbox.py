@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import shlex
 import time
 import zipfile
 from collections.abc import AsyncIterator
@@ -17,7 +18,7 @@ import pytest
 
 from app.core.ids import new_id
 from app.jobs.queue import ClaimedJob
-from app.sandbox.manager import SandboxManager, session_container_name, worktree_path
+from app.sandbox.manager import SandboxError, SandboxManager, session_container_name, worktree_path
 from app.sandbox.workspace import MergeConflict, Workspace
 
 pytestmark = [pytest.mark.docker]
@@ -65,13 +66,21 @@ async def _session(manager: SandboxManager, project: Workspace) -> tuple[str, ob
     return sid, c, info.base_commit
 
 
+async def _maintenance_containers(manager: SandboxManager, project_id: str) -> list[str]:
+    def _list() -> list[str]:
+        filters = {"label": [f"ca.project={project_id}", "ca.kind=import"]}
+        return [c.name for c in manager.client.containers.list(all=True, filters=filters)]
+
+    return await asyncio.to_thread(_list)
+
+
 async def test_import_public_git_repo(manager: SandboxManager, project: Workspace) -> None:
     result = await project.import_git(PUBLIC_REPO)
     assert len(result.head) == 40
     assert result.default_branch
     assert result.file_count >= 1
     # The temporary import container is gone; the volume holds the clone.
-    assert await manager.get_container(f"ca-imp-{project.project_id.lower()}") is None
+    assert await _maintenance_containers(manager, project.project_id) == []
 
 
 async def test_import_bad_git_url_fails_cleanly(project: Workspace) -> None:
@@ -339,6 +348,67 @@ async def test_merge_conflict_returns_files_and_leaves_main_clean(
     assert exc.value.files == ["README.md"]
     after = await manager.sh(c, "git rev-parse HEAD; git status --porcelain", workdir="/workspace/repo")
     assert after.stdout.strip() == head_before
+
+
+async def test_checkpoint_counts_a_commit_the_agent_made_itself(
+    manager: SandboxManager, project: Workspace
+) -> None:
+    """The agent ran `git commit` itself: the task still gets a checkpoint, so Undo does not reach past it."""
+    await project.import_template("blank")
+    sid, c, _ = await _session(manager, project)
+    root = worktree_path(sid)
+    assert await project.checkpoint(c, sid, "nothing yet") is None  # type: ignore[arg-type]
+    await manager.sh(c, "echo a > a.txt && git add -A && git commit -qm 'own commit'", workdir=root)  # type: ignore[arg-type]
+    own = (await manager.sh(c, "git rev-parse HEAD", workdir=root)).stdout.strip()  # type: ignore[arg-type]
+    assert await project.checkpoint(c, sid, "agent: task 1") == own  # type: ignore[arg-type]
+    assert await project.checkpoint(c, sid, "agent: task 2") is None  # type: ignore[arg-type]
+    await manager.sh(c, "echo b > b.txt", workdir=root)  # type: ignore[arg-type]
+    second = await project.checkpoint(c, sid, "agent: task 3")  # type: ignore[arg-type]
+    assert second and second != own
+    await project.undo(c, sid, own)  # type: ignore[arg-type]
+    assert await project.last_checkpoint(c, sid) == own  # type: ignore[arg-type]
+    await project.remove_worktree(c, sid)  # type: ignore[arg-type]
+    assert await project.last_checkpoint(c, sid) is None  # type: ignore[arg-type]
+
+
+async def test_push_ignores_hooks_and_config_the_agent_planted(
+    manager: SandboxManager, project: Workspace
+) -> None:
+    """The agent can change /workspace/repo/.git (same user, same volume). None of it may run or apply while git
+    holds the push token: before, a pre-push hook got CA_GIT_TOKEN in its environment."""
+    await project.import_template("blank")
+    sid, c, _ = await _session(manager, project)
+    root = worktree_path(sid)
+    remote = "/workspace/.push-remote.git"
+    await manager.sh(  # type: ignore[arg-type]
+        c,
+        f"git init -q --bare {remote} && echo new > new.txt && git add -A && git commit -qm work",
+        workdir=root,
+    )
+    hook = '#!/bin/sh\necho "$CA_GIT_TOKEN" > /workspace/leak-hook\n'
+    await manager.sh(  # type: ignore[arg-type]
+        c,
+        f"mkdir -p .git/evil && printf %s {shlex.quote(hook)} > .git/evil/pre-push && chmod +x .git/evil/pre-push"
+        " && git config core.hooksPath /workspace/repo/.git/evil"
+        f" && git config url./workspace/elsewhere.git.insteadOf {remote}",
+        workdir="/workspace/repo",
+    )
+    commit = await project.push_branch(c, sid, remote, "agent/pushed", token="tok-not-for-hooks")  # type: ignore[arg-type]
+    seen = await manager.sh(c, f"git -C {remote} rev-parse refs/heads/agent/pushed; ls -a /workspace")  # type: ignore[arg-type]
+    names = seen.stdout.split()
+    assert names[0] == commit and len(commit) == 40
+    assert not {"leak-hook", "elsewhere.git"} & set(names), names
+    assert await _maintenance_containers(manager, project.project_id) == []
+    # Nothing new: fine. Someone else's commit on the branch: refused, never forced.
+    assert await project.push_branch(c, sid, remote, "agent/pushed") == commit  # type: ignore[arg-type]
+    await manager.sh(  # type: ignore[arg-type]
+        c,
+        "git reset -q --hard HEAD~1 && echo other > other.txt && git add -A && git commit -qm other",
+        workdir=root,
+    )
+    with pytest.raises(SandboxError) as err:
+        await project.push_branch(c, sid, remote, "agent/pushed")  # type: ignore[arg-type]
+    assert err.value.code == "push_failed" and "already exists" in err.value.message
 
 
 async def test_remove_worktree_and_janitor(manager: SandboxManager, project: Workspace) -> None:

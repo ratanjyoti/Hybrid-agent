@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 import posixpath
+import re
 import shlex
 import weakref
 from dataclasses import dataclass
@@ -20,7 +21,7 @@ from typing import Any, Literal
 
 from docker.models.containers import Container
 
-from app.core.ids import short_id
+from app.core.ids import new_id, short_id
 from app.core.logging import get_logger, redact_text
 from app.sandbox.detect import RepoSnapshot, VerifyConfig, detect
 from app.sandbox.manager import (
@@ -34,6 +35,7 @@ from app.sandbox.manager import (
     volume_name,
     worktree_path,
 )
+from app.sandbox.secret_files import SECRET_PATHSPECS
 from app.sandbox.templates import TEMPLATES
 
 log = get_logger(__name__)
@@ -105,6 +107,28 @@ def q(value: str) -> str:
     return shlex.quote(value)
 
 
+def checkpoint_ref(session_id: str) -> str:
+    """The ref that records the session's last checkpoint (or undo target), so checkpoint() can tell whether the
+    agent committed work itself since then."""
+    return f"refs/ca/checkpoints/{session_id}"
+
+
+_COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+
+# Push (ADR 0020) from a new bare repository in the push container's own /tmp, which borrows the project's objects
+# (alternates) and has no hooks or config of the project's: the agent can change /workspace/repo/.git (hooks, url
+# rewrites, credential helpers, includes), and none of that may run or apply while git holds the token.
+# Arguments: $1 remote URL, $2 commit, $3 branch, $4 object format, $5 the project's git directory.
+_PUSH_SCRIPT = (
+    "set -e; tmp=$(mktemp -d /tmp/ca-push.XXXXXX); "
+    'git init -q --bare --object-format="$4" "$tmp"; '
+    'printf "%s\\n" "$5/objects" > "$tmp/objects/info/alternates"; '
+    'if [ -f "$5/shallow" ]; then cp "$5/shallow" "$tmp/shallow"; fi; '
+    'exec git -C "$tmp" -c core.hooksPath=/dev/null -c credential.helper= '
+    'push --porcelain --no-verify -- "$1" "$2:refs/heads/$3"'
+)
+
+
 class Workspace:
     """Git and file operations for one project volume."""
 
@@ -112,12 +136,19 @@ class Workspace:
         self.m = manager
         self.project_id = project_id
         self.volume = volume_name(project_id)
+        self._maintenance: set[str] = set()  # names of the maintenance containers this object started
 
     # ------------------------------------------------------------------ helpers
     async def _import_container(self, network: str | None = None) -> Container:
+        """A new short-lived maintenance container for one operation (import, push, session cleanup).
+
+        Each operation gets its own: a shared one was reused whatever network the next operation asked for, and
+        removed by whichever operation finished first (a push during a session cleanup broke both)."""
         await self.m.ensure_volume(self.project_id)
+        name = import_container_name(self.project_id, short_id(new_id()))
+        self._maintenance.add(name)
         return await self.m.ensure_container(
-            import_container_name(self.project_id),
+            name,
             volume=self.volume,
             workdir=WORKSPACE,
             labels={LABEL_PROJECT: self.project_id, LABEL_KIND: "import"},
@@ -155,8 +186,11 @@ class Workspace:
     async def _reset_repo_dir(self, c: Container) -> None:
         await self.m.sh(c, f"rm -rf {REPO} {IMPORT_DIR} && mkdir -p {IMPORT_DIR}", workdir=WORKSPACE)
 
-    async def close_import_container(self) -> None:
-        await self.m.remove_container(import_container_name(self.project_id))
+    async def close_import_container(self, c: Container | None = None) -> None:
+        """Remove a maintenance container; without one, every one this object started."""
+        for name in [c.name] if c is not None else sorted(self._maintenance):
+            await self.m.remove_container(name)
+            self._maintenance.discard(name)
 
     # ------------------------------------------------------------------ imports
     async def import_git(self, url: str, token: str | None = None, branch: str | None = None) -> ImportResult:
@@ -190,7 +224,7 @@ class Workspace:
                 raise SandboxError("clone_failed", msg or "git clone failed")
             return await self._finish_import(c)
         finally:
-            await self.close_import_container()
+            await self.close_import_container(c)
 
     async def import_zip(self, host_zip_path: str) -> ImportResult:
         """Copy the uploaded zip into the volume, unpack it safely inside the sandbox, then commit it."""
@@ -214,7 +248,7 @@ class Workspace:
             await self.m.sh(c, f"rm -rf {IMPORT_DIR}", workdir=WORKSPACE, check=False)
             return await self._finish_import(c)
         finally:
-            await self.close_import_container()
+            await self.close_import_container(c)
 
     async def import_template(self, template: str = "blank") -> ImportResult:
         files = TEMPLATES.get(template) or TEMPLATES["blank"]
@@ -226,7 +260,7 @@ class Workspace:
             await self._init_and_commit(c, f"Start from the {template} template")
             return await self._finish_import(c)
         finally:
-            await self.close_import_container()
+            await self.close_import_container(c)
 
     async def _init_and_commit(self, c: Container, message: str) -> None:
         await self.m.sh(
@@ -286,6 +320,7 @@ class Workspace:
         path = worktree_path(session_id)
         await self._git(c, f"worktree remove --force {q(path)}", check=False)
         await self._git(c, f"branch -D {q(branch_name(session_id))}", check=False)
+        await self._git(c, f"update-ref -d {q(checkpoint_ref(session_id))}", check=False)
         await self.m.sh(c, f"rm -rf {q(path)}; git -C {REPO} worktree prune", workdir=WORKSPACE, check=False)
 
     async def drop_session(self, session_id: str) -> None:
@@ -294,26 +329,48 @@ class Workspace:
         try:
             await self.remove_worktree(c, session_id)
         finally:
-            await self.close_import_container()
+            await self.close_import_container(c)
 
     # ------------------------------------------------------------------ checkpoints
     async def checkpoint(self, c: Container, session_id: str, message: str) -> str | None:
-        """Commit everything in the worktree. Returns the new commit, or None when nothing changed."""
+        """Commit everything in the worktree. Returns the checkpoint commit, or None when nothing changed.
+
+        When the agent committed its work itself (`git commit` in bash), the tree is clean but HEAD moved since the
+        last checkpoint: HEAD is then the checkpoint. Returning None there made Undo reset past the task before.
+        """
         path = worktree_path(session_id)
+        ref = checkpoint_ref(session_id)
         await self._git(c, "add -A", cwd=path)
         status = await self._git(c, "status --porcelain", cwd=path)
+        if status:
+            await self._git(c, f"commit -q -m {q(message)}", cwd=path)
+        head = await self._git(c, "rev-parse HEAD", cwd=path)
         if not status:
-            return None
-        await self._git(c, f"commit -q -m {q(message)}", cwd=path)
-        return await self._git(c, "rev-parse HEAD", cwd=path)
+            last = await self.last_checkpoint(c, session_id)
+            if last is None:  # no checkpoint yet: the session base (its fork point from the default branch)
+                last = await self._git(c, f"merge-base {q(head)} HEAD", check=False) or None
+            if last is None or last == head:
+                return None
+        await self._git(c, f"update-ref {q(ref)} {q(head)}", cwd=path)
+        return head
 
-    async def pending_diff(self, c: Container, session_id: str) -> str:
-        """The diff of the work since the last checkpoint (uncommitted and new files), for review and handoffs."""
+    async def last_checkpoint(self, c: Container, session_id: str) -> str | None:
+        """The commit of the session's last checkpoint or undo, when one was recorded."""
+        ref = checkpoint_ref(session_id)
+        out = await self._git(c, f"rev-parse -q --verify {q(ref + '^{commit}')}", check=False)
+        return out or None
+
+    async def pending_diff(self, c: Container, session_id: str, base: str = "HEAD") -> str:
+        """The diff of the work since the last checkpoint (uncommitted and new files), for review and handoffs; with
+        `base` (the session's base commit, for `/review`), every change of the session.
+
+        Secret files are left out in every folder (the same pathspecs as the git_diff tool)."""
         path = worktree_path(session_id)
+        specs = " ".join(q(s) for s in SECRET_PATHSPECS)
         res = await self.m.sh(
             c,
-            "git add -A -N . >/dev/null 2>&1; git diff HEAD --no-color --no-renames -- . "
-            "':(exclude).env' ':(exclude).env.*' ':(exclude)*.pem' ':(exclude)*.key'; "
+            "git add -A -N . >/dev/null 2>&1; "
+            f"git diff {q(base)} --no-color --no-renames -- . {specs}; "
             "git reset -q >/dev/null 2>&1; true",
             workdir=path,
             check=False,
@@ -337,6 +394,7 @@ class Workspace:
         path = worktree_path(session_id)
         await self._git(c, f"reset -q --hard {q(to_commit)}", cwd=path)
         await self._git(c, "clean -fdq", cwd=path)
+        await self._git(c, f"update-ref {q(checkpoint_ref(session_id))} HEAD", cwd=path)
 
     async def revert_file(self, c: Container, session_id: str, base_commit: str, rel_path: str) -> None:
         """Restore one file to its state at the session base (delete it if it did not exist then)."""
@@ -444,21 +502,28 @@ class Workspace:
         return await self._git(c, "rev-parse HEAD")
 
     # ------------------------------------------------------------------ push (ADR 0020)
-    async def push_branch(self, session_id: str, url: str, branch: str, token: str | None = None) -> str:
-        """Push the session's branch to `url` as `branch` from a short-lived container that has network access.
+    async def push_branch(
+        self, session_c: Container, session_id: str, url: str, branch: str, token: str | None = None
+    ) -> str:
+        """Push the session's HEAD to `url` as `branch` from a short-lived container that has network access.
 
         No force push: a branch that already has other commits is refused. The token reaches git once through
-        GIT_ASKPASS, as for a clone; it is never stored, written to git config or logged. Returns the pushed commit.
+        GIT_ASKPASS, as for a clone; it is never stored, written to git config or logged. The commit is read in the
+        session's own container (`session_c`); in the push container no git command runs in the project's repository,
+        whose hooks and config the agent can change (see _PUSH_SCRIPT). Returns the pushed commit.
         """
+        commit = await self.head(session_c, session_id)
+        if not _COMMIT.fullmatch(commit):
+            raise SandboxError("push_failed", "The session has no commit to push")
         c = await self._import_container(network="bridge")
         try:
-            path = worktree_path(session_id)
-            env = {"GIT_TERMINAL_PROMPT": "0"}
+            env = {"GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_GLOBAL": "/dev/null"}
             if token:
                 env |= {"GIT_ASKPASS": "/opt/agent-tools/askpass.sh", "CA_GIT_TOKEN": token}
+            object_format = "sha256" if len(commit) == 64 else "sha1"
             res = await self.m.exec(
                 c,
-                ["git", "-C", path, "push", "--porcelain", "--", url, f"HEAD:refs/heads/{branch}"],
+                ["bash", "-c", _PUSH_SCRIPT, "ca-push", url, commit, branch, object_format, f"{REPO}/.git"],
                 workdir=WORKSPACE,
                 env=env,
                 timeout_s=PUSH_TIMEOUT_S,
@@ -468,9 +533,9 @@ class Workspace:
                 if token:
                     raw = raw.replace(token, "***")
                 raise SandboxError("push_failed", push_error_message(raw, has_token=bool(token)))
-            return await self._git(c, "rev-parse HEAD", cwd=path)
+            return commit
         finally:
-            await self.close_import_container()
+            await self.close_import_container(c)
 
 
 def push_error_message(output: str, *, has_token: bool) -> str:

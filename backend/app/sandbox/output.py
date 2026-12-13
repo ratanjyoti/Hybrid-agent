@@ -24,6 +24,42 @@ def truncate_for_model(text: str, head: int = HEAD_CHARS, tail: int = TAIL_CHARS
     return f"{text[:head]}\n[... {omitted} characters omitted ...]\n{text[-tail:]}"
 
 
+# read_file (ADR 0026): a long window ends after its last whole line that fits, never with a hole in the middle, and
+# says which lines it showed. Cutting out the middle (truncate_for_model) made models re-read the same file again and
+# again to find the lines they were never shown.
+READ_MAX_CHARS = 12_000
+_READ_FOOTER = re.compile(r"\n\[lines (\d+)-(\d+) of (\d+); call read_file with offset=\d+ for more\]$")
+# The sandbox's fileops.py shows at most 2,000 characters of one line and ends a cut line with this marker. A cut line
+# must never be written back, so write_file and str_replace refuse new text that carries it.
+CUT_LINE_MARKER = re.compile(r"\[\.\.\. \d+ more characters on this line\]")
+
+
+def cut_read_window(numbered: str, start: int, end: int, limit: int = READ_MAX_CHARS) -> tuple[str, int]:
+    """Numbered lines `start`..`end` (one per line), cut after the last whole line within `limit` characters.
+
+    Returns the text and the number of the last line kept; at least one line is always kept."""
+    if len(numbered) <= limit:
+        return numbered, end
+    lines = numbered.split("\n")
+    size = kept = 0
+    for line in lines:
+        if kept and size + len(line) + 1 > limit:
+            break
+        size += len(line) + 1
+        kept += 1
+    return "\n".join(lines[:kept]), start + kept - 1
+
+
+def read_footer(start: int, end: int, total: int) -> str:
+    return f"\n[lines {start}-{end} of {total}; call read_file with offset={end + 1} for more]"
+
+
+def shown_lines(content: str) -> tuple[int, int] | None:
+    """The lines a read_file result showed, when it did not reach the end of the file (from its footer)."""
+    m = _READ_FOOTER.search(content)
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
 def _shape(line: str) -> str:
     """A line with its numbers removed: progress lines and counters share one shape."""
     return _DIGITS.sub("#", line.strip())

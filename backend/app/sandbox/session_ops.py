@@ -9,9 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import fnmatch
 import os
-import posixpath
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -32,19 +30,13 @@ from app.events.writer import EventWriter
 from app.rpc import RpcError
 from app.sandbox.manager import SandboxError, SandboxManager, get_manager
 from app.sandbox.policy import classify
+from app.sandbox.secret_files import is_secret
 from app.sandbox.workspace import MergeConflict, Workspace
 
 log = get_logger(__name__)
 
-# Same patterns as the sandbox's fileops.py: secret files are not shown in the UI unless the session allows it.
-SECRET_PATTERNS = (".env", ".env.*", "*.pem", "id_rsa*", "*.key")
 TERMINAL_TIMEOUT_S = 600
 TERMINAL_STOP_CHANNEL = "terminal-stop:{session_id}"
-
-
-def is_secret(path: str) -> bool:
-    name = posixpath.basename(path)
-    return any(fnmatch.fnmatch(name, pat) for pat in SECRET_PATTERNS)
 
 
 @dataclass
@@ -215,6 +207,11 @@ async def op_undo(args: dict[str, Any]) -> dict[str, Any]:
     sb = await open_sandbox(str(args["session_id"]))
     _guard_running(sb, False, "Undo")
     dirty = await sb.manager.sh(sb.container, "git status --porcelain", workdir=sb.root, check=False)
+    head = await sb.workspace.head(sb.container, sb.session_id)
+    last = await sb.workspace.last_checkpoint(sb.container, sb.session_id)
+    # Commits the agent made itself after the last checkpoint (in a task that did not pass) count as uncommitted
+    # work: Undo goes back to that checkpoint, not to the one before it.
+    moved = last is not None and last != head
     async with get_sessionmaker()() as db:
         tasks = list(
             (
@@ -227,8 +224,8 @@ async def op_undo(args: dict[str, Any]) -> dict[str, Any]:
         )
         checkpointed = [t for t in tasks if t.checkpoint_commit]
         target: str | None
-        if dirty.stdout.strip():
-            target = await sb.workspace.head(sb.container, sb.session_id)
+        if dirty.stdout.strip() or moved:
+            target = last if moved else head
             undone = next((t for t in tasks if not t.checkpoint_commit), None)
         elif checkpointed:
             undone = checkpointed[0]
@@ -284,7 +281,9 @@ async def op_push(args: dict[str, Any]) -> dict[str, Any]:
     _guard_running(sb, False, "Push")
     await sb.workspace.checkpoint(sb.container, sb.session_id, str(args.get("message") or "agent: changes"))
     try:
-        commit = await sb.workspace.push_branch(sb.session_id, str(args["url"]), str(args["branch"]), token)
+        commit = await sb.workspace.push_branch(
+            sb.container, sb.session_id, str(args["url"]), str(args["branch"]), token
+        )
     except SandboxError as exc:
         raise RpcError(409, exc.code, exc.message) from exc
     log.info("workspace.pushed", session_id=session_id, branch=str(args["branch"]))
