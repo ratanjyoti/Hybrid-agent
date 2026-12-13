@@ -81,6 +81,12 @@ Source of truth: `project_development_plan.md`. This log says where the build st
 - **Claude checked live (2026-12-11):** the `.env` key is now valid. Haiku, Sonnet and Opus 5.5 did a tool-call
   round trip through the app's client; the Sonnet prompt cache works. USD 0.025.
 
+- **QA pass (2026-12-13, ADR 0026 and 0027):** more than 40 bugs were fixed across the backend, frontend, LLM layer and
+  sandbox, each with tests. `read_file` no longer drops the middle of a file. `/test`, `/review` and `/compact` work.
+  Resume after a Stop continues the work. Nemotron 3.5 Super VL (free on NIM) was added, and a NIM host outage now
+  moves to the next model. A live check made the requested change correctly at $0. See the log entry of that date
+  for the list, the test results and the open items.
+
 ## Milestone checklist
 - [x] M0 Bootstrap
 - [x] M1 Data, auth, projects API
@@ -99,8 +105,8 @@ Source of truth: `project_development_plan.md`. This log says where the build st
   and Fable 5.2. The OpenAI account still returns `insufficient_quota`.
 - Vercel backend: the tunnel from this PC is a stopgap (ADR 0019). For lasting use, a Linux server for ADR 0018 is
   needed. Still VERIFY: the largest upload Vercel forwards.
-- NVIDIA keys were pasted into the chat (2026-12-09 and 2026-12-11), so rotating them at build.nvidia.com is
-  recommended.
+- NVIDIA keys were pasted into the chat (2026-12-09, 2026-12-11 and 2026-12-13), so rotating them at
+  build.nvidia.com is recommended.
 - Optional: delete the old, unused Docker data disk on C:
   (`%LOCALAPPDATA%\Docker\wsl\disk\docker_data.vhdx`, 17 GB) to free space. The agent was not permitted to delete it.
 
@@ -1146,3 +1152,96 @@ The owner asked for a stronger check that generated code does what the request s
   (Docker "No such exec instance", RPC timeouts; drive C: had 276 MB free); those 5 passed when rerun alone.
 - **Also seen, not changed:** a 98-minute pause in `01M9MP15…` (08:44-10:21 UTC) with no worker log lines for it
   (machine or Docker asleep?); `pip install -e .` by the executor leaves `src/*.egg-info` in the change set.
+
+### 2026-12-13: QA pass, file reading, frontier spend (owner requests; ADR 0026, ADR 0027)
+- **Owner asks:** find and fix bugs as a QA tester; make the agent read files correctly and not get stuck; lower
+  frontier spend and suggest free API keys.
+- **Read loop (ADR 0026).** The database showed MiniMax re-reading the same file 7-13 times per run. `read_file`
+  passed its output through `truncate_for_model`, which drops the middle (`number.py`, limit 560: 10,035 characters
+  with a hole), and the loop detector and pinning counted the requested range, not the lines shown. Now a long window
+  ends at a whole line with `[lines a-b of n; call read_file with offset=b+1 for more]`, and both count the lines shown.
+- **Frontier spend.** About $0.60 of the Usage page's $0.74 "frontier" was demo-mode `fake-frontier` prices (Dec 9
+  evaluations). Real paid spend: $0.137 Sonnet, $0.0007 Haiku, all from the humanize chat. The chain: re-reads
+  (fixed above), then E5 twice, the advisor, Kimi unreachable (NIM 503), and E7 found no other model, so Sonnet ran.
+  - The Usage page leaves out `fake-*` calls in live mode.
+  - `nemotron-3-ultra` (free on NIM) is now the last hybrid `open_executor`.
+  - The `open_only` session policy keeps a session off paid models entirely.
+  - Free API suggestions given to the owner: OpenRouter `:free` models (key already wired) and Gemini's free tier
+    (already wired; trains on data, small roles only).
+- **Fixed by me (backend), each with tests:**
+  - `/plan` followed by Shift+Enter was not recognised (the command was split on a space only).
+  - `/test`, `/review` and `/compact` ran as empty build turns. They now do their own job (ADR 0027).
+  - Double-submit: two Approve, Resume or Retry clicks, or two messages, could start two turns. Now the session row
+    is locked and the status is claimed atomically, and the second request gets 409.
+  - Resume after a Stop re-ran the intake and the planner. It now reopens the stopped task and its plan.
+  - A Stop or an error outside the executor loop left the task and run "running". Both are now closed.
+  - Retry and Resume reused the first attempt's start time, so the 30-minute limit fired at once.
+  - One-shot calls (intake, judge, advisor, review, logic check) ignored the task, session and month budgets.
+  - A retried private import lost its token (GETDEL on the first attempt).
+  - `Idempotency-Key` on new sessions did nothing.
+  - Worker: one failed heartbeat replaced the job's result, and one failed result write killed its slot.
+  - The event coalescer's `flush()` could cancel an emit that was in flight.
+  - A cursor with the wrong number of parts gave a 500.
+  - Changing `ADMIN_EMAIL` made a second admin. The first is now renamed, and other accounts are locked.
+  - `clean_tasks` could give two tasks the same key.
+  - The logic check counted a re-run case that errored as a violation.
+  - A Stop during compaction after `context_too_long` was reported as a context problem.
+  - Ruff failed on the owner's comment edits in `api/middleware.py`, `health.py` and `pagination.py`. Their format is
+    fixed and their text is kept.
+- **Fixed by the frontend fixer:** 10 bugs, including an endless POST loop on 409, Revert ignored while running,
+  Save re-enabling disabled endpoints, an old budget error opening the dialog, an open redirect on sign-in, and the
+  draft lost at 1280 px. Vitest: 52 tests.
+- **Fixed by the LLM fixer:**
+  - frontier_only budget and profile routing, and the eval response cache.
+  - `checker_deep` falling back to a cheap model, and 402 "no credits".
+  - Stale routing overrides causing a `KeyError`, and the last rate-limit wait not followed by a call.
+  - A stopped LM Studio was retried for about 40 s. It now moves to the next model at once.
+  - An eval item now stops at the run's cost cap.
+- **Fixed by the sandbox fixer:** push isolation, search on secret files, Undo after the agent's own commit, policy
+  bypasses, a stopped container on exec, merge directory owner, symlink hashes, the cut-line marker, secret pathspecs
+  in diffs, and per-operation maintenance containers. `sandbox/agent-tools/fileops.py` changed, so the sandbox image
+  needs a rebuild.
+- **Added later the same day (owner request "include these free models"):**
+  - Nemotron 3.5 Super VL 120B (`nvidia/nemotron-3.5-super-vl-120b-a12b`, free on NIM). VERIFY done live: listed by
+    NIM, tool-call round trip through LiteLLM with thinking on (0.8 s) and off (2.4 s), then through the app's own
+    client (streamed tool call 2.0 s; `reviewer_lite` with thinking off 0.6 s; $0). Context is entered as 262k:
+    about 1M comes only from a third-party listing. Bound as the last open fallback, and before Claude Haiku in
+    hybrid `ask`, `reviewer_lite` and `checker` (ADR 0027).
+  - Kimi K3.1 Pro and MiniMax M3.1 Flash were already in the registry. Kimi `reasoning_effort: low` (owner's
+    sample) is not set: LiteLLM refuses the named parameter for `nvidia_nim`, and sent in the body it made no
+    measurable difference (Kimi's NIM queue was full or 429 during the probes). Kimi reasons only ~130 tokens on a
+    small question by default.
+  - NIM answers 400 "DEGRADED function cannot be invoked" while a model's host is down (MiniMax M3.1 Flash all
+    day). It was a bad request and failed the task at its first step. It is now an endpoint error.
+  - An interrupted evaluation run left its sessions "running" for good (they have no job of their own). They are
+    now marked interrupted with the run. Three such rows from 2026-12-09 are still in the live database (two
+    "Eval T01", one "Filter Todo State via Query Parameter"); they were not changed.
+- **Tests:**
+  - Backend unit: 439 passed, 2 skipped. Mypy is clean (99 files). Ruff and format are clean.
+  - Frontend: lint and typecheck clean, 52 Vitest tests passed.
+  - Integration (after the image rebuild): 101 passed, 2 failed in 565 s. Both fixed and re-run (5 passed):
+    `test_provider_keys` (the fixture did not clear `LMSTUDIO_API_BASE` from `.env`) and
+    `test_server_commands_test_review_compact` (the FakeModel's default script answered the reviewer in plain
+    text; the test now uses `turn_review.yaml`). The eval and worker restart tests after the queue change: 6 passed.
+- **Live end-to-end check (owner request; `open_only`, $0).** Request on the humanize project: "Add a
+  percentage(value, precision=1) function that returns '25.6%' for 0.256. Export it from the package and add tests."
+  - First try (before the fixes above): intake asked for a plan for this one function, and MiniMax's DEGRADED 400
+    failed the task. A 35-minute stall (04:11-04:47 UTC, no logs, heartbeat stopped, no restart) looks like the
+    Docker VM was paused (host sleep). It is not proven: `docker events` did not keep that window.
+  - Second try (session `01M9PWQD35T7ZWSY1PQM20Q91B`, 17 minutes): intake chose one task. MiniMax was down, so the
+    task moved to Kimi. After 7 steps Kimi's NIM queue stayed full, so E7 switched to Nemotron 3 Ultra.
+    - Nemotron 3 Ultra made the tests pass. The logic check then found that `percentage(0.245, 0)` gave '24%'
+      (float rounding).
+    - Fixing that used up two runs' 240k-token budgets (E5), and a third run finished it in 4 steps.
+    - Result: the function is in `number.py`, exported in `__init__.py` and `__all__`, with 12 test cases. The
+      project's 759 tests and the doctests pass.
+    - Spend: 50 calls, 732k input tokens, $0 (about $3.01 at list prices).
+    - Small flaws a lint would catch: a second `import math` inside the function, and blank docstring lines with
+      trailing spaces. The sandbox has no ruff, so the verifier did not run a linter.
+- **Open (owner decisions):**
+  - The frontier_only planner is Opus only (eval baseline cost; the LLM fixer suggests Sonnet first).
+  - Is NIM's 40 rpm limit per key or per model? VERIFY before changing the rate-limit bucket.
+  - The `ca-tunnel` container auto-starts with Docker and exposes the app. Stop it when it is not needed.
+  - Projects created from a template before this pass may have root-owned folders; a one-off
+    `chown -R 1000:1000` in their volume fixes it (sandbox fixer's note; not done).
+  - Three sessions from 2026-12-09 are stuck at "running" in the live database (see above). Mark them interrupted?
