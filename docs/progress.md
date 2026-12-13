@@ -86,6 +86,9 @@ Source of truth: `project_development_plan.md`. This log says where the build st
   Resume after a Stop continues the work. Nemotron 3.5 Super VL (free on NIM) was added, and a NIM host outage now
   moves to the next model. A live check made the requested change correctly at $0. See the log entry of that date
   for the list, the test results and the open items.
+- **Cost ladder (2026-12-13, ADR 0028):** small tasks go free open model → Claude Haiku → Sonnet. A small task whose
+  free models are rate-limited now costs under 1 cent (live: $0.004 and $0.007). Report:
+  `docs/reports/2026-12-13-cost-ladder.md`.
 
 ## Milestone checklist
 - [x] M0 Bootstrap
@@ -1245,3 +1248,30 @@ The owner asked for a stronger check that generated code does what the request s
   - Projects created from a template before this pass may have root-owned folders; a one-off
     `chown -R 1000:1000` in their volume fixes it (sandbox fixer's note; not done).
   - Three sessions from 2026-12-09 are stuck at "running" in the live database (see above). Mark them interrupted?
+
+### 2026-12-13: Cost ladder, Claude Haiku for small tasks (owner request; ADR 0028)
+- **Owner ask:** lower the cost of a task. When open models are rate-limited or fail, a cheap Claude model should
+  take small tasks; costlier models only when needed; very small tasks should cost very little.
+- **Built:**
+  - A new role `cheap_executor` (Claude Haiku 5.5 in hybrid; free models only under open_only; `fake-small` in
+    demo mode).
+  - Small tasks go open → Haiku → Sonnet, with no Opus advisor call. A small task has at most `cheap_max_files` = 3
+    files and is not hard, cross-module, risky or a new project.
+  - E7 skips the advisor for every task size.
+  - New trigger E9: when no open model is reachable at the start, the task goes to Haiku (small) or Sonnet. Before,
+    it failed with "no model available".
+  - The settings are in `routing.yaml`; the Models page labels the new role.
+- **Tests:** backend unit 448 passed (2 skipped); integration 106 passed, 0 failed (8 min 21 s), with 3 new
+  scenarios in `test_cost_ladder.py`; frontend 52 passed; ruff, format, mypy, lint and typecheck clean.
+  - Six fake scripts that pin the old frontier path (m7_advise, churn, escalate, judge, model_down, rescue) now use
+    medium tasks (5 files).
+- **Live (hybrid, each task capped at $0.50 by env in a one-off container):**
+  - Test A, free models as they were: MiniMax was down and Kimi's queue was full, so Haiku did the task.
+    $0.0041 in total.
+  - Test B, all NIM endpoints parked: everything ran on Haiku. $0.0071 in total, 1.4 min.
+  - Both passed with correct code.
+  - The executor's tokens on Sonnet would have cost 17-18× more. The Dec 12 Sonnet run ($0.137) would have cost
+    $0.0072 on Haiku.
+  - Report: `docs/reports/2026-12-13-cost-ladder.md`.
+- **Open:** the hybrid planner is still Sonnet for multi-step features, the largest remaining paid step. Owner
+  decision whether to try free planners first.
