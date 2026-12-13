@@ -1,0 +1,24 @@
+# ADR 0029: the first look asked for a plan; the code shows a one-file bugfix, so the rules drop the plan (no
+# frontier planner call for a one-line fix).
+name: intake_noplan
+roles:
+  intake:
+    - json: { type: feature, needs_plan: true, risk_tags: [], est_files: 5, hard: false, summary: "Rework the calculator", search_terms: [calc, add] }
+  intake_analyst:
+    - json:
+        type: bugfix
+        summary: "Fix add() in calc.py"
+        affected_files: [ { path: calc.py, change: modify, why: "add() subtracts" } ]
+        scope: one_file
+        needs_plan: true
+        confidence: 0.9
+  open_executor:
+    - tools:
+        - { name: str_replace, args: { path: "calc.py", old_str: "return a - b", new_str: "return a + b" } }
+    - tools:
+        - { name: finish, args: { status: done, summary: "Fixed add()." } }
+  cheap_executor:
+    - tools:
+        - { name: str_replace, args: { path: "calc.py", old_str: "return a - b", new_str: "return a + b" } }
+    - tools:
+        - { name: finish, args: { status: done, summary: "Fixed add()." } }

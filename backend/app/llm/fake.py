@@ -85,6 +85,26 @@ HANDOFF_MARK = "## HANDOFF from an earlier attempt"  # context.render_handoff
 LOGIC_MARKS = {"## LOGIC CONTRACT": "contract", "## LOGIC HUNT": "hunt", "## LOGIC CONFIRM": "confirm"}
 
 
+def agree_with_first_look(message: str) -> dict[str, Any]:
+    """The demo intake analysis: the first look of the analyst's message, as an IntakeAnalysis (ADR 0029)."""
+    m = FIRST_LOOK.search(message)
+    try:
+        look: dict[str, Any] = json.loads(m.group(1)) if m else {}
+    except json.JSONDecodeError:
+        look = {}
+    est = int(look.get("est_files") or 1)
+    return {
+        "type": look.get("type") or "feature",
+        "summary": look.get("summary") or "",
+        "affected_files": [],
+        "scope": "one_file" if est <= 1 else "few_files",
+        "hard": bool(look.get("hard")),
+        "risks": [{"tag": t, "evidence": "from the first look"} for t in look.get("risk_tags") or []],
+        "needs_plan": bool(look.get("needs_plan")),
+        "confidence": 0.5,
+    }
+
+
 def first_request(messages: list[dict[str, Any]]) -> str:
     """The user's request: the last plain user message before the first assistant message."""
     request = ""
@@ -128,6 +148,11 @@ LOGIC_DEFAULTS: dict[str, dict[str, Any]] = {
     "hunt": {"tests": []},
     "confirm": {"judgements": []},
 }
+# Without a script, the intake's code analysis (ADR 0029) agrees with the first look it is shown, so demo and test
+# runs classify a request as before. The first look is the fenced JSON block of the analyst's message.
+FIRST_LOOK = re.compile(r"## First look[^\n]*\n```json\n(\{.*?\})\n```", re.S)
+# Roles whose script catch-all steps (chat replies) would be wrong: they get their JSON defaults instead.
+JSON_ROLES = frozenset({"checker", "intake_analyst"})
 # Roles added by ADR 0013 and 0016 use the steps scripted for the role they split from, unless a script names them.
 ROLE_ALIASES = {"reviewer_lite": "reviewer", "planner_deep": "planner", "checker_deep": "checker"}
 
@@ -183,8 +208,8 @@ class FakeModel:
             next((script.roles[v] for v in variants if script.roles.get(v)), None)
             or script.roles.get(role)
             or script.roles.get(ROLE_ALIASES.get(role, role))
-            # A script's catch-all steps are chat replies; the logic check needs its JSON defaults instead.
-            or (script.roles.get("default") if ROLE_ALIASES.get(role, role) != "checker" else None)
+            # A script's catch-all steps are chat replies; the logic check and the intake analysis need JSON.
+            or (script.roles.get("default") if ROLE_ALIASES.get(role, role) not in JSON_ROLES else None)
             or []
         )
         step_no = sum(1 for m in messages if m.get("role") == "assistant")
@@ -199,6 +224,8 @@ class FakeModel:
                 (k for m, k in LOGIC_MARKS.items() if first_request(messages).startswith(m)), "contract"
             )
             step = {"json": LOGIC_DEFAULTS[kind]}
+        elif role == "intake_analyst" and step_no == 0:
+            step = {"json": agree_with_first_look(first_request(messages))}
         elif "finish" in tool_names:
             step = {"tools": [{"name": "finish", "args": {"status": "done", "summary": "Done."}}]}
         else:

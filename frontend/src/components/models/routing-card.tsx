@@ -41,6 +41,7 @@ const PROFILE_HELP: Record<string, string> = {
 };
 const ROLE_TEXT: Record<string, string> = {
   intake: "Intake (classifies each message)",
+  intake_analyst: "Intake code analysis (reads the matching code before routing)",
   planner: "Planner",
   planner_deep: "Deep planner (new projects and hard work)",
   reviewer: "Reviewer",

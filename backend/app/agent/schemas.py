@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 TaskType = Literal[
     "question", "quick_edit", "bugfix", "feature", "new_project", "refactor", "devops", "review", "docs"
@@ -12,19 +12,146 @@ TaskType = Literal[
 RiskTag = Literal[
     "auth", "crypto", "payments", "migration", "concurrency", "public_api", "security", "data_deletion"
 ]
+RISK_TAGS: frozenset[str] = frozenset(RiskTag.__args__)  # type: ignore[attr-defined]
+Scope = Literal["one_file", "few_files", "one_module", "cross_module", "project_wide"]
+SCOPES: frozenset[str] = frozenset(Scope.__args__)  # type: ignore[attr-defined]
+CHANGE_WORDS = {
+    "modify": "modify", "edit": "modify", "update": "modify", "change": "modify", "fix": "modify",
+    "add": "add", "create": "add", "new": "add",
+    "delete": "delete", "remove": "delete",
+}  # fmt: skip
 
 
 class _Model(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
 
-class IntakeResult(_Model):
+def _known_tags(value: Any) -> Any:
+    """Drop risk tags the schema does not know ("performance"): a small model's extra tag is no reason to fail."""
+    if isinstance(value, list):
+        return [t for t in value if isinstance(t, str) and t in RISK_TAGS]
+    return value
+
+
+class _IntakeFields(_Model):
     type: TaskType
     needs_plan: bool = False
     risk_tags: list[RiskTag] = Field(default_factory=list)
     est_files: int = Field(default=1, ge=0)
     hard: bool = False
     summary: str = ""
+
+    @field_validator("risk_tags", mode="before")
+    @classmethod
+    def _tags(cls, v: Any) -> Any:
+        return _known_tags(v)
+
+
+class IntakeTriage(_IntakeFields):
+    """Stage 1 of the intake (ADR 0029): the small model's first look at the message, plus words to search the code
+    for. It never sees the code."""
+
+    search_terms: list[str] = Field(default_factory=list)
+
+    @field_validator("search_terms", mode="before")
+    @classmethod
+    def _terms(cls, v: Any) -> Any:
+        if isinstance(v, str):
+            v = v.split(",")
+        if isinstance(v, list):
+            return [str(t).strip() for t in v if isinstance(t, str | int) and str(t).strip()][:12]
+        return v
+
+
+class AffectedFile(_Model):
+    path: str
+    change: Literal["modify", "add", "delete"] = "modify"
+    why: str = ""
+
+    @field_validator("change", mode="before")
+    @classmethod
+    def _change(cls, v: Any) -> Any:
+        return CHANGE_WORDS.get(str(v).strip().lower(), "modify") if v is not None else "modify"
+
+    @field_validator("why", mode="before")
+    @classmethod
+    def _why(cls, v: Any) -> Any:
+        return str(v or "")[:300]
+
+
+class RiskFinding(_Model):
+    tag: RiskTag
+    evidence: str = ""
+
+    @field_validator("evidence", mode="before")
+    @classmethod
+    def _evidence(cls, v: Any) -> Any:
+        return str(v or "")[:300]
+
+
+class IntakeAnalysis(_Model):
+    """Stage 3 of the intake (ADR 0029): a model that read the relevant code predicts the change."""
+
+    type: TaskType
+    summary: str = ""
+    affected_files: list[AffectedFile] = Field(default_factory=list)
+    scope: Scope = "few_files"
+    hard: bool = False
+    hard_reason: str = ""
+    risks: list[RiskFinding] = Field(default_factory=list)
+    needs_plan: bool = False
+    confidence: float = Field(default=0.5, ge=0, le=1)
+
+    @field_validator("affected_files", mode="before")
+    @classmethod
+    def _files(cls, v: Any) -> Any:
+        if isinstance(v, list):  # a bare path is a file to modify
+            return [{"path": f} if isinstance(f, str) else f for f in v][:60]
+        return v
+
+    @field_validator("risks", mode="before")
+    @classmethod
+    def _risks(cls, v: Any) -> Any:
+        if isinstance(v, list):
+            out = []
+            for r in v:
+                if isinstance(r, str):
+                    r = {"tag": r}
+                if isinstance(r, dict) and r.get("tag") in RISK_TAGS:
+                    out.append(r)
+            return out
+        return v
+
+    @field_validator("scope", mode="before")
+    @classmethod
+    def _scope(cls, v: Any) -> Any:
+        return v if v in SCOPES else "few_files"
+
+    @field_validator("confidence", mode="before")
+    @classmethod
+    def _confidence(cls, v: Any) -> Any:
+        try:
+            return min(1.0, max(0.0, float(v)))
+        except (TypeError, ValueError):
+            return 0.5
+
+
+class IntakeResult(_IntakeFields):
+    """What the turn acts on: the intake's final answer, checked by code against the repository (ADR 0029).
+
+    `depth` says how far the intake looked: the message only, a code search too, or a model that read the code."""
+
+    cross_module: bool = False
+    affected_files: list[AffectedFile] = Field(default_factory=list)
+    depth: Literal["message", "scan", "code"] = "message"
+    confidence: float | None = None
+    evidence: list[str] = Field(default_factory=list)  # why each risk tag is there
+    adjustments: list[str] = Field(default_factory=list)  # what the rules changed, in plain words
+    skipped: str = ""  # why the code analysis did not run
+
+    def existing_files(self) -> list[str]:
+        """The files the change modifies or deletes (they exist): a head start for the planner and the executor."""
+        return [f.path for f in self.affected_files if f.change != "add"]
 
 
 class Acceptance(_Model):

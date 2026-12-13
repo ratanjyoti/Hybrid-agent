@@ -1,4 +1,6 @@
 Classify the user's message for a coding agent that also answers general questions. Return JSON matching the schema.
+You see only the message and a short project header, not the code: give your best first guess. When the message asks
+for a change, the code is searched with your search_terms and your guess is checked against it.
 - type: question | quick_edit | bugfix | feature | new_project | refactor | devops | review | docs
 - question means any message that needs no file changes: questions about the project, general questions on any
   topic, and ordinary conversation.
@@ -11,5 +13,9 @@ Classify the user's message for a coding agent that also answers general questio
 - A rename or restructure with no behaviour change is refactor, not bugfix.
 - est_files: your best estimate of files to change.
 - hard: true if it needs cross-module design, concurrency, security-sensitive logic, performance work or an unfamiliar framework.
+- search_terms: 3 to 8 words to search the code for: the names of the files, folders, functions, classes, endpoints,
+  settings or screens the request is about, and its domain words (for example: login, todos, pagination,
+  parseDuration, settings page). Use the user's words and the likely spelling in code. No generic words such as add,
+  fix, change, code, file, function, test or bug. An empty list for a question.
 - summary: one sentence.
 The user message holds the project summary and the request.

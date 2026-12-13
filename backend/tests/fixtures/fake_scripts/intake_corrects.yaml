@@ -1,0 +1,25 @@
+# ADR 0029: the intake's code analysis corrects the first look. The triage saw a one-file feature with no risk; the
+# analysis read the code and found a bugfix of two files with an auth risk, plus two paths that are not in the project.
+name: intake_corrects
+roles:
+  intake:
+    - json: { type: feature, needs_plan: false, risk_tags: [], est_files: 1, hard: false, summary: "Make add() add", search_terms: [add, calc] }
+  intake_analyst:
+    - json:
+        type: bugfix
+        summary: "Fix add() in calc.py so it returns the sum"
+        affected_files:
+          - { path: calc.py, change: modify, why: "add() subtracts" }
+          - { path: ./tests/test_calc.py, change: edit, why: "a regression test" }
+          - { path: ghost.py, change: modify, why: "does not exist" }
+          - { path: ../outside.py, change: modify }
+        scope: few_files
+        hard: false
+        risks: [ { tag: auth, evidence: "calc.py guards the login maths" } ]
+        needs_plan: false
+        confidence: 0.8
+  frontier_executor:
+    - tools:
+        - { name: str_replace, args: { path: "calc.py", old_str: "return a - b", new_str: "return a + b" } }
+    - tools:
+        - { name: finish, args: { status: done, summary: "Fixed add()." } }

@@ -33,6 +33,7 @@ Role = Literal[
     "checker",  # ADR 0016: the logic check (contract, tests that try to break the change, second look)
     "checker_deep",  # ADR 0016: the logic check for risky tasks and required reviews
     "cheap_executor",  # ADR 0028: a cheap paid model for small tasks, between the open and frontier executors
+    "intake_analyst",  # ADR 0029: reads the relevant code before the intake's answer is final
 ]
 ROLES: tuple[str, ...] = Role.__args__  # type: ignore[attr-defined]
 FRONTIER_ROLES = {

@@ -556,7 +556,8 @@
             "advisor",
             "checker",
             "checker_deep",
-            "cheap_executor"
+            "cheap_executor",
+            "intake_analyst"
           ]
         },
         "type": "object"
@@ -585,7 +586,8 @@
           "advisor",
           "checker",
           "checker_deep",
-          "cheap_executor"
+          "cheap_executor",
+          "intake_analyst"
         ]
       },
       "title": "Role Limits",

@@ -89,6 +89,10 @@ Source of truth: `project_development_plan.md`. This log says where the build st
 - **Cost ladder (2026-12-13, ADR 0028):** small tasks go free open model → Claude Haiku → Sonnet. A small task whose
   free models are rate-limited now costs under 1 cent (live: $0.004 and $0.007). Report:
   `docs/reports/2026-12-13-cost-ladder.md`.
+- **Repository-aware intake (2026-12-13, ADR 0029):** after the triage, a code search in the sandbox and a cheap
+  open model (`intake_analyst`) read the matching code; code checks the answer (files, risks, plan) against the
+  repository. On the 10 evaluation tasks it named the files of each reference solution, at $0 for the analysis.
+  `INTAKE_ANALYSIS=auto|always|off`.
 
 ## Milestone checklist
 - [x] M0 Bootstrap
@@ -1275,3 +1279,44 @@ The owner asked for a stronger check that generated code does what the request s
   - Report: `docs/reports/2026-12-13-cost-ladder.md`.
 - **Owner decision (2026-12-13):** the hybrid planner stays on Sonnet. Do not put free or cheap models (Haiku) in
   front of it.
+
+### 2026-12-13: Repository-aware intake (owner request; ADR 0029)
+- **Owner ask:** the intake JSON (type, risk, files, scope, needs_plan) should come from the code, not only from the
+  wording of the message, without a frontier model on every request.
+- **Built:**
+  - The triage (`intake`) also returns `search_terms`.
+  - New `agent/repo_scan.py`, a stdlib script run in the sandbox. It ranks candidate files by term matches in their
+    content and path, finds importers, and cuts excerpts.
+  - New role `intake_analyst` (DeepSeek V4.1 Flash, GLM-5.3, MiniMax M3.1 Flash, Nemotron 3.5 Super VL, then Haiku;
+    open_only without Haiku). It reads the excerpts and returns `IntakeAnalysis`.
+  - `finalize` rules:
+    - drop paths that are outside the project, secret, folders or missing;
+    - count files without docs;
+    - set `cross_module` at 3 or more modules;
+    - add path risks;
+    - apply the type and plan rules.
+  - Depth by code: questions and plan mode stop after the triage, a one-file low-risk fix stops after the scan, and
+    every other change gets the analysis.
+  - The task gets `cross_module` and `files_hint` from the result; the planner's map lists the same files first.
+  - New setting `INTAKE_ANALYSIS` (in `.env.example`); the Models page labels the role.
+- **Tests:**
+  - Full backend suite 578 passed, 2 skipped (9 min 23 s) before the live fixes.
+  - After the fixes: unit 471 passed; intake, session-flow and cost-ladder integration 15 passed.
+  - ruff, format, mypy (101 files), frontend lint and typecheck clean.
+  - New: `tests/unit/test_intake_analysis.py` (23 tests), `tests/integration/test_intake_scenarios.py` (2), and
+    scripts `intake_corrects` and `intake_noplan`.
+- **Live (hybrid; one-off container, model health in memory, nothing written to the database):**
+  - The 10 evaluation tasks were run four times. The predicted files were compared with each reference solution.
+  - Total paid: about $0.01, all on the Haiku triage, because NIM GLM-5.3 Flash timed out, adding about 50 s.
+  - Run 1: all files in 7 of 10. Fixed: phrases now split into words, folders are dropped, docs are not counted, and
+    the output limit is 4,000.
+  - Runs 2 to 4: all files in 10 of 10, with one extra file in T03 in one run.
+  - Risk tags were tightened in the prompt (`public_api`, `data_deletion`, `concurrency` definitions). Final tags:
+    T04 auth, security, public_api; T10 migration; none elsewhere.
+  - NIM MiniMax M3.1 Flash was DEGRADED (400) in run 1 and Nemotron Super VL answered; later runs used MiniMax.
+    DeepSeek and GLM-5.3 have no key here.
+- **Open:**
+  - Risk tags vary between runs more than files do. A labelled set larger than the 10 tasks is needed to tune them.
+  - The review still takes risk from the task's tags, not from the diff.
+  - No screenshots yet of the Models page label (one string in `routing-card.tsx`).
+  - The triage waits about 50 s when NIM GLM-5.3 Flash times out before Haiku answers (not new).

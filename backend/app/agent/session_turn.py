@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.agent.context import ProjectContextCache, TaskBrief
 from app.agent.control import ApprovalGate, CancelWatcher, set_session_status
+from app.agent.intake import finalize, repository_intake
 from app.agent.loop import Outcome, OutcomeKind, RunCancelled, RunState, cancellable
 from app.agent.orchestrator import TaskOutcome, TaskRunner
 from app.agent.plans import (
@@ -39,7 +40,7 @@ from app.agent.prompts import load as load_prompt
 from app.agent.prompts import system_prompt
 from app.agent.review import blocking, review_excerpt, review_message
 from app.agent.runner import ActiveRun, ExecutorJob, RunReport, SandboxHandle, run_executor, start_run
-from app.agent.schemas import IntakeResult, PlanResult, ReviewResult, schema_block
+from app.agent.schemas import IntakeResult, IntakeTriage, PlanResult, ReviewResult, schema_block
 from app.agent.store import DbRunStore
 from app.agent.verifier import StageResult, Verifier
 from app.core import keystore
@@ -65,12 +66,14 @@ log = get_logger(__name__)
 UTILITY_TIMEOUT_S = {
     "title": 20.0,
     "intake": 45.0,
+    "intake_analysis": 75.0,  # ADR 0029: about 6k tokens of code in, a short JSON out
     "judge": 60.0,
     "logic_contract": 240.0,
     "logic_hunt": 480.0,
     "logic_confirm": 180.0,
 }
 UTILITY_MODEL_TRIES = 3
+HINT_FILES = 8  # files handed to the planner or the task pack as a head start (ADR 0029)
 # A one-shot call whose reply was all hidden reasoning is asked again with this much more room (at least
 # REASONED_OUT_MIN_BUDGET tokens, at most the model's own output limit).
 REASONED_OUT_FACTOR = 4
@@ -133,10 +136,12 @@ class TurnDeps:
     store: DbRunStore = field(default_factory=DbRunStore)
     context_cache: ProjectContextCache | None = None
     approval_poll_s: float = 0.5
+    intake_analysis: str = "auto"  # ADR 0029: auto | always | off (settings.INTAKE_ANALYSIS)
 
 
 def default_deps() -> TurnDeps:
     from app.core.redis import get_redis
+    from app.core.settings import get_settings
     from app.db.session import get_sessionmaker
     from app.llm.client import DbHealthStore
     from app.llm.ratelimit import TokenBucket
@@ -150,6 +155,7 @@ def default_deps() -> TurnDeps:
         manager=get_manager(),
         sessionmaker=get_sessionmaker(),
         redis=get_redis(),
+        intake_analysis=get_settings().INTAKE_ANALYSIS,
     )
 
 
@@ -416,7 +422,9 @@ class SessionTurn:
             return await self._ask(sandbox)
         if self.mode == "plan" or intake.needs_plan:
             # ADR 0013 (F3): the top model plans new projects and hard requests; the cheaper frontier model the rest.
-            return await self._propose_plan(sandbox, deep=intake.type == "new_project" or intake.hard)
+            return await self._propose_plan(
+                sandbox, deep=intake.type == "new_project" or intake.hard, files=intake.existing_files()
+            )
         task = await self._create_task(intake)
         return await self._single(sandbox, task)
 
@@ -661,11 +669,15 @@ class SessionTurn:
         return await self._single(sandbox, task, decision=decision, handoff=handoff, trigger="STOP")
 
     # ------------------------------------------------------------------ plans
-    async def _propose_plan(self, sandbox: SandboxHandle, *, deep: bool = False) -> TurnResult:
+    async def _propose_plan(
+        self, sandbox: SandboxHandle, *, deep: bool = False, files: list[str] | None = None
+    ) -> TurnResult:
+        """`files`: the files the intake's code analysis expects to change (ADR 0029); the planner's repo map lists
+        them first."""
         brief = TaskBrief(
             title="Plan the user's request.",
             description="\n\n".join(p for p in [self.text, self.history] if p),
-            files_hint=self.mentions,
+            files_hint=list(dict.fromkeys([*self.mentions, *(files or [])]))[:HINT_FILES],
         )
         parsed, model_id = await self.planner_run(
             brief, PlanResult, task_id=None, with_model=True, role="planner_deep" if deep else "planner"
@@ -901,7 +913,9 @@ class SessionTurn:
                 risk_tags=list(intake.risk_tags),
                 hard=intake.hard,
                 est_files=intake.est_files,
-                files_hint=self.mentions,
+                cross_module=intake.cross_module,
+                # The analysed files come after the user's mentions: the task pack loads them (ADR 0029).
+                files_hint=list(dict.fromkeys([*self.mentions, *intake.existing_files()]))[:HINT_FILES],
                 status="pending",
                 attempts=0,
             )
@@ -1119,6 +1133,19 @@ class SessionTurn:
         return result, parsed
 
     async def _intake(self) -> IntakeResult:
+        """The intake (ADR 0029): the triage reads the message; for a change request a code search and (by depth) a
+        model that reads the matching code follow, and code checks the answer against the repository."""
+        triage, guessed = await self._triage()
+        if triage.type == "question" or self.mode == "plan" or self.sandbox is None:
+            # A question needs no code. In plan mode the planner reads the code itself.
+            return finalize(triage, None, text=self.text, skipped="a question or plan mode: no code analysis")
+        return await repository_intake(
+            self, self.sandbox, triage, guessed=guessed, setting=self.deps.intake_analysis
+        )
+
+    async def _triage(self) -> tuple[IntakeTriage, bool]:
+        """Stage 1: the small intake model reads the message and the project header. (triage, guessed): `guessed` is
+        True when no model answered and the triage is a default."""
         project_summary = str(self.settings.get("summary") or "")
         languages = ", ".join(self.settings.get("languages") or []) or "unknown"
         user = (
@@ -1128,21 +1155,20 @@ class SessionTurn:
         if self.history:
             user += "\n\n" + self.history
         messages = [
-            {"role": "system", "content": system_prompt("intake", extra=schema_block(IntakeResult))},
+            {"role": "system", "content": system_prompt("intake", extra=schema_block(IntakeTriage))},
             {"role": "user", "content": user},
         ]
         try:
             _, parsed = await self.utility_call(
-                "intake", "intake", messages, max_tokens=800, schema=IntakeResult, cacheable=True
+                "intake", "intake", messages, max_tokens=800, schema=IntakeTriage, cacheable=True
             )
         except (InvalidModelOutput, LlmError, NoModelAvailable) as exc:
-            # Intake only classifies. Without it, build the request as a feature: the executor still reads the
-            # code, and the verifier still checks the result.
+            # Without a triage, build the request as a feature: the code analysis and the checks still run.
             log.warning("turn.intake_default", session_id=self.session_id, error_type=type(exc).__name__)
-            return IntakeResult(type="feature", needs_plan=False, est_files=1, summary=self.text[:200])
-        assert isinstance(parsed, IntakeResult)
+            return IntakeTriage(type="feature", needs_plan=False, est_files=1, summary=self.text[:200]), True
+        assert isinstance(parsed, IntakeTriage)
         log.info("turn.intake", session_id=self.session_id, type=parsed.type, needs_plan=parsed.needs_plan)
-        return parsed
+        return parsed, False
 
     async def _finish_title(self) -> None:
         task = self._title_task

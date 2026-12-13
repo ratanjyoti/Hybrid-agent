@@ -70,6 +70,10 @@ class Settings(BaseSettings):
     REFERENCE_MODEL: str = "claude-opus-5-5"
     CONFIDENTIAL_MODE: bool = False
     ALLOW_TRIAL_ENDPOINTS: bool = True
+    # ADR 0029: how far the intake reads the code before it decides. auto: a code search for every change request,
+    # and a model that reads the matching code unless the change is small and low-risk; always: that model every
+    # time; off: the message alone (the intake before ADR 0029).
+    INTAKE_ANALYSIS: Literal["auto", "always", "off"] = "auto"
     MODELS_CONFIG: Path = BACKEND_DIR / "config" / "models.yaml"
     ROUTING_CONFIG: Path = BACKEND_DIR / "config" / "routing.yaml"
     FAKE_SCRIPTS_DIR: Path = BACKEND_DIR / "app" / "llm" / "fake_scripts"

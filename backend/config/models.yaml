@@ -474,6 +474,8 @@ role_limits:
   checker:           { max_output_tokens: 8000, reasoning_effort: low }
   checker_deep:      { max_output_tokens: 8000, reasoning_effort: medium }
   cheap_executor:    { max_output_tokens: 8000 }  # ADR 0028
+  # ADR 0029: reads ~6k tokens of code and answers with a short JSON; a little reasoning helps it read the code.
+  intake_analyst:    { max_output_tokens: 4000, reasoning_effort: low }
 
 # A profile inherits from hybrid and overrides only the roles it lists (plan C.1).
 role_bindings:
@@ -502,6 +504,8 @@ role_bindings:
     checker_deep:      [claude-sonnet-5-5, gpt-5.5, claude-opus-5-5]
     # ADR 0028: small tasks the open models cannot do or reach go here before Sonnet (20x cheaper per token).
     cheap_executor:    [claude-haiku-5-5]
+    # ADR 0029: the intake's code analysis. Free open models that read code well, then Haiku (about $0.001 a call).
+    intake_analyst:    [deepseek-v4.1-flash, glm-5.3, minimax-m3.1-flash, nemotron-3.5-super-vl, claude-haiku-5-5]
   frontier_only:
     open_executor:     [claude-sonnet-5-5, gpt-5.5]
     planner:           [claude-opus-5-5]
@@ -525,6 +529,7 @@ role_bindings:
     checker_deep:      [kimi-k3.1-pro, glm-5.3, deepseek-v4.1-flash, nemotron-3-ultra]
     # Never a paid model here (the step is skipped under open_only; this only keeps Haiku out of the profile).
     cheap_executor:    [nemotron-3.5-super-vl, nemotron-3-ultra]
+    intake_analyst:    [deepseek-v4.1-flash, glm-5.3, minimax-m3.1-flash, nemotron-3.5-super-vl]
   # LLM_MODE=fake replaces every profile with this one.
   fake:
     intake:            [fake-small]
@@ -543,3 +548,4 @@ role_bindings:
     checker:           [fake-open]
     checker_deep:      [fake-frontier]
     cheap_executor:    [fake-small]
+    intake_analyst:    [fake-open]

@@ -14,6 +14,7 @@ PROMPTS_DIR = Path(__file__).resolve().parent / "prompts"
 
 ROLE_PROMPT = {
     "intake": "intake",
+    "intake_analyst": "intake_analyst",  # ADR 0029
     "planner": "planner",
     "open_executor": "executor",
     "frontier_executor": "executor",
