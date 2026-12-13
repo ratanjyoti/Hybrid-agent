@@ -14,6 +14,7 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from app.api.deps import DB, CurrentUser
 from app.core.errors import bad_request
+from app.core.settings import get_settings
 from app.db.models import Escalation, LlmCall, Run, Task
 from app.db.models import Session as SessionRow
 from app.registry.registry import get_registry
@@ -130,6 +131,11 @@ async def usage(
     if session_id:
         call_where.append(LlmCall.session_id == session_id)
         task_where.append(Task.session_id == session_id)
+    elif get_settings().LLM_MODE == "live":
+        # Demo runs (LLM_MODE=fake) price the scripted models with made-up prices so the page has data. Once the app
+        # runs live, they are not money spent: 2026-12-13 the chart showed USD 0.60 of "frontier" spend that was all
+        # fake-frontier from a demo evaluation. A session's own popover still shows its calls.
+        call_where.append(LlmCall.model_id.not_like("fake-%"))
     cw = and_(*call_where)
     tw = and_(*task_where)
 

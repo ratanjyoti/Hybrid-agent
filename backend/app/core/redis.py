@@ -38,5 +38,5 @@ def push_token_key(session_id: str) -> str:
 
 
 def import_token_key(project_id: str) -> str:
-    """Redis key of a one-time git token for a project import (read once with GETDEL by the worker)."""
+    """Redis key of a git token for a project import (the worker deletes it when the import ends, retries included)."""
     return f"import_token:{project_id}"

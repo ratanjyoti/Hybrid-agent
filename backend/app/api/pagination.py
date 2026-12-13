@@ -20,12 +20,13 @@ def encode_cursor(values: list[Any]) -> str:
     return base64.urlsafe_b64encode(raw.encode()).decode().rstrip("=")
 
 
-def decode_cursor(cursor: str) -> list[Any]:
+def decode_cursor(cursor: str, size: int | None = None) -> list[Any]:
+    """The values of a cursor; `size`: how many it must hold (a wrong count was a 500 when the caller unpacked it)."""
     try:
         padded = cursor + "=" * (-len(cursor) % 4)
         values = json.loads(base64.urlsafe_b64decode(padded.encode()))
-        if not isinstance(values, list):
-            raise ValueError("cursor must be a list")
+        if not isinstance(values, list) or (size is not None and len(values) != size):
+            raise ValueError("cursor must be a list of the right length")
         return values
     except (ValueError, json.JSONDecodeError) as exc:
         raise bad_request("bad_cursor", "The cursor is not valid") from exc

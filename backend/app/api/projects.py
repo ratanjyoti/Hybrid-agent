@@ -123,7 +123,7 @@ async def get_owned_project(db: DB, user_id: str, project_id: str) -> Project:
 async def list_projects(db: DB, user: CurrentUser, page: Annotated[PageParams, Depends()]) -> ProjectPage:
     stmt = select(Project).where(Project.owner_id == user.id, not_chat())
     if page.cursor:
-        ts, pid = decode_cursor(page.cursor)
+        ts, pid = decode_cursor(page.cursor, 2)
         t = parse_dt(ts)
         stmt = stmt.where(or_(Project.updated_at < t, and_(Project.updated_at == t, Project.id < str(pid))))
     rows = (
@@ -197,7 +197,7 @@ async def create_project(body: ProjectCreate, db: DB, user: CurrentUser) -> Proj
     if isinstance(body.source, EmptySource):
         payload["template"] = body.source.template
     if isinstance(body.source, GitSource) and body.source.token:
-        # Held only in memory: Redis runs without persistence; the worker reads and deletes it (GETDEL).
+        # Held only in memory: Redis runs without persistence; the worker deletes it when the import ends.
         await get_redis().set(import_token_key(pid), body.source.token, ex=600)
         payload["has_token"] = True
     await enqueue(db, "import_project", payload, idempotency_key=f"import:{pid}", commit=False)

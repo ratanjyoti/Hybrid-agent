@@ -16,19 +16,38 @@ log = get_logger(__name__)
 
 
 async def ensure_admin(db: AsyncSession, settings: Settings) -> User:
-    """Create the admin user, or update its password hash when ADMIN_PASSWORD changed in env."""
+    """Create the admin user, or update its password hash when ADMIN_PASSWORD changed in env.
+
+    There is one admin (FR-A1). When ADMIN_EMAIL changes, the existing admin is renamed, so it keeps its projects, and
+    every other account gets an unusable password: before, a new user was created, the old email and password still
+    signed in (for instance after rotating a leaked password), and the new admin saw none of the old projects.
+    """
     email = settings.ADMIN_EMAIL.strip().lower()
     password = settings.ADMIN_PASSWORD or secrets.token_urlsafe(
         24
     )  # AUTH_MODE=none: unusable random password
     user = (await db.execute(select(User).where(User.email == email))).scalar_one_or_none()
     if user is None:
-        user = User(email=email, password_hash=hash_password(password))
-        db.add(user)
+        oldest = (
+            await db.execute(select(User).order_by(User.created_at, User.id).limit(1))
+        ).scalar_one_or_none()
+        if oldest is None:
+            user = User(email=email, password_hash=hash_password(password))
+            db.add(user)
+            log.info("auth.admin_created", email=email)
+        else:
+            user, oldest.email = oldest, email
+            user.password_hash = hash_password(password)
+            log.info("auth.admin_renamed", email=email)
         await db.commit()
-        log.info("auth.admin_created", email=email)
     elif settings.ADMIN_PASSWORD and not verify_password(user.password_hash, settings.ADMIN_PASSWORD):
         user.password_hash = hash_password(settings.ADMIN_PASSWORD)
         await db.commit()
         log.info("auth.admin_password_updated", email=email)
+    others = (await db.execute(select(User).where(User.id != user.id))).scalars().all()
+    for other in others:  # kept (they may own projects), but they can no longer sign in
+        other.password_hash = hash_password(secrets.token_urlsafe(24))
+        log.info("auth.other_user_locked", email=other.email)
+    if others:
+        await db.commit()
     return user

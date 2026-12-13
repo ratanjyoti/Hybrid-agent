@@ -64,11 +64,19 @@ async def import_project(job: ClaimedJob) -> None:
         template = str(job.payload.get("template") or (project.settings or {}).get("template") or "blank")
     token: str | None = None
     if job.payload.get("has_token"):
-        # One use only: GETDEL removes it whether or not the clone succeeds.
-        raw = await get_redis().getdel(import_token_key(pid))
+        # Read, not taken: a transient failure is retried by the queue, and the retry needs the token too (with
+        # GETDEL it cloned without it and failed as "authentication required"). Deleted once the import ends;
+        # the key's 10-minute expiry covers the rest.
+        raw = await get_redis().get(import_token_key(pid))
         token = raw.decode() if isinstance(raw, bytes) else raw
     ws = Workspace(get_manager(), pid)
     zip_path = job.payload.get("zip_path")
+
+    async def _done() -> None:
+        await _remove_upload(zip_path)
+        if token is not None:
+            await get_redis().delete(import_token_key(pid))
+
     try:
         result: ImportResult
         if source == "git":
@@ -88,15 +96,15 @@ async def import_project(job: ClaimedJob) -> None:
             message = message.replace(token, "***")
         log.warning("import.failed", project_id=pid, code=exc.code)
         await _set_project(pid, status="failed", error=f"{exc.code}: {message}"[:2000])
-        await _remove_upload(zip_path)
+        await _done()
         return
     except Exception as exc:
-        # Transient (Docker or network trouble): the queue retries with backoff; keep the zip for the retry.
+        # Transient (Docker or network trouble): the queue retries with backoff; keep the zip and the token for it.
         if job.attempts >= job.max_attempts:
             await _set_project(pid, status="failed", error=f"Import failed: {type(exc).__name__}")
-            await _remove_upload(zip_path)
+            await _done()
         raise
-    await _remove_upload(zip_path)
+    await _done()
 
     async with get_sessionmaker()() as db:
         project = await db.get(Project, pid)

@@ -37,8 +37,13 @@ async def _heartbeat_loop(job_id: str, stop: asyncio.Event) -> None:
         try:
             await asyncio.wait_for(stop.wait(), timeout=queue.HEARTBEAT_EVERY_S)
         except TimeoutError:
-            async with get_sessionmaker()() as db:
-                await queue.heartbeat(db, job_id)
+            # One failed beat (the database restarting) must not end the heartbeat: the next one may succeed, and
+            # without beats the janitor marks a job that is still running as interrupted.
+            try:
+                async with get_sessionmaker()() as db:
+                    await queue.heartbeat(db, job_id)
+            except Exception as exc:
+                log.warning("job.heartbeat_failed", error_type=type(exc).__name__)
 
 
 async def run_job(job: ClaimedJob, handlers: dict[str, Handler] | None = None) -> str:
@@ -65,7 +70,7 @@ async def run_job(job: ClaimedJob, handlers: dict[str, Handler] | None = None) -
     finally:
         stop.set()
         hb.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
+        with contextlib.suppress(asyncio.CancelledError, Exception):  # never replace the job's own result
             await hb
         structlog.contextvars.unbind_contextvars("job_id", "job_kind", "session_id")
     async with get_sessionmaker()() as db:
@@ -86,7 +91,15 @@ async def _slot(worker_id: str, stop: asyncio.Event) -> None:
                 await asyncio.wait_for(stop.wait(), timeout=POLL_S)
             continue
         log.info("job.start", job_id=job.id, kind=job.kind, attempt=job.attempts)
-        status = await run_job(job)
+        try:
+            status = await run_job(job)
+        except Exception as exc:
+            # Recording the outcome failed (the database went away). The slot lives on: a dead slot claims nothing
+            # again while the liveness check stays green. The janitor sees the job's missing heartbeat.
+            log.exception("job.record_failed", job_id=job.id, error_type=type(exc).__name__)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(stop.wait(), timeout=POLL_S)
+            continue
         log.info("job.end", job_id=job.id, kind=job.kind, status=status)
 
 

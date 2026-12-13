@@ -12,7 +12,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.ids import new_id
-from app.db.models import EvalRun, Job, Session
+from app.db.models import EvalRun, Job, Project, Session
 
 STALE_AFTER = timedelta(seconds=120)
 HEARTBEAT_EVERY_S = 20
@@ -173,6 +173,16 @@ async def _interrupt(db: AsyncSession, *conditions: Any, reason: str) -> list[tu
             .values(status="failed")
         )
     session_ids = [r.session_id for r in rows if r.session_id]
+    if eval_ids:
+        # Its sessions ran in-process, with no job of their own: without this they stayed "running" for good.
+        eval_projects = select(Project.id).where(Project.settings["eval_run_id"].astext.in_(eval_ids))
+        session_ids += (
+            await db.execute(
+                select(Session.id).where(
+                    Session.project_id.in_(eval_projects), Session.status.in_(["running", "waiting_approval"])
+                )
+            )
+        ).scalars()
     if session_ids:
         await db.execute(
             update(Session)

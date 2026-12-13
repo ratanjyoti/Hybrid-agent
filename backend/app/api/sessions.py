@@ -245,10 +245,32 @@ async def _busy(db: AsyncSession, session: SessionRow) -> bool:
     )
 
 
+async def lock_session_row(db: AsyncSession, session_id: str) -> None:
+    """Hold the session row until commit, so requests that start a turn for this session run one after another."""
+    await db.execute(select(SessionRow.id).where(SessionRow.id == session_id).with_for_update())
+
+
+async def claim_status(
+    db: AsyncSession, model: Any, row_id: str, expected: Any, values: dict[str, Any]
+) -> bool:
+    """Set `values` on the row only while its status is one of `expected` (atomic). False: another request changed
+    it first, e.g. a double-click on Approve or Resume; a concurrent second request waits for the first to commit,
+    then finds the status changed."""
+    statuses = [expected] if isinstance(expected, str) else list(expected)
+    result = await db.execute(
+        update(model)
+        .where(model.id == row_id, model.status.in_(statuses))
+        .values(**values)
+        .returning(model.id)
+        .execution_options(synchronize_session="fetch")
+    )
+    return result.scalar_one_or_none() is not None
+
+
 def _page_after(stmt: Any, cursor: str | None, ts_col: Any, id_col: Any) -> Any:
     if not cursor:
         return stmt
-    ts, rid = decode_cursor(cursor)
+    ts, rid = decode_cursor(cursor, 2)
     t = parse_dt(ts)
     return stmt.where(or_(ts_col < t, and_(ts_col == t, id_col < str(rid))))
 
@@ -261,13 +283,18 @@ async def post_message(
     idempotency_key: str | None,
     *,
     first: bool = False,
+    job_key: str | None = None,
 ) -> Accepted:
-    """Store the user message, emit `message.created`, enqueue `run_session_turn` (plan 4.3)."""
-    key = f"turn:{session.id}:{idempotency_key}" if idempotency_key else None
+    """Store the user message, emit `message.created`, enqueue `run_session_turn` (plan 4.3). `job_key`: the job's
+    idempotency key when the caller scopes it itself (a new session: the session id is new on every retry)."""
+    key = job_key or (f"turn:{session.id}:{idempotency_key}" if idempotency_key else None)
     if key:
         existing = (await db.execute(select(Job).where(Job.idempotency_key == key))).scalar_one_or_none()
         if existing is not None:
             return Accepted(message_id=str(existing.payload.get("message_id")), job_id=existing.id)
+    # One turn at a time: two messages sent at once both saw no queued job and both started a turn. With the row
+    # locked, the second waits for the first to commit and then sees its job.
+    await lock_session_row(db, session.id)
     if await _busy(db, session):
         raise conflict("session_busy", "The agent is still working on this session. Stop it or wait.")
     parsed = slash.parse(body.text)
@@ -355,6 +382,11 @@ async def create_session(
     project = await get_owned_project(db, user.id, project_id)
     if project.status != "ready":
         raise conflict("project_not_ready", "The project is not ready yet (import still running or failed)")
+    # A retried request with the same Idempotency-Key gets the session the first one made, not a second session
+    # (the key was scoped to the new session's id, which is different every time, so it never matched).
+    key = f"new_session:{project.id}:{idempotency_key}" if idempotency_key else None
+    if key and (same := await _session_of_job(db, key)) is not None:
+        return SessionCreated(session=to_out(same[0], project.name), **same[1].model_dump())
     parsed = slash.parse(body.text)
     session = SessionRow(
         project_id=project.id,
@@ -364,9 +396,20 @@ async def create_session(
     )
     db.add(session)
     await db.flush()
-    accepted = await post_message(db, session, body, idempotency_key, first=True)
+    sid = session.id
+    accepted = await post_message(db, session, body, idempotency_key, first=True, job_key=key)
+    if key and (same := await _session_of_job(db, key)) is not None and same[0].id != sid:
+        return SessionCreated(session=to_out(same[0], project.name), **same[1].model_dump())  # lost a race
     await db.refresh(session)
     return SessionCreated(session=to_out(session, project.name), **accepted.model_dump())
+
+
+async def _session_of_job(db: AsyncSession, key: str) -> tuple[SessionRow, Accepted] | None:
+    job = (await db.execute(select(Job).where(Job.idempotency_key == key))).scalar_one_or_none()
+    session = await db.get(SessionRow, job.session_id) if job is not None and job.session_id else None
+    if job is None or session is None:
+        return None
+    return session, Accepted(message_id=str(job.payload.get("message_id")), job_id=job.id)
 
 
 @router.get("/sessions", response_model=SessionPage)
@@ -557,6 +600,9 @@ async def resume_session(session_id: str, db: DB, user: CurrentUser) -> ResumeOu
     ).scalar_one_or_none()
     if message is None:
         raise conflict("nothing_to_resume", "The session has no message to resume")
+    if not await claim_status(db, SessionRow, session.id, RESUMABLE, {"status": "running"}):
+        await db.rollback()
+        raise conflict("not_resumable", "The session was resumed already")
     job_id = await enqueue(
         db,
         "run_session_turn",
@@ -580,6 +626,10 @@ async def decide_approval(approval_id: str, body: ApprovalDecision, db: DB, user
     session = await get_owned_session(db, user.id, approval.session_id)
     if approval.status != "pending":
         raise conflict("approval_decided", f"This request was already {approval.status}")
+    # Claim it first: two clicks on Retry (or Retry and Skip) both saw "pending" and each started a turn.
+    if not await claim_status(db, Approval, approval.id, "pending", {"decided_at": datetime.now(UTC)}):
+        await db.rollback()
+        raise conflict("approval_decided", "This request was already decided")
     job_id = None
     if approval.kind == "task_failed":
         from app.api.plans import decide_task_failure

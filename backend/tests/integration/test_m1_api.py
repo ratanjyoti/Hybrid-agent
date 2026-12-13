@@ -10,6 +10,38 @@ pytestmark = pytest.mark.integration
 LOGIN = {"email": "admin@example.com", "password": "correct horse battery staple"}
 
 
+async def test_changing_admin_email_renames_the_admin_and_locks_other_accounts(db: object) -> None:
+    """QA 2026-12-13: a new ADMIN_EMAIL created a second user; the old email and password still signed in, and the new
+    admin saw none of the old projects."""
+    from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.core.bootstrap import ensure_admin
+    from app.core.security import hash_password, verify_password
+    from app.core.settings import get_settings
+    from app.db.models import Project, User
+
+    assert isinstance(db, AsyncSession)
+    first = await ensure_admin(db, get_settings())
+    db.add(
+        Project(owner_id=first.id, name="Mine", source_type="empty", volume_name="ca_ws_m", status="ready")
+    )
+    db.add(User(email="leftover@example.com", password_hash=hash_password("old password")))
+    await db.commit()
+
+    rotated = get_settings().model_copy(
+        update={"ADMIN_EMAIL": "New@Example.com", "ADMIN_PASSWORD": "a brand new password"}
+    )
+    admin = await ensure_admin(db, rotated)
+    assert admin.id == first.id and admin.email == "new@example.com"  # same account: it keeps its projects
+    assert verify_password(admin.password_hash, "a brand new password")
+    users = {u.email: u for u in (await db.execute(select(User))).scalars()}
+    assert "admin@example.com" not in users  # the old email no longer signs in
+    assert not verify_password(users["leftover@example.com"].password_hash, "old password")
+    owners = (await db.execute(select(Project.owner_id))).scalars().all()
+    assert owners == [admin.id]
+
+
 async def test_login_good_and_bad(client: httpx.AsyncClient) -> None:
     r = await client.post("/api/v1/auth/login", json={**LOGIN, "password": "nope"})
     assert r.status_code == 401

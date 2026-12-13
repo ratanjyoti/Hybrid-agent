@@ -10,7 +10,8 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import EvalResult, EvalRun, Job
+from app.db.models import EvalResult, EvalRun, Job, Project, User
+from app.db.models import Session as SessionRow
 from tests.integration.test_eval_runner import _dataset
 
 pytestmark = pytest.mark.integration
@@ -128,10 +129,31 @@ async def test_run_left_by_a_worker_restart_does_not_block_the_next(
     (await db.get(EvalRun, first)).status = "running"  # type: ignore[union-attr]
     await db.commit()
 
-    # The worker restarts: the job is interrupted and its evaluation run is closed as failed.
+    # Its sessions run in-process, with no job of their own (one of this run, one of another run).
+    owner = (await db.execute(select(User.id))).scalars().first()
+    sessions = {}
+    for run_id in (first, "another-run"):
+        project = Project(
+            owner_id=owner,
+            name="Eval",
+            source_type="zip",
+            volume_name=f"ca-eval-{run_id}",
+            status="ready",
+            settings={"kind": "eval", "eval_run_id": run_id},
+        )
+        db.add(project)
+        await db.flush()
+        sessions[run_id] = SessionRow(project_id=project.id, mode="build", policy="auto", status="running")
+        db.add(sessions[run_id])
+    await db.commit()
+    ids = {run_id: row.id for run_id, row in sessions.items()}
+
+    # The worker restarts: the job is interrupted and its evaluation run is closed as failed, with its sessions.
     assert [jid for jid, _ in await interrupt_worker(db, "worker-old")] == [job.id]
     db.expire_all()
     assert (await db.get(EvalRun, first)).status == "failed"  # type: ignore[union-attr]
+    assert (await db.get(SessionRow, ids[first])).status == "interrupted"  # type: ignore[union-attr]
+    assert (await db.get(SessionRow, ids["another-run"])).status == "running"  # type: ignore[union-attr]
 
     # A run stuck from before this fix (active, dead job) is closed when the next run starts.
     (await db.get(EvalRun, first)).status = "running"  # type: ignore[union-attr]

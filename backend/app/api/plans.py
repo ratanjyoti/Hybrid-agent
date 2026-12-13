@@ -13,7 +13,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.control import clear_stop
-from app.agent.plans import approve_plan, proposed_payload
+from app.agent.plans import SKIPPED_SUMMARY, approve_plan, proposed_payload
 from app.agent.schemas import Acceptance, PlanTask
 from app.api.deps import DB, CurrentUser
 from app.core.errors import bad_request, conflict, not_found
@@ -192,16 +192,22 @@ async def get_plan(session_id: str, db: DB, user: CurrentUser) -> PlanOut | None
 
 @router.post("/plans/{plan_id}/approve", response_model=DecidedOut, status_code=202)
 async def approve(plan_id: str, body: ApproveIn, db: DB, user: CurrentUser) -> DecidedOut:
+    from app.api.sessions import claim_status
+
     plan, session = await _owned_plan(db, user.id, plan_id)
     if plan.status != "draft":
         raise conflict("plan_decided", f"This plan was already {plan.status}")
-    await _check_not_busy(db, session)
     edited = None
     if body.edited_tasks:
         ids = [t.id for t in body.edited_tasks]
         if len(set(ids)) != len(ids):
             raise bad_request("duplicate_task_id", "Two tasks have the same id")
         edited = [PlanTask.model_validate(t.model_dump()) for t in body.edited_tasks]
+    await _check_not_busy(db, session)
+    # Claim the draft first: two Approve clicks both saw "draft", and each created the tasks and started a turn.
+    if not await claim_status(db, Plan, plan.id, "draft", {"status": "approved"}):
+        await db.rollback()
+        raise conflict("plan_decided", "This plan was already decided")
     await approve_plan(db, plan, edited)
     job_id = await start_plan_job(db, session, {"plan_id": plan.id}, "Plan approved")
     await db.commit()
@@ -214,11 +220,14 @@ async def approve(plan_id: str, body: ApproveIn, db: DB, user: CurrentUser) -> D
 @router.post("/plans/{plan_id}/reject", response_model=DecidedOut)
 async def reject(plan_id: str, body: RejectIn, db: DB, user: CurrentUser) -> DecidedOut:
     """Reject the plan. With feedback, the planner makes a new plan that takes it into account."""
-    from app.api.sessions import MessageIn, post_message
+    from app.api.sessions import MessageIn, claim_status, post_message
 
     plan, session = await _owned_plan(db, user.id, plan_id)
     if plan.status != "draft":
         raise conflict("plan_decided", f"This plan was already {plan.status}")
+    if not await claim_status(db, Plan, plan.id, "draft", {"status": "rejected"}):
+        await db.rollback()
+        raise conflict("plan_decided", "This plan was already decided")
     plan.status = "rejected"
     plan.feedback = body.feedback.strip() or None
     plan.decided_at = datetime.now(UTC)
@@ -352,7 +361,7 @@ async def decide_task_failure(
         return "denied", None
     await _check_not_busy(db, session)
     if decision == "skip":
-        task.status, task.summary = "cancelled", "Skipped by you"
+        task.status, task.summary = "cancelled", SKIPPED_SUMMARY
         task.ended_at = datetime.now(UTC)
         job_id = await start_plan_job(db, session, {"plan_id": plan_id}, "Task skipped")
         return "allowed", job_id

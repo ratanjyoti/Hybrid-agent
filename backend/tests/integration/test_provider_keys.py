@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import keystore
+from app.core.settings import PROVIDER_KEY_ENVS
 from app.db.models import Setting
 
 pytestmark = pytest.mark.integration
@@ -19,7 +20,9 @@ SECRET = "sk-ant-test-0123456789abcdefWXYZ"
 
 @pytest.fixture(autouse=True)
 def _clean_keys(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    for name in keystore.EDITABLE_KEYS:
+    # Every provider env var, not only the editable keys: a local server's base URL (LMSTUDIO_API_BASE in the
+    # owner's .env) also counts as a provider for `has_provider_key`.
+    for name in {*keystore.EDITABLE_KEYS, *PROVIDER_KEY_ENVS}:
         monkeypatch.delenv(name, raising=False)
     keystore.reset_for_tests()
     yield

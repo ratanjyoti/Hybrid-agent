@@ -115,6 +115,12 @@ def test_bad_cursor() -> None:
     with pytest.raises(AppError) as exc:
         decode_cursor("not!!base64")
     assert exc.value.code == "bad_cursor"
+    # Valid base64 JSON with the wrong number of values was a 500 when the caller unpacked it (QA 2026-12-13).
+    for values in ([1], ["a", "b", "c"]):
+        with pytest.raises(AppError) as exc:
+            decode_cursor(encode_cursor(values), 2)
+        assert exc.value.code == "bad_cursor"
+    assert decode_cursor(encode_cursor(["t", "id"]), 2) == ["t", "id"]
 
 
 def test_backoff_grows_and_caps() -> None:

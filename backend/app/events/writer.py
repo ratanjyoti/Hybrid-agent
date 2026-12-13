@@ -218,6 +218,10 @@ class Coalescer:
 
     async def _later(self) -> None:
         await asyncio.sleep(self.interval_s)
+        # From here on this task is flushing, not waiting: flush() must wait for it (the lock), not cancel it. A
+        # cancel during the emit lost that text, because the buffer was already cleared.
+        if self._timer is asyncio.current_task():
+            self._timer = None
         await self._flush_buffer()
 
     async def flush(self) -> None:
