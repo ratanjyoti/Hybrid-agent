@@ -26,8 +26,8 @@ from sqlalchemy import select
 
 from app.agent.context import TaskBrief, task_message
 from app.agent.escalation import (
+    CHEAP_ROLE,
     ESCALATE_TO,
-    ESCALATED_ROLES,
     TASK_TIME_LIMIT_S,
     Action,
     FailureFacts,
@@ -38,6 +38,7 @@ from app.agent.escalation import (
     cheaper_first,
     escalate,
     trigger_for,
+    when_no_model,
 )
 from app.agent.handoff import MAX_HISTORY_LINES, build_handoff, diff_stats, parse_bullets, run_log, trim_diff
 from app.agent.judge import evidence
@@ -69,7 +70,7 @@ from app.core.logging import get_logger
 from app.db.models import Escalation, RoutingDecision, Task, Verification
 from app.llm.client import LlmError
 from app.registry.registry import NoModelAvailable
-from app.router.engine import RouteDecision, TaskFeatures, effective_policy
+from app.router.engine import RouteDecision, TaskFeatures, cheap_step, effective_policy
 from app.sandbox.workspace import Workspace
 
 if TYPE_CHECKING:
@@ -339,6 +340,7 @@ class TaskRunner:
         advice = ""  # the advisor's fix plan for the next run (ADR 0013)
         advise_first = decision.mode == "advise_then_open" and pending is None
         logic_state = LogicState()  # ADR 0016: the task's contract and the cases the logic check confirmed
+        cheap = cheap_step(await self.route_features(task), d)  # ADR 0028: small task, hybrid policy
 
         while True:
             if advise_first:
@@ -367,15 +369,17 @@ class TaskRunner:
                 avoid_models=tuple(avoid),
             )
             active = await self.turn.start(job, self.sandbox)
-            switch_failed = isinstance(active, RunReport) and pending is not None and pending.kind == "switch"
-            if switch_failed and pending is not None and role not in ESCALATED_ROLES:
-                # No other model is left for this role: escalate instead, with the handoff already built.
-                pending = Action(
-                    "escalate", pending.trigger, ESCALATE_TO, pending.reason + "; no other model"
-                )
-                role = ESCALATE_TO
+            nxt = (
+                when_no_model(pending, role, history, cheap=cheap) if isinstance(active, RunReport) else None
+            )
+            if nxt is not None:
+                # No usable model for this role (rate limits, an outage, no key; ADR 0028): the next step of the
+                # ladder, open -> cheap (small tasks) -> frontier, with the handoff already built.
+                pending = nxt
+                role = nxt.role or ESCALATE_TO
+                history.cheap_tried = history.cheap_tried or role == CHEAP_ROLE
                 budget = self.deps.router.budget_for(role)
-                rule_id, reason = pending.trigger, f"{pending.trigger}: {pending.reason}"
+                rule_id, reason = nxt.trigger, f"{nxt.trigger}: {nxt.reason}"
                 continue
             if isinstance(active, RunReport):
                 task = await self.set_task(task, status="failed", ended_at=datetime.now(UTC))
@@ -510,7 +514,8 @@ class TaskRunner:
             # Leave this run.
             closed = await active.close(last_outcome)
             assert action is not None
-            action = cheaper_first(action, role, history, advisor=d.advisor)  # ADR 0013: restart, advise
+            # ADR 0013: restart, advise; ADR 0028: the cheap executor for small tasks
+            action = cheaper_first(action, role, history, advisor=d.advisor, cheap=cheap)
             from_run, from_model = active.run_id, active.state.model_key
             if action.kind == "stop":
                 task = await self.set_task(task, status="failed", ended_at=datetime.now(UTC))
@@ -523,6 +528,7 @@ class TaskRunner:
                 await self.record_escalation(task, action, from_run, None, from_model, "planner")
                 task = await self.replan(task, last_outcome, plan_excerpt)
                 decision = await self.route(task)
+                cheap = cheap_step(await self.route_features(task), d)
                 role, budget, rule_id, reason = (
                     decision.role,
                     decision.budget,
@@ -546,6 +552,7 @@ class TaskRunner:
                 avoid.append(from_model)
             else:
                 role = action.role or ESCALATE_TO
+                history.cheap_tried = history.cheap_tried or role == CHEAP_ROLE
                 budget = self.deps.router.budget_for(role)
                 rule_id, reason = action.trigger, f"{action.trigger}: {action.reason}"
             pending = action

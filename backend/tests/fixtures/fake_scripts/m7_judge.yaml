@@ -1,9 +1,10 @@
 # ADR 0012: the second failure is a different kind of error (TypeError after an AssertionError) with no progress and
 # no regression ("changed"), so the judge is asked. It says escalate, and the task moves to the frontier executor.
+# A medium task (5 files): the cheap executor step of ADR 0028 is for small tasks, so this path is unchanged.
 name: m7_judge
 roles:
   intake:
-    - json: { type: bugfix, needs_plan: false, risk_tags: [], est_files: 1, hard: false, summary: "Fix the calculator" }
+    - json: { type: bugfix, needs_plan: false, risk_tags: [], est_files: 5, hard: false, summary: "Fix the calculator" }
   open_executor:
     - tools: [ { name: read_file, args: { path: "calc.py" } } ]
     - tools: [ { name: finish, args: { status: done, summary: "Looks fine." } } ]

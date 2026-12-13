@@ -1,9 +1,10 @@
 # ADR 0012: the open model keeps editing add() but the same test keeps failing with a similar error. The second
 # failed check is "stalled" (a similar error core), so the task escalates on E2 instead of using every attempt.
+# A medium task (5 files): the cheap executor step of ADR 0028 is for small tasks, so this path is unchanged.
 name: m7_churn
 roles:
   intake:
-    - json: { type: bugfix, needs_plan: false, risk_tags: [], est_files: 1, hard: false, summary: "Fix the calculator" }
+    - json: { type: bugfix, needs_plan: false, risk_tags: [], est_files: 5, hard: false, summary: "Fix the calculator" }
   open_executor:
     - tools: [ { name: read_file, args: { path: "calc.py" } } ]
     - tools: [ { name: str_replace, args: { path: "calc.py", old_str: "return a - b", new_str: "return b - a" } } ]

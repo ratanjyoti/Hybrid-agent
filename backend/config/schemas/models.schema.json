@@ -555,7 +555,8 @@
             "reviewer_lite",
             "advisor",
             "checker",
-            "checker_deep"
+            "checker_deep",
+            "cheap_executor"
           ]
         },
         "type": "object"
@@ -583,7 +584,8 @@
           "reviewer_lite",
           "advisor",
           "checker",
-          "checker_deep"
+          "checker_deep",
+          "cheap_executor"
         ]
       },
       "title": "Role Limits",

@@ -153,7 +153,9 @@ EXECUTOR_TOOLS = (
     "todo_write",
     "write_file",
 )
-EXECUTOR_ROLES = frozenset({"open_executor", "frontier_executor", "devops_executor", "rescue"})
+EXECUTOR_ROLES = frozenset(
+    {"open_executor", "frontier_executor", "devops_executor", "rescue", "cheap_executor"}
+)
 
 
 def _schema(name: str) -> dict[str, Any]:

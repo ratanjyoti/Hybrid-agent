@@ -114,6 +114,17 @@
           "title": "Advisor",
           "type": "boolean"
         },
+        "cheap_executor": {
+          "default": true,
+          "title": "Cheap Executor",
+          "type": "boolean"
+        },
+        "cheap_max_files": {
+          "default": 3,
+          "minimum": 1,
+          "title": "Cheap Max Files",
+          "type": "integer"
+        },
         "compaction_at": {
           "exclusiveMaximum": 1,
           "exclusiveMinimum": 0,
@@ -291,7 +302,8 @@
             "reviewer_lite",
             "advisor",
             "checker",
-            "checker_deep"
+            "checker_deep",
+            "cheap_executor"
           ],
           "title": "Role",
           "type": "string"

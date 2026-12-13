@@ -44,6 +44,10 @@ defaults:
   fresh_retry_tokens: 12000     # a retry over this size starts a new, short conversation
   lateral_before_frontier: true # E2 from the open executor: one try on another open model family first
   advisor: true                 # escalation from the open executor: advisor call + open retry before a frontier loop
+  # ADR 0028: a small task (up to cheap_max_files files, not hard, cross-module or risky) that the open models cannot
+  # do, or cannot reach (rate limits, outages), goes to the cheap executor (Claude Haiku) before the frontier executor.
+  cheap_executor: true
+  cheap_max_files: 3
   # ADR 0016: after the checks pass, an independent model writes a contract from the request, then tries to break the
   # change with tests it writes (run in the sandbox). Only a confirmed failing test goes back to the executor.
   logic_check:

@@ -19,6 +19,7 @@ ROLE_PROMPT = {
     "frontier_executor": "executor",
     "devops_executor": "executor",
     "rescue": "executor",
+    "cheap_executor": "executor",  # ADR 0028
     "reviewer": "reviewer",
     "ask": "ask",
     "small": "compaction",
@@ -29,8 +30,9 @@ ROLE_PROMPT = {
     "checker": "checker",  # ADR 0016
     "checker_deep": "checker",
 }
-# ADR 0013 (F7): the frontier executors get a short extra block (output is their most expensive part).
-FRONTIER_EXECUTORS = frozenset({"frontier_executor", "devops_executor", "rescue"})
+# ADR 0013 (F7): the paid executors get a short extra block (output is their most expensive part; ADR 0028 adds the
+# cheap executor).
+FRONTIER_EXECUTORS = frozenset({"frontier_executor", "devops_executor", "rescue", "cheap_executor"})
 
 
 @cache

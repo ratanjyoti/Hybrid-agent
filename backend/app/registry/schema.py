@@ -32,6 +32,7 @@ Role = Literal[
     "advisor",  # ADR 0013: one tool-free frontier call that writes a fix plan for the open executor
     "checker",  # ADR 0016: the logic check (contract, tests that try to break the change, second look)
     "checker_deep",  # ADR 0016: the logic check for risky tasks and required reviews
+    "cheap_executor",  # ADR 0028: a cheap paid model for small tasks, between the open and frontier executors
 ]
 ROLES: tuple[str, ...] = Role.__args__  # type: ignore[attr-defined]
 FRONTIER_ROLES = {
@@ -287,6 +288,11 @@ class RoutingDefaults(_Strict):
     fresh_retry_tokens: int = Field(default=12_000, gt=0)  # a longer retry starts a new, short conversation
     lateral_before_frontier: bool = True  # an advised retry runs on another open model family
     advisor: bool = True  # escalation from the open executor: an advisor call and an open retry first
+    # ADR 0028: a small task the open models cannot do (or reach) goes to the cheap executor before the frontier one
+    cheap_executor: bool = True
+    cheap_max_files: int = Field(
+        default=3, ge=1
+    )  # a task is small up to this many files (and not hard or risky)
     logic_check: LogicCheckSettings = Field(default_factory=LogicCheckSettings)  # ADR 0016
 
 

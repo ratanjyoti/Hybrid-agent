@@ -1,0 +1,17 @@
+# ADR 0028: a small task. The open model fails the same check twice (E2), so the cheap model (Claude Haiku in the hybrid
+# profile; the demo small model here) takes it, with no advisor call. It fails the same way, and only then does the
+# frontier executor run and fix the bug.
+name: m28_cheap
+roles:
+  intake:
+    - json: { type: bugfix, needs_plan: false, risk_tags: [], est_files: 1, hard: false, summary: "Fix the calculator" }
+  open_executor:
+    - tools: [ { name: read_file, args: { path: "calc.py" } } ]
+    - tools: [ { name: finish, args: { status: done, summary: "Looks fine to me." } } ]
+    - tools: [ { name: finish, args: { status: done, summary: "Still looks fine." } } ]
+  cheap_executor:
+    - tools: [ { name: finish, args: { status: done, summary: "Nothing to change." } } ]
+  frontier_executor:
+    - tools: [ { name: read_file, args: { path: "calc.py" } } ]
+    - tools: [ { name: str_replace, args: { path: "calc.py", old_str: "return a - b", new_str: "return a + b" } } ]
+    - tools: [ { name: finish, args: { status: done, summary: "Fixed add() on the frontier model." } } ]

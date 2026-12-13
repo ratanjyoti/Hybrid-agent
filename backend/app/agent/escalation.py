@@ -9,6 +9,7 @@
 | E6 | context too large after one compaction | escalate (frontier models have the largest windows) |
 | E7 | tool-call parse errors | switch endpoint or model in the same tier (once), then escalate |
 | E8 | risky, large or sampled diff | mandatory review; blocking issues count as a verifier failure |
+| E9 | no open model is reachable when the task starts | the cheap executor (small task) or the frontier executor |
 | Stop | a frontier run failed, or a budget is reached | task failed; offer Retry with the rescue model / Skip / Stop |
 
 "Frontier" here means the role, not the tier: under the `open_only` profile `frontier_executor` is bound to an open
@@ -17,6 +18,10 @@ model, and escalating again from there would never end.
 After a failed verifier ladder, `assess` (ADR 0012) replaces the plain "same signature twice" test of E1/E2 with three
 stages: (1) rules on the environment, progress and error similarity decide the clear cases; (2) a small judge model is
 asked only when the evidence is unclear; (3) `apply_judge` checks the judge's advice against the same limits.
+
+ADR 0028 puts a cheap paid executor (Claude Haiku in the hybrid profile) between the open and the frontier executor
+for small tasks: free open models first, then the cheap model, and the frontier model only when the cheap one fails
+too (`cheaper_first`, `when_no_model`).
 """
 
 from __future__ import annotations
@@ -33,6 +38,7 @@ if TYPE_CHECKING:
 
 ESCALATED_ROLES = frozenset({"frontier_executor", "devops_executor", "rescue"})
 ESCALATE_TO = "frontier_executor"
+CHEAP_ROLE = "cheap_executor"  # ADR 0028: between the open and the frontier executor, for small tasks
 MAX_REPLANS = 1
 MAX_SWITCHES = 1
 
@@ -72,6 +78,7 @@ TRIGGER_TEXT = {
     "E6": "the context grew too large",
     "E7": "the model could not be used (tool calls it sent could not be parsed, or it was not reachable)",
     "E8": "the review found blocking issues",
+    "E9": "no open model is reachable (rate limits or outages)",
     "ENV": "the sandbox environment has a problem",
 }
 
@@ -94,6 +101,9 @@ class TaskHistory:
     roles: list[str] = field(default_factory=list)
     restarts: int = 0  # ADR 0013: fresh restarts on the same model (E4, E5, E6)
     advised: bool = False  # ADR 0013: the advisor already wrote a fix plan for this task
+    cheap_tried: bool = (
+        False  # ADR 0028: the task already went to the cheap executor (or found it unavailable)
+    )
 
 
 def trigger_for(kind: OutcomeKind) -> str | None:
@@ -253,14 +263,20 @@ def escalate(trigger: str, role: str, history: TaskHistory, *, detail: str = "")
     return Action("escalate", trigger, ESCALATE_TO, reason)
 
 
-def cheaper_first(action: Action, role: str, history: TaskHistory, *, advisor: bool) -> Action:
-    """ADR 0013 (F5, M4): before a whole frontier run, try the cheaper steps, each once per task.
+def cheaper_first(
+    action: Action, role: str, history: TaskHistory, *, advisor: bool, cheap: bool = False
+) -> Action:
+    """ADR 0013 (F5, M4) and ADR 0028: before a whole frontier run, try the cheaper steps, each once per task.
 
     1. E4, E5 and E6 (a loop, a used-up budget, a full context) say little about the model's ability: one fresh run on
        the same model, with the handoff and a short conversation, comes first.
-    2. Any other escalation from the open executor first gets one advisor call (a frontier model, no tools) that writes
+    2. A small task (`cheap`: hybrid policy, see `router.cheap_step`) then goes to the cheap executor (Claude Haiku),
+       which does the work at a twentieth of the frontier price. Only when it fails too does the frontier executor run.
+    3. An unusable model (E7: unreachable, rate-limited, or sending broken tool calls) skips the advisor: a fix plan does
+       not help a model that cannot be reached, and the next open model was already tried (the E7 switch).
+    4. Any other escalation from the open executor first gets one advisor call (a frontier model, no tools) that writes
        a fix plan, and a fresh open-model run that follows it (on another model family when one is available).
-    3. Only when that fails too does the task get a frontier executor run, as before.
+    5. Only when that fails too does the task get a frontier executor run, as before.
     Everything else (switch, replan, stop, escalations from a frontier role) is returned unchanged.
     """
     if action.kind != "escalate" or action.role != ESCALATE_TO or role in ESCALATED_ROLES:
@@ -269,6 +285,14 @@ def cheaper_first(action: Action, role: str, history: TaskHistory, *, advisor: b
         return Action(
             "restart", action.trigger, role, action.reason + "; first one fresh restart on the same model"
         )
+    if role == CHEAP_ROLE:
+        return action  # the cheap executor failed too: the frontier executor takes over
+    if cheap and not history.cheap_tried:
+        return Action(
+            "escalate", action.trigger, CHEAP_ROLE, action.reason + "; first the cheap model (small task)"
+        )
+    if action.trigger == "E7":
+        return action
     if advisor and not history.advised:
         return Action(
             "advise",
@@ -277,3 +301,30 @@ def cheaper_first(action: Action, role: str, history: TaskHistory, *, advisor: b
             action.reason + "; first a fix plan from the advisor and a fresh open-model run",
         )
     return action
+
+
+def when_no_model(pending: Action | None, role: str, history: TaskHistory, *, cheap: bool) -> Action | None:
+    """ADR 0028: a run could not start because its role has no usable model. Returns where to go next, or None when the
+    task fails as before.
+    - At the start of a task (no pending action) on the open executor: every open model is rate-limited, down or
+      without a key. E9: a small task goes to the cheap executor, any other to the frontier executor.
+    - After an E7 switch that found no other open model, or a cheap step whose model is not available: the cheap
+      executor when it was not tried yet (small tasks), else the frontier executor.
+    """
+    if role in ESCALATED_ROLES:
+        return None
+    if pending is None:
+        if role != "open_executor":
+            return None
+        trigger, reason = "E9", TRIGGER_TEXT["E9"]
+    elif pending.kind == "switch" or pending.role == CHEAP_ROLE:
+        trigger, reason = pending.trigger, pending.reason
+    else:
+        return None
+    if role == CHEAP_ROLE:
+        return Action("escalate", trigger, ESCALATE_TO, reason + "; the cheap model is not available either")
+    if cheap and not history.cheap_tried:
+        return Action(
+            "escalate", trigger, CHEAP_ROLE, reason + "; no other open model, so the cheap model works"
+        )
+    return Action("escalate", trigger, ESCALATE_TO, reason + "; no other model")

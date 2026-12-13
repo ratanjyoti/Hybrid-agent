@@ -102,6 +102,7 @@ def fake_script(task: EvalTask, root: Path | None = None) -> dict[str, Any]:
             ],
             "open_executor": steps,
             "frontier_executor": steps,
+            "cheap_executor": steps,
             "rescue": steps,
             "reviewer": [{"json": {"verdict": "approve", "issues": []}}],
             "default": [{"say": "OK."}],

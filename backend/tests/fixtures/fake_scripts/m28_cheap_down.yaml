@@ -1,0 +1,13 @@
+# ADR 0028: a small task whose open model stops answering on its first call (auth error: the endpoint is parked, as a
+# rate limit or an outage would park it). E7 finds no other open model, so the cheap model fixes the bug: no advisor
+# call and no frontier run.
+name: m28_cheap_down
+roles:
+  intake:
+    - json: { type: bugfix, needs_plan: false, risk_tags: [], est_files: 1, hard: false, summary: "Fix the calculator" }
+  open_executor:
+    - error: auth
+  cheap_executor:
+    - tools: [ { name: read_file, args: { path: "calc.py" } } ]
+    - tools: [ { name: str_replace, args: { path: "calc.py", old_str: "return a - b", new_str: "return a + b" } } ]
+    - tools: [ { name: finish, args: { status: done, summary: "Fixed add() on the cheap model." } } ]

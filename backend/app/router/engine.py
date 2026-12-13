@@ -43,6 +43,22 @@ def effective_policy(policy: str, profile: str) -> str:
     return profile if policy == "auto" and profile in {"frontier_only", "open_only"} else policy
 
 
+def small_task(f: TaskFeatures, defaults: RoutingDefaults) -> bool:
+    """ADR 0028: a task the cheap executor may take when the open models fail: a few files, not hard, not
+    cross-module, not risky and not a new project."""
+    return (
+        f.est_files <= defaults.cheap_max_files
+        and not (f.hard or f.cross_module or f.risk_tags)
+        and f.type != "new_project"
+    )
+
+
+def cheap_step(f: TaskFeatures, defaults: RoutingDefaults) -> bool:
+    """ADR 0028: whether this task gets the cheap executor before the frontier executor. Only under the hybrid
+    policy: open_only never pays, and frontier_only does not use the open executor."""
+    return defaults.cheap_executor and f.policy == "auto" and small_task(f, defaults)
+
+
 def _matches(w: When, f: TaskFeatures) -> bool:
     checks: list[bool] = []
     if w.type_in is not None:

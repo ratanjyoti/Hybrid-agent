@@ -1,8 +1,9 @@
 # Stop (plan 5.4): the open and the frontier executor both fail; the user retries with the rescue model.
+# A medium task (5 files): the cheap executor step of ADR 0028 is for small tasks, so this path is unchanged.
 name: m7_rescue
 roles:
   intake:
-    - json: { type: bugfix, needs_plan: false, risk_tags: [], est_files: 1, hard: false, summary: "Fix the calculator" }
+    - json: { type: bugfix, needs_plan: false, risk_tags: [], est_files: 5, hard: false, summary: "Fix the calculator" }
   open_executor:
     - tools: [ { name: finish, args: { status: done, summary: "No change needed." } } ]
     - tools: [ { name: finish, args: { status: done, summary: "No change needed." } } ]

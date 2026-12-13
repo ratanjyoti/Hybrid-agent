@@ -49,10 +49,13 @@ const ROLE_TEXT: Record<string, string> = {
   frontier_executor: "Frontier executor (hard and risky tasks)",
   devops_executor: "DevOps executor",
   open_executor: "Open executor (most coding)",
+  cheap_executor: "Cheap executor (small tasks the open models cannot do or reach)",
   small: "Small (docs, titles, summaries)",
   ask: "Ask and chat",
   rescue: "Rescue (last resort, you approve it)",
   judge: "Escalation judge (decides when the checks are unclear)",
+  checker: "Logic check (tries to break a change that passed)",
+  checker_deep: "Deep logic check (risky tasks)",
 };
 
 const NUMBER_FIELDS: { key: keyof Defaults; label: string; step: number; min: number; max?: number; help: string }[] = [

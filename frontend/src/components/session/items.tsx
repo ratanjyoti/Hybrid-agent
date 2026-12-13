@@ -297,8 +297,9 @@ const TRIGGER_TEXT: Record<string, string> = {
   E4: "the run was going in circles",
   E5: "the run used up its budget",
   E6: "the context grew too large",
-  E7: "the model sent broken tool calls",
+  E7: "the model could not be used (not reachable, or broken tool calls)",
   E8: "the review found blocking issues",
+  E9: "no open model is reachable (rate limits or outages)",
 };
 
 /** Routing / escalation note (plan 7.5): a slim muted row with details on click. */

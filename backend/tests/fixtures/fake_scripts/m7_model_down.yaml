@@ -1,10 +1,11 @@
 # The open model stops answering on its first call (auth error: the endpoint is parked), so the pinned run ends with
 # model_unavailable. E7 switches model within the role; the role has no other model, so the task escalates to the
 # frontier executor with a handoff, which fixes the bug.
+# A medium task (5 files): the cheap executor step of ADR 0028 is for small tasks, so this path is unchanged.
 name: m7_model_down
 roles:
   intake:
-    - json: { type: bugfix, needs_plan: false, risk_tags: [], est_files: 1, hard: false, summary: "Fix the calculator" }
+    - json: { type: bugfix, needs_plan: false, risk_tags: [], est_files: 5, hard: false, summary: "Fix the calculator" }
   open_executor:
     - error: auth
   frontier_executor:

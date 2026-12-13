@@ -1,0 +1,10 @@
+# ADR 0028 (E9): every open model is parked when the task starts (the test marks the demo open model unhealthy). The
+# small task goes to the cheap model instead of failing with "no model available".
+name: m28_no_open
+roles:
+  intake:
+    - json: { type: bugfix, needs_plan: false, risk_tags: [], est_files: 1, hard: false, summary: "Fix the calculator" }
+  cheap_executor:
+    - tools: [ { name: read_file, args: { path: "calc.py" } } ]
+    - tools: [ { name: str_replace, args: { path: "calc.py", old_str: "return a - b", new_str: "return a + b" } } ]
+    - tools: [ { name: finish, args: { status: done, summary: "Fixed add() on the cheap model." } } ]
