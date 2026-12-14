@@ -98,12 +98,17 @@ Without a server, the backend can run on this PC behind a Cloudflare quick tunne
    After about 30 s, `https://<tunnel>/api/v1/healthz` should answer 200.
 3. Set the tunnel address on Vercel, then redeploy:
    ```bash
-   vercel env rm BACKEND_ORIGIN production --project <project> -y   # only when one is already set
-   vercel env add BACKEND_ORIGIN production --project <project>     # value: https://<tunnel>
+   vercel env add BACKEND_ORIGIN production --project <project> --value https://<tunnel> --force --yes
    vercel redeploy <last production deployment URL> --target production
    ```
-4. **The tunnel address changes** whenever the container restarts (also after a reboot). Repeat step 3 with the new
-   address.
+   `scripts/vercel-tunnel.sh refresh` (Git Bash) does steps 2 and 3 in one go and checks production at the end. It
+   redeploys the live production deployment, so local or unpushed changes are not shipped.
+4. **The tunnel breaks and its address changes.**
+   - Cloudflare deletes a quick tunnel when this PC sleeps or loses its network for a while.
+   - The container keeps running but only logs `Unauthorized: Tunnel not found`. It never recovers on its own.
+   - The Vercel site still loads, but every `/api/*` request answers 502.
+   - A restart or reboot also gives a new address.
+   - `scripts/vercel-tunnel.sh status` shows this. `scripts/vercel-tunnel.sh refresh` fixes it.
 5. **Stop:** `docker rm -f ca-tunnel`. Set `SSE_LONG_POLL_S=0` again. The Vercel site cannot reach a backend until
    `BACKEND_ORIGIN` points at one again.
 

@@ -68,8 +68,9 @@ Source of truth: `project_development_plan.md`. This log says where the build st
   - There is no server yet, so the backend runs **temporarily on this PC** (ADR 0019):
     - the `ca-tunnel` container (Cloudflare quick tunnel to `api:8000`);
     - `SSE_LONG_POLL_S=25`, and `APP_ORIGIN` lists localhost and the Vercel addresses.
-  - The tunnel address is in Vercel's `BACKEND_ORIGIN` only, not in the repo. When the container restarts, the address
-    changes: then follow `docs/deploy.md` "Temporary: backend on this PC" step 3.
+  - The tunnel address is in Vercel's `BACKEND_ORIGIN` only, not in the repo. The tunnel dies when this PC sleeps
+    (Vercel then answers 502 on `/api/*`), and the address changes on every restart: run
+    `scripts/vercel-tunnel.sh refresh` (2026-12-14 entry below).
   - Stop the tunnel when the demo or test is over (it exposes sign-in, and the worker controls this PC's Docker).
 
 - **Push to GitHub and folder upload (owner request, ADR 0020, 2026-12-11):**
@@ -113,8 +114,11 @@ Source of truth: `project_development_plan.md`. This log says where the build st
 ## Open questions for the owner
 - Frontier models: `ANTHROPIC_API_KEY` in `.env` is valid since 2026-12-11. It sees Opus 5.5, Sonnet 5.5, Haiku 5.5
   and Fable 5.2. The OpenAI account still returns `insufficient_quota`.
-- Vercel backend: the tunnel from this PC is a stopgap (ADR 0019). For lasting use, a Linux server for ADR 0018 is
-  needed. Still VERIFY: the largest upload Vercel forwards.
+- Vercel backend: the tunnel from this PC is a stopgap (ADR 0019). It breaks whenever the PC sleeps (seen 2026-12-12
+  and 2026-12-13). For lasting use, choose either a Linux server for ADR 0018, or a named Cloudflare tunnel, which
+  needs a Cloudflare account and a domain and gives a fixed address. Still VERIFY: the largest upload Vercel forwards.
+- Vercel serves commit `5d9ce84` (2026-12-11). Local `main` is 27 commits ahead, including web fixes. Pushing `main`
+  deploys them, because GitHub is connected to the Vercel project.
 - NVIDIA keys were pasted into the chat (2026-12-09, 2026-12-11 and 2026-12-13), so rotating them at
   build.nvidia.com is recommended.
 - Optional: delete the old, unused Docker data disk on C:
@@ -1340,3 +1344,29 @@ The owner asked for a stronger check that generated code does what the request s
   - `m7_plan` now uses a 6-file task.
   - Backend unit 472 passed, 2 skipped; ruff, format and mypy clean.
   - Full integration suite 109 passed, 0 failed (10 min 17 s).
+
+### 2026-12-14: Vercel site answered 502 on every API call; tunnel refresh script (owner request)
+- **Symptom.** The Vercel production page loaded, but every `/api/*` request answered 502, so nobody could sign in.
+- **Cause.** The Cloudflare quick tunnel (ADR 0019) was gone.
+  - The first address worked from 2026-12-11 16:22 to 22:07 UTC. The PC was then offline overnight, and on
+    2026-12-12 05:50 Cloudflare answered `Unauthorized: Tunnel not found`.
+  - On 2026-12-13 02:58 a container restart gave a second address. It worked about 2 hours and died the same way at
+    04:47. Vercel never had that address.
+  - The container stays "Up" and retries forever (1,876 errors), so `docker ps` looked healthy.
+- **Fix.**
+  - New `scripts/vercel-tunnel.sh` (Git Bash):
+    - `status` shows the tunnel address and its healthz, warns when Cloudflare has deleted the tunnel, and shows
+      production's healthz through Vercel;
+    - `refresh` restarts `ca-tunnel` and waits for the API to answer through the new address. It then sets
+      `BACKEND_ORIGIN` (`vercel env add --value --force --yes`) and redeploys the live production deployment, so
+      local or unpushed changes are not shipped. Last, it checks production.
+  - Ran `refresh`: 1 min 37 s, including a 52 s Vercel build.
+  - `docs/deploy.md` (step 3 and the failure mode) and ADR 0019 (consequences) are updated.
+- **Checked on production through Vercel after the fix:**
+  - page 200, healthz 200;
+  - `/auth/me` 401 and `/sessions` 401 before sign-in;
+  - sign-in with a foreign `Origin` 403;
+  - sign-in with the Vercel `Origin` and a wrong password 401 `invalid_credentials`, which shows the API's password
+    check was reached.
+- **Not fixed (owner decision).** The quick tunnel will break again the next time this PC sleeps. A fixed address
+  needs either the ADR 0018 server, or a named Cloudflare tunnel on an account with a domain.

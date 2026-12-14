@@ -52,6 +52,10 @@
     anything longer.
 - **The PC must stay on.** If the tunnel restarts, it gets a new address. Then update `BACKEND_ORIGIN` on Vercel and
   redeploy (`docs/deploy.md`).
+  - Seen on 2026-12-12 and 2026-12-13: a sleep or network drop is enough. Cloudflare deletes the quick tunnel, and
+    cloudflared retries forever with `Unauthorized: Tunnel not found`. Vercel answers 502 on `/api/*`.
+  - `scripts/vercel-tunnel.sh refresh` starts a new tunnel, updates `BACKEND_ORIGIN` and redeploys.
+  - A stable address needs the server of ADR 0018, or a named tunnel on a Cloudflare account with a domain.
 - **Latency.** Live events arrive in batches. On a test session, an event published 3 s into an idle response arrived
   0.9 s later through Vercel and the tunnel. Each open session page makes about one request every 25 s when idle.
 - **Checked on 2026-12-11 (production on Vercel through the tunnel):**
