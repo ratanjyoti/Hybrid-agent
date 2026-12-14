@@ -18,7 +18,14 @@ import pytest
 
 from app.core.ids import new_id
 from app.jobs.queue import ClaimedJob
-from app.sandbox.manager import SandboxError, SandboxManager, session_container_name, worktree_path
+from app.sandbox.manager import (
+    LABEL_KIND,
+    LABEL_SESSION,
+    SandboxError,
+    SandboxManager,
+    session_container_name,
+    worktree_path,
+)
 from app.sandbox.workspace import MergeConflict, Workspace
 
 pytestmark = [pytest.mark.docker]
@@ -417,8 +424,15 @@ async def test_remove_worktree_and_janitor(manager: SandboxManager, project: Wor
     await project.remove_worktree(c, sid)  # type: ignore[arg-type]
     gone = await manager.sh(c, f"test -e {worktree_path(sid)}; echo $?", check=False)
     assert gone.stdout.strip() == "1"
-    removed = await manager.janitor(keep_sessions=set())
-    assert session_container_name(sid) in removed
+    # Keep every other session's sandbox: the tests share the Docker host with the running app, and an empty keep
+    # set removed the sandbox of a live session in the middle of its checks (2026-12-14).
+    others = {
+        c.labels.get(LABEL_SESSION)
+        for c in manager.client.containers.list(all=True, filters={"label": f"{LABEL_KIND}=session"})
+    } - {sid}
+    removed = await manager.janitor(keep_sessions={s for s in others if s})
+    assert removed.count(session_container_name(sid)) == 1
+    assert not [n for n in removed if n.startswith("ca-sbx-") and n != session_container_name(sid)]
 
 
 @pytest.mark.integration
