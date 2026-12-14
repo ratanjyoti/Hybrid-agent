@@ -124,6 +124,8 @@ class SandboxManager:
         self._running: dict[str, RunningExec] = {}
         self._last_used: dict[str, float] = {}
         self._lock = asyncio.Lock()
+        # How each container this process made was created: one removed under a running turn is made again (ADR 0035).
+        self._specs: dict[str, dict[str, Any]] = {}
 
     # ------------------------------------------------------------------ docker plumbing
     @property
@@ -267,6 +269,7 @@ class SandboxManager:
 
         async with self._lock:
             container = await self._run(_ensure)
+        self._specs[name] = kwargs
         self._last_used[name] = time.monotonic()
         return container
 
@@ -305,6 +308,7 @@ class SandboxManager:
 
         await self._run(_remove)
         self._last_used.pop(name, None)
+        self._specs.pop(name, None)  # removed on purpose: never made again by a stray command
 
     async def stop_idle(self, idle_minutes: int | None = None) -> list[str]:
         """Stop session containers unused for SANDBOX_IDLE_MINUTES (they restart on demand)."""
@@ -346,6 +350,8 @@ class SandboxManager:
             return removed
 
         removed: list[str] = await self._run(_sweep)
+        for name in removed:
+            self._specs.pop(name, None)
         if removed:
             log.info("sandbox.janitor_removed", count=len(removed))
         return removed
@@ -353,17 +359,54 @@ class SandboxManager:
     # ------------------------------------------------------------------ exec
     def _exec_create(self, container: Container, cmd: list[str], **kwargs: Any) -> str:
         """Create an exec (in a worker thread). A container that stop_idle() stopped is started again first: a run
-        that waits for an approval or an answer longer than SANDBOX_IDLE_MINUTES must still be able to go on."""
+        that waits for an approval or an answer longer than SANDBOX_IDLE_MINUTES must still be able to go on. One that
+        was removed is made again (ADR 0035)."""
         api = self.client.api
         try:
             created = api.exec_create(container.id, cmd, **kwargs)
         except docker.errors.APIError as exc:
-            if getattr(exc, "status_code", None) != 409:  # 409: the container is not running
+            status = 404 if isinstance(exc, docker.errors.NotFound) else getattr(exc, "status_code", None)
+            if status == 404 and self._recreate(container):
+                created = api.exec_create(container.id, cmd, **kwargs)
+            elif status == 409:  # the container is not running
+                log.info("sandbox.restarted", container=container.name)
+                api.start(container.id)
+                created = api.exec_create(container.id, cmd, **kwargs)
+            else:
                 raise
-            log.info("sandbox.restarted", container=container.name)
-            api.start(container.id)
-            created = api.exec_create(container.id, cmd, **kwargs)
         return str(created["Id"])
+
+    def _recreate(self, container: Container) -> bool:
+        """The container was removed under a running turn (a cleanup outside this worker, a `docker rm`). Its files are
+        on the project volume, so a new one with the same settings carries on where it stopped. The object is updated
+        in place, as Container.reload() does, so every holder of it reaches the new container. False when this process
+        did not make the container, or removed it on purpose."""
+        spec = self._specs.get(container.name)
+        if spec is None:
+            return False
+        try:
+            fresh = self.client.containers.run(**spec)
+        except docker.errors.APIError as exc:  # made again by a racing command
+            if getattr(exc, "status_code", None) != 409:
+                raise
+            fresh = self.client.containers.get(container.name)
+            if fresh.status != "running":
+                fresh.start()
+                fresh.reload()
+        container.attrs = fresh.attrs
+        log.warning("sandbox.recreated", container=container.name)
+        return True
+
+    def _put_archive(self, container: Container, dest_dir: str, data: Any) -> bool:
+        """put_archive (in a worker thread), making a removed container again first, as _exec_create does."""
+        try:
+            return bool(container.put_archive(dest_dir, data))
+        except docker.errors.NotFound:
+            if not self._recreate(container):
+                raise
+            if hasattr(data, "seek"):
+                data.seek(0)
+            return bool(container.put_archive(dest_dir, data))
 
     async def exec(
         self,
@@ -605,7 +648,7 @@ class SandboxManager:
                 info.mtime = int(time.time())
                 tar.addfile(info, io.BytesIO(data))
         buf.seek(0)
-        ok = await self._run(container.put_archive, dest_dir, buf.getvalue())
+        ok = await self._run(self._put_archive, container, dest_dir, buf.getvalue())
         if not ok:
             raise SandboxError("copy_failed", f"Could not copy files to {dest_dir}")
 
@@ -622,7 +665,7 @@ class SandboxManager:
                     with open(src_path, "rb") as fh:
                         tar.addfile(info, fh)
                 tmp.seek(0)
-                return bool(container.put_archive(dest_dir, tmp))
+                return self._put_archive(container, dest_dir, tmp)
 
         if not await self._run(_put):
             raise SandboxError("copy_failed", f"Could not copy {name} to {dest_dir}")

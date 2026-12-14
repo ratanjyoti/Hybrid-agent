@@ -374,6 +374,94 @@ async def test_exec_does_not_hide_other_docker_errors() -> None:
     assert api.started == []
 
 
+class DockerModel:
+    """Like docker's Container: id and name come from attrs, so replacing attrs points it at another container."""
+
+    def __init__(self, cid: str, name: str) -> None:
+        self.attrs = {"Id": cid, "Name": f"/{name}"}
+        self.status = "running"
+        self.archives: list[str] = []
+
+    @property
+    def id(self) -> str:
+        return self.attrs["Id"]
+
+    @property
+    def name(self) -> str:
+        return self.attrs["Name"].lstrip("/")
+
+    def put_archive(self, path: str, data: Any) -> bool:
+        if self.id in GONE:
+            raise docker.errors.NotFound("No such container")
+        self.archives.append(path)
+        return True
+
+    def remove(self, force: bool = False) -> None:
+        GONE.add(self.id)
+
+
+GONE: set[str] = set()
+
+
+class Containers:
+    """containers.get/run of a Docker host where nothing exists until run() makes it."""
+
+    def __init__(self) -> None:
+        self.made: list[dict[str, Any]] = []
+        self.by_name: dict[str, DockerModel] = {}
+
+    def get(self, name: str) -> DockerModel:
+        c = self.by_name.get(name)
+        if c is None or c.id in GONE:
+            raise docker.errors.NotFound("No such container")
+        return c
+
+    def run(self, **kwargs: Any) -> DockerModel:
+        self.made.append(kwargs)
+        c = DockerModel(f"cid{len(self.made)}", kwargs["name"])
+        self.by_name[kwargs["name"]] = c
+        return c
+
+
+class GoneApi(FakeApi):
+    def exec_create(self, cid: str, cmd: list[str], **kwargs: Any) -> dict[str, str]:
+        if cid in GONE:
+            raise docker.errors.NotFound("No such container")
+        return super().exec_create(cid, cmd, **kwargs)
+
+
+async def test_a_container_removed_under_a_running_turn_is_made_again() -> None:
+    """Live 2026-12-14: a test run's janitor removed a live session's sandbox during its logic check; every later
+    command failed with NotFound and the turn ended "failed: internal" (ADR 0035)."""
+    containers, api = Containers(), GoneApi()
+    m = SandboxManager(Settings(), client=SimpleNamespace(api=api, containers=containers))  # type: ignore[arg-type]
+    c = await m.ensure_session_container("P1", "01SESSION0000000000000ABCDEF")
+    assert c.id == "cid1"
+    GONE.add("cid1")  # removed from outside
+
+    res = await m.exec(c, ["true"])
+    assert res.exit_code == 0 and c.id == "cid2"  # the same object now reaches the new container
+    assert containers.made[1] == containers.made[0]  # same name, volume, labels and limits
+
+    GONE.add("cid2")
+    streamed = await m.exec_stream(c, "echo hello", timeout_s=10)
+    assert streamed.stdout == "hello\n" and c.id == "cid3"
+
+    GONE.add("cid3")
+    await m.put_files(c, "/workspace", {"a.txt": b"x"})  # a copy with no exec before it
+    assert c.id == "cid4" and c.archives == ["/workspace"]
+
+
+async def test_a_container_removed_on_purpose_is_not_made_again() -> None:
+    containers, api = Containers(), GoneApi()
+    m = SandboxManager(Settings(), client=SimpleNamespace(api=api, containers=containers))  # type: ignore[arg-type]
+    c = await m.ensure_session_container("P1", "01SESSION0000000000000GHIJKL")
+    await m.remove_container(c.name)  # the session was deleted
+    with pytest.raises(docker.errors.NotFound):
+        await m.exec(c, ["true"])
+    assert len(containers.made) == 1
+
+
 async def test_put_files_makes_missing_folders_as_the_agent_user_first() -> None:
     """Docker's put_archive creates a missing parent folder as root, so the agent could not add or remove files there
     (a merge into a template project failed with "Permission denied")."""
