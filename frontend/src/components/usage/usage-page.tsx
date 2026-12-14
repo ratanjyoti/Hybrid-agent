@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowDown, ArrowUp, BarChart3, Info } from "lucide-react";
+import { ArrowDown, ArrowUp, BarChart3, ChevronDown, Info } from "lucide-react";
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip as ChartTooltip, XAxis, YAxis } from "recharts";
@@ -8,6 +8,7 @@ import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip as ChartTool
 import { EmptyState, ErrorState } from "@/components/common/empty-state";
 import { ListSkeleton } from "@/components/common/skeletons";
 import { Button } from "@/components/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -24,12 +25,15 @@ const SERIES = [
   { key: "small", label: "Small", color: "var(--color-chart-3)" },
 ] as const;
 
-/** ADR 0036: the free open models cost $0, so a day of their work only shows as tokens or calls. */
+/**
+ * ADR 0036: the free open models cost $0, so a day of their work only shows as tokens or calls. ADR 0039: tokens
+ * come first, so the chart shows the work whatever it cost.
+ */
 type Metric = "usd" | "tokens" | "calls";
 const METRICS: { key: Metric; label: string; title: string }[] = [
-  { key: "usd", label: "Spend", title: "Spend per day by tier" },
-  { key: "tokens", label: "Tokens", title: "Tokens per day by tier" },
-  { key: "calls", label: "Calls", title: "Model calls per day by tier" },
+  { key: "tokens", label: "Tokens", title: "Tokens per day" },
+  { key: "calls", label: "Calls", title: "Model calls per day" },
+  { key: "usd", label: "Spend", title: "Spend per day" },
 ];
 
 const iso = (d: Date) => d.toISOString().slice(0, 10);
@@ -43,12 +47,31 @@ const num = (v: number) => v.toLocaleString("en-US");
 /** 1234 -> "1,234", 1_234_567 -> "1.2M": token counts in KPI tiles. */
 const tokens = (v: number) =>
   v >= 1_000_000 ? `${(v / 1_000_000).toFixed(1)}M` : v >= 10_000 ? `${Math.round(v / 1000)}k` : num(v);
-/** Axis ticks with enough decimals that neighbouring ticks never read the same ($0.005 stays "$0.005"). */
-const axisUsd = (v: number) => {
-  if (v === 0) return "$0";
-  const decimals = v >= 1 ? 0 : Math.min(4, Math.max(2, 1 - Math.floor(Math.log10(v))));
-  return `$${v.toFixed(decimals)}`;
+/** 1,500,000 -> "1.5M", 250,000 -> "250k": exact, so a tick never reads like its neighbour. */
+const compact = (v: number) => {
+  const [div, unit] = v >= 1_000_000 ? [1_000_000, "M"] : v >= 1000 ? [1000, "k"] : [1, ""];
+  return `${Number((v / div).toFixed(3))}${unit}`;
 };
+
+/**
+ * Y-axis ticks at a round step (1, 2 or 5 x 10^n), all written with the same decimals: "$0.00 $0.05 $0.10 $0.15",
+ * never "$0.14 $0.10 $0.070". Spend steps by at least a cent, so two decimals are always exact; calls and tokens step
+ * by whole numbers.
+ */
+export function axisTicks(metric: Metric, max: number): { ticks: number[]; label: (v: number) => string } {
+  const floor = metric === "usd" ? 0.01 : 1;
+  let step = floor;
+  if (max > 0) {
+    const raw = max / 4;
+    const mag = 10 ** Math.floor(Math.log10(raw));
+    step = Math.max(floor, ([1, 2, 5, 10].find((n) => raw / mag <= n) ?? 10) * mag);
+  }
+  const ticks = Array.from({ length: Math.max(1, Math.ceil(max / step)) + 1 }, (_, i) => i * step);
+  if (metric === "tokens") return { ticks, label: compact };
+  if (metric === "calls") return { ticks, label: num };
+  const d = step >= 1 ? 0 : 2;
+  return { ticks, label: (v) => `$${v.toFixed(d)}` };
+}
 const shortDay = (day: string) =>
   new Date(`${day}T00:00:00Z`).toLocaleDateString("en-US", {
     month: "short",
@@ -108,10 +131,6 @@ function fmt(metric: Metric, v: number): string {
   return metric === "usd" ? usd(v, 4) : num(v);
 }
 
-/** Axis ticks: short, and never two neighbouring ticks that read the same. */
-function axis(metric: Metric, v: number): string {
-  return metric === "usd" ? axisUsd(v) : metric === "tokens" ? tokens(v) : num(v);
-}
 
 function ChartTip({ active, payload, metric }: { active?: boolean; payload?: { payload: DayRow }[]; metric: Metric }) {
   if (!active || !payload?.length) return null;
@@ -163,9 +182,10 @@ function Segmented<T extends string>({
   );
 }
 
-function SpendChart({ u }: { u: Usage }) {
-  const [metric, setMetric] = useState<Metric>("usd");
+function DayChart({ u }: { u: Usage }) {
+  const [metric, setMetric] = useState<Metric>("tokens");
   const rows = useMemo(() => dayRows(u, metric), [u, metric]);
+  const y = useMemo(() => axisTicks(metric, Math.max(0, ...rows.map((r) => r.total))), [metric, rows]);
   const [table, setTable] = useState(false);
   const title = METRICS.find((m) => m.key === metric)!.title;
   const totals = SERIES.map((s) => ({
@@ -173,9 +193,9 @@ function SpendChart({ u }: { u: Usage }) {
     total: rows.reduce((n, r) => n + r[s.key], 0),
   }));
   return (
-    <section aria-labelledby="spend-chart" className="space-y-3 rounded-xl border bg-surface p-4">
+    <section aria-labelledby="day-chart" className="space-y-3 rounded-xl border bg-surface p-4">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <h2 id="spend-chart" className="text-body font-medium">
+        <h2 id="day-chart" className="text-body font-medium">
           {title}
         </h2>
         <ul className="flex flex-wrap gap-x-4 gap-y-1 text-small" aria-label="Legend">
@@ -244,7 +264,10 @@ function SpendChart({ u }: { u: Usage }) {
                 minTickGap={16}
               />
               <YAxis
-                tickFormatter={(v: number) => axis(metric, v)}
+                ticks={y.ticks}
+                domain={[0, y.ticks[y.ticks.length - 1]]}
+                interval={0}
+                tickFormatter={y.label}
                 tick={{ fill: "var(--text-muted)", fontSize: 12 }}
                 axisLine={false}
                 tickLine={false}
@@ -313,7 +336,7 @@ function SortHead<T>({
   const active = s.key === k;
   return (
     <th
-      className={cn("py-2 font-medium", right && "text-right")}
+      className={cn("py-2 font-medium", right && "pl-4 text-right")}
       aria-sort={active ? (s.dir === "asc" ? "ascending" : "descending") : "none"}
     >
       <button
@@ -330,22 +353,25 @@ function SortHead<T>({
 
 const PAGE = 20;
 
+/** One Tokens column (ADR 0039): input + cached + output, the same count as the Tokens tile. */
 function ModelsTable({ u }: { u: Usage }) {
-  const s = useSorted(u.by_model, "cost_usd");
+  const rows = useMemo(
+    () => u.by_model.map((m) => ({ ...m, tokens: m.input_tokens + m.cached_tokens + m.output_tokens })),
+    [u.by_model],
+  );
+  const s = useSorted(rows, "tokens");
   return (
     <section aria-labelledby="by-model" className="space-y-2 rounded-xl border bg-surface p-4">
       <h2 id="by-model" className="text-body font-medium">
         By model
       </h2>
       <div className="relative overflow-x-auto">
-        <table className="w-full min-w-[560px] text-small tabular-nums" data-testid="usage-models">
+        <table className="w-full min-w-[300px] text-small tabular-nums" data-testid="usage-models">
           <thead className="text-left text-text-muted">
             <tr>
               <SortHead label="Model" k="display_name" s={s} />
               <SortHead label="Calls" k="calls" s={s} right />
-              <SortHead label="Input" k="input_tokens" s={s} right />
-              <SortHead label="Cached" k="cached_tokens" s={s} right />
-              <SortHead label="Output" k="output_tokens" s={s} right />
+              <SortHead label="Tokens" k="tokens" s={s} right />
               <SortHead label="Cost" k="cost_usd" s={s} right />
             </tr>
           </thead>
@@ -355,11 +381,9 @@ function ModelsTable({ u }: { u: Usage }) {
                 <td className="py-2">
                   {m.display_name} <span className="text-caption text-text-muted">· {m.tier}</span>
                 </td>
-                <td className="py-2 text-right">{num(m.calls)}</td>
-                <td className="py-2 text-right">{num(m.input_tokens)}</td>
-                <td className="py-2 text-right">{num(m.cached_tokens)}</td>
-                <td className="py-2 text-right">{num(m.output_tokens)}</td>
-                <td className="py-2 text-right">{usd(m.cost_usd, 4)}</td>
+                <td className="py-2 pl-4 text-right">{num(m.calls)}</td>
+                <td className="py-2 pl-4 text-right">{num(m.tokens)}</td>
+                <td className="py-2 pl-4 text-right">{usd(m.cost_usd, 4)}</td>
               </tr>
             ))}
           </tbody>
@@ -398,9 +422,9 @@ function SessionsTable({ u }: { u: Usage }) {
                     {r.title || "New session"}
                   </Link>
                 </td>
-                <td className="py-2 text-right">{usd(r.cost_usd, 4)}</td>
-                <td className="py-2 text-right">{r.tasks_passed}</td>
-                <td className="py-2 text-right">{r.escalations}</td>
+                <td className="py-2 pl-4 text-right">{usd(r.cost_usd, 4)}</td>
+                <td className="py-2 pl-4 text-right">{r.tasks_passed}</td>
+                <td className="py-2 pl-4 text-right">{r.escalations}</td>
               </tr>
             ))}
           </tbody>
@@ -423,27 +447,87 @@ function SessionsTable({ u }: { u: Usage }) {
   );
 }
 
-/** Today's figures and when the page last refreshed (ADR 0036). Shown when the period includes today. */
-function LiveLine({ u, updatedAt, fetching }: { u: Usage; updatedAt: number; fetching: boolean }) {
-  const today = u.by_day.find((d) => d.day === daysAgo(0));
+/**
+ * When the page last refreshed (ADR 0036). Shown when the period includes today; today's own figures are on the main
+ * tiles (ADR 0039). Not `aria-live`: the time changes every 10 s, and that is not a status change.
+ */
+function LiveBadge({ updatedAt, fetching }: { updatedAt: number; fetching: boolean }) {
   const time = new Date(updatedAt).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
   return (
-    <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-small" data-testid="usage-live" aria-live="polite">
-      <span className="inline-flex items-center gap-1.5 font-medium">
-        <span className={cn("size-2 rounded-full bg-success", fetching && "animate-pulse")} aria-hidden />
-        Live
-      </span>
-      <span className="tabular-nums">
-        Today: {num(today?.calls ?? 0)} model calls · {tokens(today?.tokens ?? 0)} tokens · {usd(today?.total_usd ?? 0)}
-      </span>
-      <span className="text-text-muted">
-        Updated {time}, every {LIVE_USAGE_MS / 1000} s
-      </span>
+    <p
+      className="inline-flex items-center gap-1.5 text-small text-text-muted min-[900px]:ml-auto"
+      data-testid="usage-live"
+      title={`Refreshes every ${LIVE_USAGE_MS / 1000} s while the period includes today`}
+    >
+      <span className={cn("size-2 rounded-full bg-success", fetching && "animate-pulse")} aria-hidden />
+      <span className="font-medium text-text">Live</span>· updated <span className="tabular-nums">{time}</span>
     </p>
   );
 }
 
-/** Usage `/usage` (plan 7.4): filters, KPI tiles, spend per day by tier with a table twin, tables by model and session. */
+/** The seven figures behind "More figures" (ADR 0039): useful when tuning the router, not needed to read the page. */
+function MoreFigures({ k }: { k: Usage["kpis"] }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Collapsible open={open} onOpenChange={setOpen}>
+      <CollapsibleTrigger asChild>
+        <Button variant="ghost" size="sm" className="-ml-2.5 text-text-muted hover:text-text">
+          <ChevronDown className={cn("size-4 transition-transform", open && "rotate-180")} aria-hidden />
+          <span>
+            More figures<span className="hidden font-normal sm:inline">: cost per task, saving, escalations, caching</span>
+          </span>
+        </Button>
+      </CollapsibleTrigger>
+      <CollapsibleContent className="pt-2">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <Kpi
+            label="Cost per resolved task"
+            value={k.cost_per_resolved_task_usd == null ? "-" : usd(k.cost_per_resolved_task_usd)}
+            hint="Spend divided by the tasks that passed their checks. It includes chat, planning and review calls."
+          />
+          <Kpi
+            label="Estimated saving"
+            value={usd(k.est_saving_usd)}
+            hint="An estimate: the same tokens priced at the reference frontier model, minus what was spent. Evaluation runs measure the real difference."
+            sub={`vs ${usd(k.est_frontier_cost_usd)} frontier-only (estimate)`}
+          />
+          <Kpi
+            label="Escalation rate"
+            value={pct(k.escalation_rate)}
+            hint="Share of tasks that were handed to a stronger model after failed checks, loops or errors."
+            sub={`${k.escalated_tasks} tasks escalated`}
+          />
+          <Kpi
+            label="Cache-hit rate"
+            value={pct(k.cache_hit_rate)}
+            hint="Share of prompt tokens read from the provider's prompt cache (cheaper)."
+          />
+          <Kpi
+            label="Tokens per resolved task"
+            value={k.tokens_per_resolved_task == null ? "-" : tokens(k.tokens_per_resolved_task)}
+            hint="All tokens in this period (prompt, cached prompt, output and reasoning) divided by the tasks that passed. Failed attempts are included, so this is the fair number to compare with a frontier-only setup."
+          />
+          <Kpi
+            label="Wasted on replaced attempts"
+            value={pct(k.wasted_share)}
+            hint="Tokens of runs that did not count: runs handed to another model or plan after they failed, and runs of tasks that failed. The estimated saving does not see this waste."
+            sub={`${tokens(k.wasted_tokens)} tokens, ${usd(k.wasted_cost_usd)}`}
+          />
+          <Kpi
+            label="Answers from cache"
+            value={num(k.cached_responses ?? 0)}
+            hint="Short one-off calls (request classification, titles, summaries) answered from the response cache: no tokens and no cost."
+          />
+        </div>
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
+
+/**
+ * Usage `/usage` (plan 7.4, made simpler by ADR 0039): filters, four main tiles with today's part, "More figures", a
+ * per-day chart with a table twin, tables by model and session.
+ */
 export function UsagePage() {
   const [period, setPeriod] = useState<Period>("30");
   const [from, setFrom] = useState(daysAgo(29));
@@ -451,16 +535,20 @@ export function UsagePage() {
   const [projectId, setProjectId] = useState("all");
   const projects = useProjects();
   const range = period === "custom" ? { from, to } : { from: daysAgo(Number(period) - 1), to: daysAgo(0) };
+  const live = range.to >= daysAgo(0); // only a period that includes today changes while you watch
   const usage = useUsage(
     {
       ...range,
       project_id: projectId === "all" ? undefined : projectId,
     },
     true,
-    range.to >= daysAgo(0), // only a period that includes today changes while you watch
+    live,
   );
   const u = usage.data;
   const k = u?.kpis;
+  const today = live ? u?.by_day.find((d) => d.day === daysAgo(0)) : undefined;
+  const todayCalls = today?.calls ?? 0;
+  const todayUsd = Number(today?.total_usd ?? 0);
 
   return (
     <div className="flex-1 overflow-y-auto">
@@ -499,10 +587,8 @@ export function UsagePage() {
             </SelectContent>
           </Select>
           <span className="text-caption text-text-muted">Days are UTC.</span>
+          {u && live && <LiveBadge updatedAt={usage.dataUpdatedAt} fetching={usage.isFetching} />}
         </div>
-        {u && range.to >= daysAgo(0) && (
-          <LiveLine u={u} updatedAt={usage.dataUpdatedAt} fetching={usage.isFetching} />
-        )}
 
         {usage.isPending ? (
           <ListSkeleton rows={5} />
@@ -510,61 +596,33 @@ export function UsagePage() {
           <ErrorState message={errorMessage(usage.error)} onRetry={() => usage.refetch()} />
         ) : u && k ? (
           <>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+              <Kpi
+                label="Model calls"
+                value={num(k.calls)}
+                hint="How many times the agent asked a model for an answer in this period."
+                sub={live ? `${num(todayCalls)} today` : undefined}
+              />
+              <Kpi
+                label="Tokens"
+                value={tokens(k.tokens)}
+                hint="Text sent to and received from the models: prompt, cached prompt, output and reasoning. The best measure of how much work was done."
+                sub={live ? `${tokens(today?.tokens ?? 0)} today` : undefined}
+              />
               <Kpi
                 label="Spend"
                 value={usd(k.spend_usd)}
-                hint="What the model calls in this period cost, at the prices in the model registry."
-                sub={`${num(k.calls)} model calls`}
+                hint="What the model calls cost, at the prices in the model registry. Models on a free endpoint cost $0: they add calls and tokens, not spend."
+                sub={live ? `${usd(todayUsd)} today${todayCalls > 0 && todayUsd === 0 ? " (free models)" : ""}` : undefined}
               />
               <Kpi
-                label="Cost per resolved task"
-                value={k.cost_per_resolved_task_usd == null ? "-" : usd(k.cost_per_resolved_task_usd)}
-                hint="Spend divided by the tasks that passed their checks. It includes chat, planning and review calls."
-                sub={`${k.resolved_tasks} of ${k.tasks} tasks passed`}
-              />
-              <Kpi
-                label="Estimated saving"
-                value={usd(k.est_saving_usd)}
-                hint="An estimate: the same tokens priced at the reference frontier model, minus what was spent. Evaluation runs measure the real difference."
-                sub={`vs ${usd(k.est_frontier_cost_usd)} frontier-only (estimate)`}
-              />
-              <Kpi
-                label="Escalation rate"
-                value={pct(k.escalation_rate)}
-                hint="Share of tasks that were handed to a stronger model after failed checks, loops or errors."
-                sub={`${k.escalated_tasks} tasks escalated`}
-              />
-              <Kpi
-                label="Cache-hit rate"
-                value={pct(k.cache_hit_rate)}
-                hint="Share of prompt tokens read from the provider's prompt cache (cheaper)."
+                label="Tasks passed"
+                value={`${k.resolved_tasks} of ${k.tasks}`}
+                hint="Tasks whose checks (build, lint, types, tests and review) passed in this period."
+                sub={k.tasks ? `${pct(k.resolved_tasks / k.tasks)} passed` : undefined}
               />
             </div>
-            <section aria-labelledby="usage-tokens" className="space-y-3">
-              <h2 id="usage-tokens" className="text-body font-semibold">
-                Tokens
-              </h2>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <Kpi
-                  label="Tokens per resolved task"
-                  value={k.tokens_per_resolved_task == null ? "-" : tokens(k.tokens_per_resolved_task)}
-                  hint="All tokens in this period (prompt, cached prompt, output and reasoning) divided by the tasks that passed. Failed attempts are included, so this is the fair number to compare with a frontier-only setup."
-                  sub={`${tokens(k.tokens)} tokens in all`}
-                />
-                <Kpi
-                  label="Wasted on replaced attempts"
-                  value={pct(k.wasted_share)}
-                  hint="Tokens of runs that did not count: runs handed to another model or plan after they failed, and runs of tasks that failed. The estimated saving above does not see this waste."
-                  sub={`${tokens(k.wasted_tokens)} tokens, ${usd(k.wasted_cost_usd)}`}
-                />
-                <Kpi
-                  label="Answers from cache"
-                  value={num(k.cached_responses ?? 0)}
-                  hint="Short one-off calls (request classification, titles, summaries) answered from the response cache: no tokens and no cost."
-                />
-              </div>
-            </section>
+            <MoreFigures k={k} />
             {k.calls === 0 ? (
               <div className="rounded-xl border bg-surface">
                 <EmptyState
@@ -575,8 +633,10 @@ export function UsagePage() {
               </div>
             ) : (
               <>
-                <SpendChart u={u} />
-                <div className="grid gap-6 min-[1600px]:grid-cols-2">
+                <DayChart u={u} />
+                {/* grid-cols-1 is minmax(0, 1fr): without it the column grows to the session table's min width and
+                    the page scrolls sideways on phones; now each table scrolls in its own box. */}
+                <div className="grid grid-cols-1 gap-6 min-[1600px]:grid-cols-2">
                   <ModelsTable u={u} />
                   <SessionsTable u={u} />
                 </div>

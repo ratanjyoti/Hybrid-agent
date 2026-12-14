@@ -1619,3 +1619,33 @@ The owner asked for a stronger check that generated code does what the request s
     without creating it. The workspace is renamed "No project", and an old "General chat" is renamed when read.
   - Starter chips: "Build a Next.js todo app" moved to the no-project chips, because in a project it builds there.
   - Home no longer sends to another project while the picked one imports (QA finding build-session-01).
+
+### 2026-12-14/15: Usage page "not updating"; a simpler Usage page (owner request; ADR 0039)
+- **Finding:** the page was updating. A read-only browser check on the local app and on Vercel saw `/usage` fetched
+  every 10 s, and today's calls went 258 -> 259 while we watched. API and database agreed (255 calls today at the
+  time, 2.0M tokens). It looked stuck because the first tile was Spend, and today's work ran on free NVIDIA NIM
+  endpoints (price 0 in `models.yaml`), so $0 is the real cost. The chart also opened on Spend.
+- **Owner's ask:** keep the data as it is; make the layout and information simple and easy to understand.
+- **What changed** (frontend only, `usage-page.tsx`):
+  - Four main tiles: Model calls, Tokens, Spend, Tasks passed, each with today's part ("255 today", "$0.00 today
+    (free models)").
+  - The other seven tiles are behind "More figures" (collapsed). Nothing was removed.
+  - A "Live · updated 12:06 AM" badge in the filter row replaces the live line.
+  - The chart opens on Tokens, and its y-axis has round steps with the same decimals on every tick (QA pages-config-13).
+  - By model has one Tokens column.
+  - Phones: the tables' grid no longer widens the page, which used to scroll sideways by about 220 px (QA
+    pages-config-02, ux-a11y-03).
+- **Checks:** ESLint, `tsc` and vitest (58 passed, 3 new in `usage-axis.test.ts`) were run on a clean copy of HEAD
+  plus these files, because QA fix agents were editing the working tree. The e2e "usage page" test was updated (it
+  reached `main` in 58903fd) but not run: the stack runs live. Screenshots `docs/screenshots/usage-*` at 1440x900 and
+  390x844, light and dark, were checked. No page or console errors, no sideways scroll.
+- **Deployed locally:** `web` was rebuilt from that clean copy (`git archive HEAD` + the Usage files) and restarted
+  with `--no-deps`. api and worker were not touched by this work. Vercel gets it when `main` is pushed (owner's call).
+- **Seen, owner to know:**
+  - Usage totals went down several times during the session (1,078 -> 1,031 calls), because deleting a session or
+    project also deletes its `llm_calls` (plan 4.4 cascade). The owner's own "Email hoaxes" session was deleted
+    from their Chrome at 18:31:52 UTC. ADR 0042 (QA fix round) keeps `llm_calls` after a delete; rows already gone
+    cannot be restored.
+  - Sessions with no project ran in Ask mode, which makes no tool calls (checked: 0 tool calls in today's three
+    chats), so the right panel's Changes and Terminal were empty for them. Files and commands appear once a chat
+    builds. ADR 0038's "build request gets its own project" is live once the worker is restarted.
