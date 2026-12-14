@@ -117,8 +117,8 @@ Source of truth: `project_development_plan.md`. This log says where the build st
 - Vercel backend: the tunnel from this PC is a stopgap (ADR 0019). It breaks whenever the PC sleeps (seen 2026-12-12
   and 2026-12-13). For lasting use, choose either a Linux server for ADR 0018, or a named Cloudflare tunnel, which
   needs a Cloudflare account and a domain and gives a fixed address. Still VERIFY: the largest upload Vercel forwards.
-- Vercel serves commit `5d9ce84` (2026-12-11). Local `main` is 27 commits ahead, including web fixes. Pushing `main`
-  deploys them, because GitHub is connected to the Vercel project.
+- Vercel deploys every push to `main` (GitHub is connected to the project). `main` was pushed on 2026-12-14 at the
+  owner's request; production then served `10e2799` (all pages 200, API checks as in the 2026-12-14 entry).
 - NVIDIA keys were pasted into the chat (2026-12-09, 2026-12-11 and 2026-12-13), so rotating them at
   build.nvidia.com is recommended.
 - Optional: delete the old, unused Docker data disk on C:
