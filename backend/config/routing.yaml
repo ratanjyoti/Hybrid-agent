@@ -54,6 +54,9 @@ defaults:
   # ADR 0031: the executor's tests passed and no file changed since: after this many steps a note asks for finish(),
   # after as many more the run ends as finished and the system's checks run (0: off).
   done_check_steps: 3
+  # ADR 0034: an executor run that has changed no file after this many steps gets one note to make the change now
+  # (in every finished live run the first change came by step 6; 0: off).
+  write_note_steps: 8
   # ADR 0016: after the checks pass, an independent model writes a contract from the request, then tries to break the
   # change with tests it writes (run in the sandbox). Only a confirmed failing test goes back to the executor.
   logic_check:

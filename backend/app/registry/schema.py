@@ -300,6 +300,9 @@ class RoutingDefaults(_Strict):
     # for it; after as many more the run ends as finished and the system's checks run. A run budget or a loop stop
     # in that state also ends as finished, so the work is checked instead of restarted. 0 turns it off.
     done_check_steps: int = Field(default=3, ge=0)
+    # ADR 0034: an executor run that has changed no file after this many steps gets one note to make the change now.
+    # In every finished live run the first change came by step 6. 0 turns it off.
+    write_note_steps: int = Field(default=8, ge=0)
     logic_check: LogicCheckSettings = Field(default_factory=LogicCheckSettings)  # ADR 0016
 
 

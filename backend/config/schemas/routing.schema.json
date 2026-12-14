@@ -217,6 +217,12 @@
         },
         "tool_parse_errors_window": {
           "$ref": "#/$defs/ToolParseWindow"
+        },
+        "write_note_steps": {
+          "default": 8,
+          "minimum": 0,
+          "title": "Write Note Steps",
+          "type": "integer"
         }
       },
       "required": [

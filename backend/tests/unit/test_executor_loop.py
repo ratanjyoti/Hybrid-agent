@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from app.agent.context import build_messages
-from app.agent.loop import DONE_NOTE, LoopDeps, OutcomeKind, RunState, executor_loop
+from app.agent.loop import DONE_NOTE, WRITE_NOTE, LoopDeps, OutcomeKind, RunState, executor_loop
 from app.agent.schemas import FinishArgs
 from app.agent.tools.runtime import ToolResult
 from app.agent.tools.specs import tools_for
@@ -330,3 +330,52 @@ async def test_done_check_off(tmp_path: Path) -> None:
     deps.defaults = deps.defaults.model_copy(update={"done_check_steps": 0})
     await executor_loop(state, deps)
     assert state.steps >= 10 and not any("call finish now" in str(m["content"]) for m in state.messages)
+
+
+# ---------------------------------------------------------------------- ADR 0034: the note to start writing
+FINISH = "    - tools: [{name: finish, args: {status: done, summary: Done.}}]\n"
+
+
+def write_notes(state: RunState) -> list[dict[str, Any]]:
+    return [
+        m for m in state.messages if m["role"] == "user" and "no file has changed yet" in str(m["content"])
+    ]
+
+
+async def test_a_run_that_only_reads_is_told_once_to_start_writing(tmp_path: Path) -> None:
+    """Live 2026-12-14: MiniMax read for 17 and 20 steps on a three-file task and never wrote, until E5 twice."""
+    fake = write_script(tmp_path, "reader", reads(12) + FINISH)
+    state, deps, *_ = make(fake, "reader")
+    out = await executor_loop(state, deps)
+    assert out.kind == OutcomeKind.FINISHED and state.steps == 13
+    assert write_notes(state) == [{"role": "user", "content": WRITE_NOTE.format(steps=8)}]
+    note = state.messages.index(write_notes(state)[0])
+    tool_results_before = [m for m in state.messages[:note] if m["role"] == "tool"]
+    assert len(tool_results_before) == 8  # sent once, right after the 8th step
+
+
+async def test_no_note_when_the_run_changed_a_file_or_cannot_write(tmp_path: Path) -> None:
+    fake = write_script(tmp_path, "writer", EDIT + reads(10) + FINISH)
+    state, deps, *_ = make(fake, "writer")
+    await executor_loop(state, deps)
+    assert state.steps == 12 and state.changed and write_notes(state) == []
+
+    fake = write_script(tmp_path, "asker", reads(10) + FINISH)
+    state, deps, *_ = make(fake, "asker")
+    state.tools = [t for t in state.tools if t["function"]["name"] not in ("write_file", "str_replace")]
+    await executor_loop(state, deps)
+    assert state.steps >= 10 and write_notes(state) == []
+
+    fake = write_script(tmp_path, "off", reads(10) + FINISH)
+    state, deps, *_ = make(fake, "off")
+    deps.defaults = deps.defaults.model_copy(update={"write_note_steps": 0})
+    await executor_loop(state, deps)
+    assert state.steps == 11 and write_notes(state) == []
+
+
+async def test_a_command_that_changes_nothing_does_not_count_as_a_change(tmp_path: Path) -> None:
+    bash = "    - tools: [{name: bash, args: {command: ls}}]\n"
+    fake = write_script(tmp_path, "lister", bash + reads(9) + FINISH)
+    state, deps, *_ = make(fake, "lister")
+    await executor_loop(state, deps)
+    assert not state.changed and len(write_notes(state)) == 1

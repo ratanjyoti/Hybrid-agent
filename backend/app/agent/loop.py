@@ -55,6 +55,15 @@ DONE_NOTE = (
     "is still missing, make that change."
 )
 DONE_REASON = "the tests passed and no file changed since"
+# ADR 0034: the executor read for a whole run and never wrote (live 2026-12-14: MiniMax, 17 and 20 steps on a
+# three-file task, researching translations and the git history, until E5 twice). In every finished live run the
+# first change came by step 6.
+WRITE_NOTE = (
+    "You have used {steps} steps and no file has changed yet. You have read enough to start: make the change the "
+    "task asks for now, then run the tests, which show what is still missing. Leave out what the task does not "
+    "mention (other modules, translations, packaging, the project's history). If no change is needed, call finish "
+    "and say why."
+)
 
 
 def green_run(tests: dict[str, Any]) -> bool:
@@ -139,6 +148,9 @@ class RunState:
     green_marker: str | None = None
     green_step: int = 0
     done_noted: bool = False
+    # ADR 0034: a file changed during this run; the note asking to start writing was sent.
+    changed: bool = False
+    write_noted: bool = False
 
 
 class RunStore(Protocol):
@@ -255,6 +267,10 @@ async def executor_loop(state: RunState, deps: LoopDeps) -> Outcome:
     # no longer say the work is done (ADR 0031).
     state.green_marker, state.done_noted = None, False
     done_steps = defaults.done_check_steps
+    # Only runs that can write get the note (ask mode and the planner read only).
+    write_steps = (
+        defaults.write_note_steps if any(t["function"]["name"] == "write_file" for t in state.tools) else 0
+    )
     if not state.context_tokens:
         state.context_tokens = state.estimator.messages(state.messages, state.tools or None)
 
@@ -401,6 +417,7 @@ async def executor_loop(state: RunState, deps: LoopDeps) -> Outcome:
         if any(r.mutating for r in results):
             new_marker = await deps.runtime.progress_marker()
             progressed = new_marker != marker
+            state.changed = state.changed or progressed
             marker = new_marker
         tests = [r.tests for r in results if r.tests is not None]
         if tests:
@@ -448,3 +465,7 @@ async def executor_loop(state: RunState, deps: LoopDeps) -> Outcome:
             if idle >= done_steps and not state.done_noted:
                 state.done_noted = True
                 state.messages.append({"role": "user", "content": DONE_NOTE.format(step=state.green_step)})
+        elif write_steps and state.steps >= write_steps and not (state.changed or state.write_noted):
+            state.write_noted = True
+            state.messages.append({"role": "user", "content": WRITE_NOTE.format(steps=state.steps)})
+            log.info("run.write_note", run_id=state.run_id, steps=state.steps)
