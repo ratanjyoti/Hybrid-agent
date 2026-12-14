@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Query
 from pydantic import BaseModel
@@ -23,6 +23,7 @@ router = APIRouter(tags=["usage"])
 
 MAX_DAYS = 366
 SESSION_ROWS = 500
+TIERS = ("frontier", "open", "small")
 
 
 class Kpis(BaseModel):
@@ -53,6 +54,15 @@ class DayRow(BaseModel):
     open_usd: Decimal
     small_usd: Decimal
     total_usd: Decimal
+    # ADR 0036: a day on the free open models costs $0, so the chart can also show the work in tokens and calls.
+    frontier_tokens: int = 0
+    open_tokens: int = 0
+    small_tokens: int = 0
+    tokens: int = 0
+    frontier_calls: int = 0
+    open_calls: int = 0
+    small_calls: int = 0
+    calls: int = 0
 
 
 class ModelRow(BaseModel):
@@ -191,12 +201,20 @@ async def usage(
 
     day = cast(func.date_trunc("day", LlmCall.created_at), Date).label("day")
 
-    def tier_sum(tier: str) -> ColumnElement[Decimal]:
-        return func.coalesce(func.sum(case((LlmCall.tier == tier, LlmCall.cost_usd), else_=0)), 0)
+    def tier_sum(tier: str, value: Any = LlmCall.cost_usd) -> ColumnElement[Any]:
+        return func.coalesce(func.sum(case((LlmCall.tier == tier, value), else_=0)), 0)
 
     days = (
         await db.execute(
-            select(day, tier_sum("frontier"), tier_sum("open"), tier_sum("small"), func.sum(LlmCall.cost_usd))
+            select(
+                day,
+                *(tier_sum(t) for t in TIERS),
+                func.sum(LlmCall.cost_usd),
+                *(tier_sum(t, tokens_of_call) for t in TIERS),
+                func.coalesce(func.sum(tokens_of_call), 0),
+                *(tier_sum(t, 1) for t in TIERS),
+                func.count(),
+            )
             .where(cw)
             .group_by(day)
             .order_by(day)
@@ -292,8 +310,22 @@ async def usage(
             cached_responses=cached_responses,
         ),
         by_day=[
-            DayRow(day=d, frontier_usd=_usd(f), open_usd=_usd(o), small_usd=_usd(sm), total_usd=_usd(t))
-            for d, f, o, sm, t in days
+            DayRow(
+                day=d,
+                frontier_usd=_usd(f),
+                open_usd=_usd(o),
+                small_usd=_usd(sm),
+                total_usd=_usd(t),
+                frontier_tokens=int(ft),
+                open_tokens=int(ot),
+                small_tokens=int(st),
+                tokens=int(tt),
+                frontier_calls=int(fc),
+                open_calls=int(oc),
+                small_calls=int(sc),
+                calls=int(tc),
+            )
+            for d, f, o, sm, t, ft, ot, st, tt, fc, oc, sc, tc in days
         ],
         by_model=[
             ModelRow(

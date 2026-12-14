@@ -1487,3 +1487,30 @@ The owner asked for a stronger check that generated code does what the request s
     project.
   - With the note, MiniMax's first run still reaches E5 (240k tokens) at step 20 on this task, because each step
     carries about 14k tokens. The restart finishes the work.
+
+### 2026-12-14: Usage page did not show live usage (owner request; ADR 0036)
+- **Cause.**
+  - The page fetched `/usage` once: no refresh interval, and focus refetch is off app-wide.
+  - Its chart counted dollars only. Today's work was all on free open models (148 calls, 1.6M tokens, $0.00), so the
+    day had no bar.
+- **Fix.**
+  - While the period includes today, the page refreshes every 10 s and on focus.
+  - A "Live" line shows today's calls, tokens and spend and the time of the last update.
+  - `by_day` carries tokens and calls per tier, and the chart has a Spend | Tokens | Calls switch.
+  - `schema.d.ts` was regenerated. This also added routing settings from ADR 0028-0031 and 0034 that had not been
+    regenerated before.
+- **Checks.**
+  - Integration `test_m8_api.py` and `test_token_efficiency_api.py`: 6 passed.
+  - vitest 52 passed. ESLint clean. `tsc` shows only the two `LayoutProps` errors that need `next build` types
+    (pre-existing).
+  - New assertions in `cost-models.spec.ts`, not run: the browser suite needs the demo stack, and the owner's stack
+    runs live.
+  - Read-only Playwright check on the local app:
+    - live line correct;
+    - `/usage` refetched within 12 s;
+    - Tokens and Calls tables match `llm_calls` (today: open 1,610,242 + small 17,805 tokens; 137 + 11 calls).
+
+    Screenshots `docs/screenshots/usage-*` at 1440x900 and 390x844, light and dark, checked (one retaken after the
+    toggle's colour transition).
+- **Deployed locally** (api, worker, web rebuilt). The Vercel frontend gets it only after `main` is pushed. The API
+  side already reaches Vercel through the tunnel, and the old frontend ignores the new fields.

@@ -571,7 +571,10 @@ export function useFileList(id: string, enabled = true) {
 }
 
 // ------------------------------------------------------------------ usage, models, routing (M8)
-export function useUsage(q: UsageQuery, enabled = true) {
+/** How often the Usage page refreshes while it is visible (ADR 0036). A hidden tab does not poll. */
+export const LIVE_USAGE_MS = 10_000;
+
+export function useUsage(q: UsageQuery, enabled = true, live = false) {
   return useQuery({
     queryKey: keys.usage(q),
     queryFn: () =>
@@ -581,6 +584,8 @@ export function useUsage(q: UsageQuery, enabled = true) {
         }),
       ),
     enabled,
+    refetchInterval: live ? LIVE_USAGE_MS : false,
+    refetchOnWindowFocus: live,
   });
 }
 

@@ -97,6 +97,14 @@ async def test_usage_matches_sql(auth_client: httpx.AsyncClient, db: AsyncSessio
     assert len(u["by_day"]) == 2
     today = u["by_day"][-1]
     assert Decimal(today["frontier_usd"]) == Decimal("0.3") and Decimal(today["open_usd"]) == Decimal("0.01")
+    # ADR 0036: tokens and calls per day and tier, so free open-model work shows on the chart too.
+    assert (today["open_tokens"], today["frontier_tokens"], today["small_tokens"]) == (4200, 2300, 0)
+    assert today["tokens"] == 6500 and (today["open_calls"], today["frontier_calls"], today["calls"]) == (
+        1,
+        1,
+        2,
+    )
+    assert sum(d["tokens"] for d in u["by_day"]) == k["tokens"] and sum(d["calls"] for d in u["by_day"]) == 4
     top = u["by_model"][0]
     assert top["model_id"] == "claude-sonnet-5-5" and top["display_name"] == "Claude Sonnet 5.5"
     sessions = {s["session_id"]: s for s in u["by_session"]}

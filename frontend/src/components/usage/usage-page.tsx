@@ -12,17 +12,25 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { errorMessage } from "@/lib/api/client";
-import { useProjects, useUsage, type Usage } from "@/lib/api/hooks";
+import { LIVE_USAGE_MS, useProjects, useUsage, type Usage } from "@/lib/api/hooks";
 import { usd } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 type Period = "7" | "30" | "custom";
 
 const SERIES = [
-  { key: "frontier_usd", label: "Frontier", color: "var(--color-chart-1)" },
-  { key: "open_usd", label: "Open", color: "var(--color-chart-2)" },
-  { key: "small_usd", label: "Small", color: "var(--color-chart-3)" },
+  { key: "frontier", label: "Frontier", color: "var(--color-chart-1)" },
+  { key: "open", label: "Open", color: "var(--color-chart-2)" },
+  { key: "small", label: "Small", color: "var(--color-chart-3)" },
 ] as const;
+
+/** ADR 0036: the free open models cost $0, so a day of their work only shows as tokens or calls. */
+type Metric = "usd" | "tokens" | "calls";
+const METRICS: { key: Metric; label: string; title: string }[] = [
+  { key: "usd", label: "Spend", title: "Spend per day by tier" },
+  { key: "tokens", label: "Tokens", title: "Tokens per day by tier" },
+  { key: "calls", label: "Calls", title: "Model calls per day by tier" },
+];
 
 const iso = (d: Date) => d.toISOString().slice(0, 10);
 const daysAgo = (n: number) => {
@@ -68,18 +76,26 @@ function Kpi({ label, value, hint, sub }: { label: string; value: string; hint: 
   );
 }
 
+/** One day's figure for a tier ("" is the day's total) in the chosen metric. */
+function dayValue(r: Usage["by_day"][number] | undefined, metric: Metric, tier: string): number {
+  if (!r) return 0;
+  if (metric === "usd") return Number((tier ? r[`${tier}_usd` as "open_usd"] : r.total_usd) ?? 0);
+  if (metric === "tokens") return tier ? r[`${tier}_tokens` as "open_tokens"] ?? 0 : r.tokens ?? 0;
+  return tier ? r[`${tier}_calls` as "open_calls"] ?? 0 : r.calls ?? 0;
+}
+
 /** Fill the days without calls so the chart has one bar slot per day. */
-function dayRows(u: Usage) {
+function dayRows(u: Usage, metric: Metric) {
   const byDay = new Map(u.by_day.map((d) => [d.day, d]));
   const rows = [];
   for (let d = new Date(`${u.start}T00:00:00Z`); iso(d) <= u.end; d.setUTCDate(d.getUTCDate() + 1)) {
     const r = byDay.get(iso(d));
     rows.push({
       day: iso(d),
-      frontier_usd: Number(r?.frontier_usd ?? 0),
-      open_usd: Number(r?.open_usd ?? 0),
-      small_usd: Number(r?.small_usd ?? 0),
-      total_usd: Number(r?.total_usd ?? 0),
+      frontier: dayValue(r, metric, "frontier"),
+      open: dayValue(r, metric, "open"),
+      small: dayValue(r, metric, "small"),
+      total: dayValue(r, metric, ""),
     });
   }
   return rows;
@@ -87,7 +103,17 @@ function dayRows(u: Usage) {
 
 type DayRow = ReturnType<typeof dayRows>[number];
 
-function ChartTip({ active, payload }: { active?: boolean; payload?: { payload: DayRow }[] }) {
+/** Exact figures for tooltips and the table. */
+function fmt(metric: Metric, v: number): string {
+  return metric === "usd" ? usd(v, 4) : num(v);
+}
+
+/** Axis ticks: short, and never two neighbouring ticks that read the same. */
+function axis(metric: Metric, v: number): string {
+  return metric === "usd" ? axisUsd(v) : metric === "tokens" ? tokens(v) : num(v);
+}
+
+function ChartTip({ active, payload, metric }: { active?: boolean; payload?: { payload: DayRow }[]; metric: Metric }) {
   if (!active || !payload?.length) return null;
   const r = payload[0].payload;
   return (
@@ -97,17 +123,51 @@ function ChartTip({ active, payload }: { active?: boolean; payload?: { payload: 
         <p key={s.key} className="flex items-center gap-2 tabular-nums">
           <span className="size-2.5 rounded-sm" style={{ background: s.color }} aria-hidden />
           <span className="text-text-muted">{s.label}</span>
-          <span className="ml-auto">{usd(r[s.key], 4)}</span>
+          <span className="ml-auto">{fmt(metric, r[s.key])}</span>
         </p>
       ))}
-      <p className="border-t pt-1 font-medium tabular-nums">Total {usd(r.total_usd, 4)}</p>
+      <p className="border-t pt-1 font-medium tabular-nums">Total {fmt(metric, r.total)}</p>
+    </div>
+  );
+}
+
+function Segmented<T extends string>({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: T;
+  options: readonly (readonly [T, string])[];
+  onChange: (v: T) => void;
+}) {
+  return (
+    <div className="inline-flex rounded-lg border bg-surface p-0.5" role="radiogroup" aria-label={label}>
+      {options.map(([v, text]) => (
+        <button
+          key={v}
+          type="button"
+          role="radio"
+          aria-checked={value === v}
+          onClick={() => onChange(v)}
+          className={cn(
+            "h-7 rounded-md px-3 text-small text-text-muted transition-colors hover:text-text",
+            value === v && "bg-surface-3 font-medium text-text",
+          )}
+        >
+          {text}
+        </button>
+      ))}
     </div>
   );
 }
 
 function SpendChart({ u }: { u: Usage }) {
-  const rows = useMemo(() => dayRows(u), [u]);
+  const [metric, setMetric] = useState<Metric>("usd");
+  const rows = useMemo(() => dayRows(u, metric), [u, metric]);
   const [table, setTable] = useState(false);
+  const title = METRICS.find((m) => m.key === metric)!.title;
   const totals = SERIES.map((s) => ({
     ...s,
     total: rows.reduce((n, r) => n + r[s.key], 0),
@@ -116,19 +176,30 @@ function SpendChart({ u }: { u: Usage }) {
     <section aria-labelledby="spend-chart" className="space-y-3 rounded-xl border bg-surface p-4">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <h2 id="spend-chart" className="text-body font-medium">
-          Spend per day by tier
+          {title}
         </h2>
         <ul className="flex flex-wrap gap-x-4 gap-y-1 text-small" aria-label="Legend">
           {totals.map((s) => (
             <li key={s.key} className="flex items-center gap-1.5">
               <span className="size-2.5 rounded-sm" style={{ background: s.color }} aria-hidden />
-              {s.label} <span className="text-text-muted tabular-nums">{usd(s.total)}</span>
+              {s.label}{" "}
+              <span className="text-text-muted tabular-nums">
+                {metric === "usd" ? usd(s.total) : metric === "tokens" ? tokens(s.total) : num(s.total)}
+              </span>
             </li>
           ))}
         </ul>
-        <Button size="xs" variant="ghost" className="ml-auto" onClick={() => setTable((t) => !t)} aria-pressed={table}>
-          {table ? "Show chart" : "Show as table"}
-        </Button>
+        <div className="ml-auto flex items-center gap-2">
+          <Segmented
+            label="Chart shows"
+            value={metric}
+            options={METRICS.map((m) => [m.key, m.label] as const)}
+            onChange={setMetric}
+          />
+          <Button size="xs" variant="ghost" onClick={() => setTable((t) => !t)} aria-pressed={table}>
+            {table ? "Show chart" : "Show as table"}
+          </Button>
+        </div>
       </div>
       {table ? (
         <div className="max-h-80 overflow-auto">
@@ -150,17 +221,17 @@ function SpendChart({ u }: { u: Usage }) {
                   <td className="py-1">{shortDay(r.day)}</td>
                   {SERIES.map((s) => (
                     <td key={s.key} className="py-1 text-right">
-                      {usd(r[s.key], 4)}
+                      {fmt(metric, r[s.key])}
                     </td>
                   ))}
-                  <td className="py-1 text-right">{usd(r.total_usd, 4)}</td>
+                  <td className="py-1 text-right">{fmt(metric, r.total)}</td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
       ) : (
-        <div className="h-64" role="img" aria-label={`Spend per day by tier, ${rows.length} days. Use "Show as table" for the numbers.`}>
+        <div className="h-64" role="img" aria-label={`${title}, ${rows.length} days. Use "Show as table" for the numbers.`}>
           <ResponsiveContainer width="100%" height="100%">
             <BarChart data={rows} margin={{ top: 8, right: 8, bottom: 0, left: 0 }} barCategoryGap="20%">
               <CartesianGrid vertical={false} stroke="var(--border)" strokeWidth={1} />
@@ -173,18 +244,18 @@ function SpendChart({ u }: { u: Usage }) {
                 minTickGap={16}
               />
               <YAxis
-                tickFormatter={axisUsd}
+                tickFormatter={(v: number) => axis(metric, v)}
                 tick={{ fill: "var(--text-muted)", fontSize: 12 }}
                 axisLine={false}
                 tickLine={false}
                 width={60}
               />
-              <ChartTooltip content={<ChartTip />} cursor={{ fill: "var(--surface-2)" }} />
+              <ChartTooltip content={<ChartTip metric={metric} />} cursor={{ fill: "var(--surface-2)" }} />
               {SERIES.map((s, i) => (
                 <Bar
                   key={s.key}
                   dataKey={s.key}
-                  stackId="spend"
+                  stackId={metric}
                   fill={s.color}
                   stroke="var(--surface)"
                   strokeWidth={2}
@@ -352,6 +423,26 @@ function SessionsTable({ u }: { u: Usage }) {
   );
 }
 
+/** Today's figures and when the page last refreshed (ADR 0036). Shown when the period includes today. */
+function LiveLine({ u, updatedAt, fetching }: { u: Usage; updatedAt: number; fetching: boolean }) {
+  const today = u.by_day.find((d) => d.day === daysAgo(0));
+  const time = new Date(updatedAt).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  return (
+    <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-small" data-testid="usage-live" aria-live="polite">
+      <span className="inline-flex items-center gap-1.5 font-medium">
+        <span className={cn("size-2 rounded-full bg-success", fetching && "animate-pulse")} aria-hidden />
+        Live
+      </span>
+      <span className="tabular-nums">
+        Today: {num(today?.calls ?? 0)} model calls · {tokens(today?.tokens ?? 0)} tokens · {usd(today?.total_usd ?? 0)}
+      </span>
+      <span className="text-text-muted">
+        Updated {time}, every {LIVE_USAGE_MS / 1000} s
+      </span>
+    </p>
+  );
+}
+
 /** Usage `/usage` (plan 7.4): filters, KPI tiles, spend per day by tier with a table twin, tables by model and session. */
 export function UsagePage() {
   const [period, setPeriod] = useState<Period>("30");
@@ -360,10 +451,14 @@ export function UsagePage() {
   const [projectId, setProjectId] = useState("all");
   const projects = useProjects();
   const range = period === "custom" ? { from, to } : { from: daysAgo(Number(period) - 1), to: daysAgo(0) };
-  const usage = useUsage({
-    ...range,
-    project_id: projectId === "all" ? undefined : projectId,
-  });
+  const usage = useUsage(
+    {
+      ...range,
+      project_id: projectId === "all" ? undefined : projectId,
+    },
+    true,
+    range.to >= daysAgo(0), // only a period that includes today changes while you watch
+  );
   const u = usage.data;
   const k = u?.kpis;
 
@@ -372,29 +467,18 @@ export function UsagePage() {
       <div className="mx-auto w-full max-w-[1100px] space-y-6 px-4 py-6 min-[900px]:px-6">
         <h1 className="text-title font-semibold">Usage</h1>
         <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Filters">
-          <div className="inline-flex rounded-lg border bg-surface p-0.5" role="radiogroup" aria-label="Period">
-            {(
+          <Segmented
+            label="Period"
+            value={period}
+            options={
               [
                 ["7", "7 days"],
                 ["30", "30 days"],
                 ["custom", "Custom"],
               ] as const
-            ).map(([v, label]) => (
-              <button
-                key={v}
-                type="button"
-                role="radio"
-                aria-checked={period === v}
-                onClick={() => setPeriod(v)}
-                className={cn(
-                  "h-7 rounded-md px-3 text-small text-text-muted transition-colors hover:text-text",
-                  period === v && "bg-surface-3 font-medium text-text",
-                )}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+            }
+            onChange={setPeriod}
+          />
           {period === "custom" && (
             <>
               <Input type="date" aria-label="From" value={from} max={to} onChange={(e) => setFrom(e.target.value)} className="h-8 w-auto" />
@@ -416,6 +500,9 @@ export function UsagePage() {
           </Select>
           <span className="text-caption text-text-muted">Days are UTC.</span>
         </div>
+        {u && range.to >= daysAgo(0) && (
+          <LiveLine u={u} updatedAt={usage.dataUpdatedAt} fetching={usage.isFetching} />
+        )}
 
         {usage.isPending ? (
           <ListSkeleton rows={5} />

@@ -1014,6 +1014,46 @@ export interface components {
             small_usd: string;
             /** Total Usd */
             total_usd: string;
+            /**
+             * Frontier Tokens
+             * @default 0
+             */
+            frontier_tokens: number;
+            /**
+             * Open Tokens
+             * @default 0
+             */
+            open_tokens: number;
+            /**
+             * Small Tokens
+             * @default 0
+             */
+            small_tokens: number;
+            /**
+             * Tokens
+             * @default 0
+             */
+            tokens: number;
+            /**
+             * Frontier Calls
+             * @default 0
+             */
+            frontier_calls: number;
+            /**
+             * Open Calls
+             * @default 0
+             */
+            open_calls: number;
+            /**
+             * Small Calls
+             * @default 0
+             */
+            small_calls: number;
+            /**
+             * Calls
+             * @default 0
+             */
+            calls: number;
         };
         /** DecidedOut */
         DecidedOut: {
@@ -1868,6 +1908,31 @@ export interface components {
              * @default true
              */
             advisor: boolean;
+            /**
+             * Cheap Executor
+             * @default true
+             */
+            cheap_executor: boolean;
+            /**
+             * Cheap Max Files
+             * @default 3
+             */
+            cheap_max_files: number;
+            /**
+             * Skip Plan Small Tasks
+             * @default true
+             */
+            skip_plan_small_tasks: boolean;
+            /**
+             * Done Check Steps
+             * @default 3
+             */
+            done_check_steps: number;
+            /**
+             * Write Note Steps
+             * @default 8
+             */
+            write_note_steps: number;
             logic_check?: components["schemas"]["LogicCheckSettings"];
         };
         /** RoutingDefaults */
@@ -1914,6 +1979,31 @@ export interface components {
              * @default true
              */
             advisor: boolean;
+            /**
+             * Cheap Executor
+             * @default true
+             */
+            cheap_executor: boolean;
+            /**
+             * Cheap Max Files
+             * @default 3
+             */
+            cheap_max_files: number;
+            /**
+             * Skip Plan Small Tasks
+             * @default true
+             */
+            skip_plan_small_tasks: boolean;
+            /**
+             * Done Check Steps
+             * @default 3
+             */
+            done_check_steps: number;
+            /**
+             * Write Note Steps
+             * @default 8
+             */
+            write_note_steps: number;
             logic_check?: components["schemas"]["LogicCheckSettings"];
         };
         /** RoutingIn */

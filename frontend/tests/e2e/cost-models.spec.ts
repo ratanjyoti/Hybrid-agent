@@ -37,6 +37,12 @@ test("usage page: KPIs, chart and its table, models and sessions", async ({ page
   await expect(page.getByTestId("spend-table")).toBeVisible();
   await expect(page.getByTestId("usage-models")).toContainText(/Demo open model/);
   await expect(page.getByTestId("usage-sessions")).toBeVisible();
+  // ADR 0036: today's figures refresh while the page is open, and the chart can count tokens and calls ($0 on the
+  // free open models).
+  await expect(page.getByTestId("usage-live")).toContainText(/Today: \d[\d,]* model calls/);
+  await page.getByRole("radio", { name: "Tokens" }).click();
+  await expect(page.getByRole("heading", { name: "Tokens per day by tier" })).toBeVisible();
+  await expect(page.getByTestId("spend-table")).not.toContainText("$");
   // The 7-day period is a filter: it still shows today's session.
   await page.getByRole("radio", { name: /7 days/ }).click();
   await expect(page.getByTestId("usage-models")).toContainText(/Demo open model/);
