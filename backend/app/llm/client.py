@@ -835,7 +835,8 @@ class ModelClient:
             tools=req.tools,
             cache_mode=cache_mode(sel.model, sel.endpoint),
             run_key=req.run_key,
-            max_tokens=req.max_tokens,
+            # The limit a live call gets, so a scripted model runs out of room where a real one would (ADR 0037).
+            max_tokens=self.max_tokens(sel, req),
         )
         if resp.error:
             raise _fake_exception(resp.error, sel.endpoint.litellm_model)
@@ -871,19 +872,24 @@ class ModelClient:
             ttft=ttft,
         )
 
+    def max_tokens(self, sel: Selection, req: LlmRequest) -> int:
+        """The call's output limit: its own, else the role's (`role_limits`), never above the model's."""
+        limit = self.registry.role_limit(req.role)
+        role_max = limit.max_output_tokens if limit else None
+        return min(req.max_tokens or role_max or sel.model.max_output, sel.model.max_output)
+
     def request_kwargs(self, sel: Selection, req: LlmRequest, key_env: str | None = None) -> dict[str, Any]:
         """The LiteLLM call for a live endpoint (also used by tests to check the cache prefix bytes). `key_env`:
         which of the endpoint's keys to send (default: its first key that is set)."""
         model, ep = sel.model, sel.endpoint
-        messages = prepare_messages(req.messages, explicit_cache=cache_mode(model, ep) == "explicit")
         limit = self.registry.role_limit(req.role)
-        role_max = limit.max_output_tokens if limit else None
+        messages = prepare_messages(req.messages, explicit_cache=cache_mode(model, ep) == "explicit")
         kwargs: dict[str, Any] = {
             "model": ep.litellm_model,
             "messages": messages,
             "stream": True,
             "stream_options": {"include_usage": True},
-            "max_tokens": min(req.max_tokens or role_max or model.max_output, model.max_output),
+            "max_tokens": self.max_tokens(sel, req),
             "timeout": req.timeout_s or REQUEST_TIMEOUT_S,
             "num_retries": 0,  # LiteLLM's own retry wrapper: off, this client retries
         }

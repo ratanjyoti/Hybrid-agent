@@ -34,8 +34,9 @@ from app.registry.schema import Budget, RoutingDefaults
 log = get_logger(__name__)
 
 NUDGE = "Continue with tools, or call finish()."
-# ADR 0037: a reply with no text and no tool call is asked again once, with this output limit when the model
-# reasoned (the client caps it at the model's own `max_output`).
+# ADR 0037: a reply with no text and no tool call is asked again once (an executor that reasoned gets this output
+# limit; the client caps it at the model's own `max_output`). A run without finish() that reasoned out ends at once
+# with `empty_answer`, and its caller tries the next model.
 EMPTY_RETRY_MAX_TOKENS = 32_000
 EMPTY_TURN = "(no reply)"
 EMPTY_NOTE = (
@@ -402,22 +403,29 @@ async def executor_loop(state: RunState, deps: LoopDeps) -> Outcome:
 
         if not result.tool_calls:
             has_finish = any(t["function"]["name"] == "finish" for t in state.tools)
+            if not text and not has_finish and result.usage.reasoning > 0:
+                # A run that answers in text (ask, planner) spent its limit on hidden reasoning (ADR 0037). Asking
+                # the same model again with more room did not help live: MiniMax M3.1 Flash reasoned 8k, then 16k
+                # tokens (16 minutes) and still wrote nothing. The caller moves on to the role's next model and
+                # reports the error only when none answers.
+                log.info(
+                    "run.empty_reply", run_id=state.run_id, reasoning=result.usage.reasoning, retry=False
+                )
+                return Outcome(OutcomeKind.ERROR, reason=EMPTY_ANSWER_REASONED, error_code="empty_answer")
             if not text and not state.empty_retried:
-                # An empty reply is not an answer (ADR 0037): MiniMax as `ask` spent its whole 8k limit on hidden
-                # reasoning and wrote nothing, and the session showed "Done" with no reply. Ask once more; when it
-                # reasoned, with room to think. The empty turn becomes a placeholder: an assistant message with no
-                # content is not valid input everywhere, and dropping it would put two user messages in a row.
+                # An empty reply is not an answer (ADR 0037): ask once more. The empty turn becomes a placeholder:
+                # an assistant message with no content is not valid input everywhere, and dropping it would put two
+                # user messages in a row. An executor that reasoned gets room to think.
                 state.empty_retried = True
                 state.messages[-1] = {"role": "assistant", "content": EMPTY_TURN}
                 if result.usage.reasoning > 0:
                     state.max_tokens = EMPTY_RETRY_MAX_TOKENS  # the client caps it at the model's own limit
                 state.messages.append({"role": "user", "content": EMPTY_NOTE})
-                log.info("run.empty_reply", run_id=state.run_id, reasoning=result.usage.reasoning)
+                log.info("run.empty_reply", run_id=state.run_id, reasoning=result.usage.reasoning, retry=True)
                 continue
             if not text and not has_finish:
-                message = EMPTY_ANSWER_REASONED if result.usage.reasoning > 0 else EMPTY_ANSWER
-                await _emit_error(deps.events, "empty_answer", message, True, run_id=state.run_id)
-                return Outcome(OutcomeKind.ERROR, reason=message, error_code="empty_answer")
+                # The caller reports it (after trying the next model, for an ask run).
+                return Outcome(OutcomeKind.ERROR, reason=EMPTY_ANSWER, error_code="empty_answer")
             if state.nudged or not has_finish:
                 return Outcome(OutcomeKind.FINISHED, summary=text)
             state.nudged = True

@@ -1529,3 +1529,74 @@ The owner asked for a stronger check that generated code does what the request s
 - **Owner decision, open:** what keeps `watch` running (a task at Windows sign-in), and whether the PC should not sleep
   while plugged in. A fixed address (named Cloudflare tunnel with a domain, or the ADR 0018 server) would remove the
   redeploys.
+
+### 2026-12-14: QA pass of the Vercel site, every screen and control (owner request; ADR 0037)
+- **How.** A Playwright script, run in the Playwright image against `https://hybrid-agent-sigma.vercel.app`, checked:
+  - signed out: the sign-in redirect, the disabled Sign in button, a wrong password, sign-in and cookie flags;
+  - API reads;
+  - every screen in light and dark at 1440 and 390 px (home, projects, project, session, models, usage, evals, eval
+    run, settings, an unknown address, a deleted session);
+  - the controls: sidebar links, Ctrl+K, `?`, Ctrl+B, session search, project picker and General chat, the New
+    project tabs, the session panel tabs (Changes, Files with Monaco, Terminal, Tasks), the cost chip, the session
+    menu, the push dialog, the transcript export, the Usage switches and filters, Models and routing, the New run
+    dialog (not started), the eval report, the Settings theme, the theme toggle and sign-out.
+
+  It recorded console errors, page errors, failed requests and HTTP >= 400 for each step. Nothing was created or
+  changed on the server, except the sign-in and a theme setting that it set back.
+- **Found and fixed:**
+  - **A chat answer lost to reasoning showed "Done" with no reply** (ADR 0037). MiniMax M3.1 Flash as `ask` spent its
+    8,000-token limit on reasoning: 8,061 reasoning tokens, 0 output. The loop ended the run as finished with an empty
+    summary.
+    - First fix: an empty reply was asked again once, with more room when the model had reasoned.
+    - **Live check of that fix** (same request, General chat, ask, session `01M9TSD9EE2Z6X1PWANM8PGP25`): MiniMax
+      reasoned 8,077 tokens (264 s), then 16,133 on the retry (681 s; 16,000 is its own limit), and still wrote
+      nothing. The session ended with the error card after 16 minutes, at $0.
+    - **Second fix (ADR 0037 revised):** an ask answer lost to reasoning ends that run at once, and the next `ask`
+      model takes over (up to 3 models). The session shows "Switched to {model}: {model} wrote no answer (...)".
+      The `empty_answer` error card with Retry shows only when no other model is left. The planner treats
+      `empty_answer` like `model_unavailable` and moves to its next model. An executor run still gets one retry with
+      more room, then the nudge. The FakeModel now gets the same output limit as a live call, so tests can reproduce
+      a model that reasons out.
+  - **Evaluation sessions cut off by their time limit stayed "running" for good.** `asyncio.wait_for` cancelled the
+    turn before it set its status. `evals/runner.py` now sets the session to stopped ("timed out after N s"). Eight
+    old sessions in the database still say running or waiting (all but one in eval projects, 9-13 Dec). They are
+    not in the session lists, and were left as they are.
+  - **The Models page scrolled sideways on phones** (the page was 1,013 px wide at 390 px). An `sr-only` label in the
+    table escaped the table's scroll box, which had no positioned ancestor. The table scroll boxes on Models, Usage,
+    Evals, the eval run page and markdown tables are now `relative`.
+  - **The command palette had no Usage, Models, Evals or Settings.** Typing "usage" listed only sessions that matched
+    the letters loosely, and Enter opened one of them. A "Go to" group now has the sidebar's five pages.
+  - **An unknown address showed Next's default black 404**, ignoring the app's theme, with no way back. A new
+    `app/not-found.tsx` shows the app's empty state and "Go to Home".
+  - **A signed-in visit to `/sign-in` showed the form again.** It now goes on to `?next=` or Home.
+  - **The New run dialog's profile labels rendered as two cramped columns** (the base `Label` is `flex` with
+    `leading-none`). They are now one line of text that wraps.
+- **Checked, not bugs:** Ctrl+B narrows the sidebar to a rail and does not hide it. The wrong-password message
+  appears; the first script matched Next's empty route announcer, which is also `role="alert"`. The 404s on a
+  deleted session's page are expected.
+- **Seen, not changed:**
+  - Sign-out only deletes the cookie. The token stays valid until it expires (stateless sign-in). A copied cookie
+    still works after sign-out.
+  - A deleted session's page asks for the session and its files twice (React Query's retry) before the "does not
+    exist" card.
+- **Windows Update restarted the PC at 16:55 UTC** during this pass (System log 1074, TrustedInstaller). Docker
+  Desktop did not start again on its own, so the Vercel site answered 530 on `/api/*`.
+  - Fixed by starting Docker Desktop. The stack's containers came back by their restart policy.
+  - Then `scripts/vercel-tunnel.sh refresh` gave a new tunnel and redeployed production: healthz 200.
+  - Owner decision, open: start Docker Desktop at sign-in (Docker Desktop setting "Start Docker Desktop when you sign
+    in"), or the ADR 0018 server.
+- **Tests:**
+  - Backend unit: 498 passed, 2 skipped, with 4 new or changed tests in `test_executor_loop.py`.
+  - Integration `test_m7_scenarios.py`, `test_agent_scenarios.py`, `test_session_flow.py` and `test_eval_runner.py`:
+    36 passed. These include the new `test_a_timed_out_item_leaves_its_session_stopped` and two new ask tests: a
+    switch to the next model, and an error when no model is left.
+  - Ruff, format and mypy (101 files) clean.
+  - Frontend: ESLint clean, `tsc` clean, vitest 52 passed.
+- **Browser checks on the rebuilt local app** (api, worker and web rebuilt):
+  - 18 of 18 checks for the fixes;
+  - the whole sweep: 87 checks, 0 failed, and no console errors outside the two 404 checks.
+  - Screenshots `docs/screenshots/{not-found,palette,models,eval-new}-*` at 1440x900 and 390x844, light and dark,
+    checked.
+- **Deployed:** the first backend fixes are live through the tunnel (api and worker rebuilt). The next-model change
+  is not deployed yet: api and worker are rebuilt only when no session is running. The frontend fixes reach Vercel
+  only when `main` is pushed (owner's decision).

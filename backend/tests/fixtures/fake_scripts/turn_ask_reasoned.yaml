@@ -1,0 +1,9 @@
+# ADR 0037: an ask answer that needs 6,000 tokens of reasoning first. fake-small (4,000 output tokens) runs out of room
+# and writes nothing; fake-open (8,000, the ask role's limit) answers.
+name: turn_ask_reasoned
+roles:
+  small:
+    - say: "Ludo rules"
+  ask:
+    - reasoning: 6000
+      say: "Ludo is a race game for four players."

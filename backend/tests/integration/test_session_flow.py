@@ -553,6 +553,65 @@ async def test_invalid_intake_output_falls_back_to_a_feature(stack: Stack) -> No
         assert len(executor) >= 1  # the build went ahead (the verifier may escalate it)
 
 
+def ask_models_deps(models: list[str]) -> Callable[[], TurnDeps]:
+    """fake_deps with the demo profile's `ask` models replaced (ADR 0037 tests)."""
+
+    def factory() -> TurnDeps:
+        file = load_registry_file(BACKEND / "config" / "models.yaml")
+        bindings = {profile: dict(roles) for profile, roles in file.role_bindings.items()}
+        bindings["fake"]["ask"] = models
+        registry = Registry(
+            file=file.model_copy(update={"role_bindings": bindings}),
+            settings=Settings(LLM_MODE="fake"),
+            env={},
+        )
+        deps = fake_deps()
+        deps.client = ModelClient(registry, fake=FakeModel(SCRIPTS))
+        return deps
+
+    return factory
+
+
+async def test_an_ask_answer_lost_to_reasoning_moves_to_the_next_model(
+    stack: Stack, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """QA 2026-12-14: MiniMax reasoned out twice (8k, then 16k tokens) and the chat showed no answer. Now the next ask
+    model answers, with a note in the transcript, and no error."""
+    monkeypatch.setattr(session_turn, "default_deps", ask_models_deps(["fake-small", "fake-open"]))
+    sid = await create_session(stack, "[fake:turn_ask_reasoned] create a simple ludo game", mode="ask")
+    await wait_db(lambda: _session_status(sid, "idle"), timeout=60)
+    events = await events_of(sid)
+    types = [e.type for e in events]
+    assert "error" not in types
+    switch = next(e.payload for e in events if e.type == "escalation")
+    assert (
+        switch["action"] == "switch"
+        and switch["from_model"] == "fake-small"
+        and switch["to_model"] == "fake-open"
+    )
+    assert "wrote no answer" in switch["reason"]
+    runs = [e.payload for e in events if e.type == "run.completed"]
+    assert [(r["model_id"], r["outcome"]) for r in runs] == [
+        ("fake-small", "error"),
+        ("fake-open", "finished"),
+    ]
+    answer = [e.payload["text"] for e in events if e.type == "message.completed"]
+    assert answer == ["Ludo is a race game for four players."]
+
+
+async def test_an_ask_answer_lost_with_no_other_model_is_an_error(
+    stack: Stack, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(session_turn, "default_deps", ask_models_deps(["fake-small"]))
+    sid = await create_session(stack, "[fake:turn_ask_reasoned] create a simple ludo game", mode="ask")
+    await wait_db(lambda: _session_status(sid, "failed"), timeout=60)
+    events = await events_of(sid)
+    errors = [e.payload for e in events if e.type == "error"]
+    assert len(errors) == 1 and errors[0]["code"] == "empty_answer" and errors[0]["retryable"]
+    assert "reasoning" in errors[0]["message"]
+    assert not [e for e in events if e.type in {"message.completed", "escalation"}]
+
+
 async def test_server_commands_test_review_compact(stack: Stack) -> None:
     """`/test`, `/review` and `/compact` each do their own job (FR-S7): never an intake or an executor run."""
     sid = await create_session(stack, "[fake:turn_ask] Explain the payment flow", mode="ask")

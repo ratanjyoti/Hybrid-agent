@@ -400,29 +400,32 @@ def ask_run(tmp_path: Path, name: str, steps: str) -> tuple[RunState, LoopDeps, 
     return state, deps, sink, store
 
 
-async def test_an_answer_lost_to_reasoning_is_asked_again_with_room(tmp_path: Path) -> None:
+async def test_an_answer_lost_to_reasoning_ends_the_run_for_the_next_model(tmp_path: Path) -> None:
     # QA 2026-12-14 (ADR 0037): MiniMax as `ask` spent its whole limit on reasoning, wrote nothing, and the session
-    # showed "Done" with no reply.
-    step = "    - say: Here is the game.\n      reasoning: 5000\n"
-    state, deps, sink, store = ask_run(tmp_path, "lost", step + step)
+    # showed "Done" with no reply. Asking it again with more room took 11 more minutes and failed the same way, so the
+    # run ends at once and the caller moves to the next model (and reports the error itself).
+    state, deps, sink, store = ask_run(
+        tmp_path, "lost", "    - say: Here is the game.\n      reasoning: 5000\n"
+    )
     state.max_tokens = 1000  # the call's limit is below the reasoning the step needs
     out = await executor_loop(state, deps)
-    assert out.kind == OutcomeKind.FINISHED and out.summary == "Here is the game."
-    assert state.steps == 2 and state.max_tokens == EMPTY_RETRY_MAX_TOKENS
+    assert (
+        out.kind == OutcomeKind.ERROR
+        and out.error_code == "empty_answer"
+        and "reasoning" in (out.reason or "")
+    )
+    assert state.steps == 1 and state.max_tokens == 1000
     assert store.calls[0].text == "" and store.calls[0].usage.reasoning == 1000
-    assert store.messages == ["Here is the game."] and "error" not in sink.types()
-    assistants = [m for m in state.messages if m["role"] == "assistant"]
-    assert next(m["content"] for m in assistants) == EMPTY_TURN  # no empty assistant turn is sent again
-    assert {"role": "user", "content": EMPTY_NOTE} in state.messages
+    assert store.messages == [] and "error" not in sink.types()
 
 
-async def test_an_answer_empty_twice_is_an_error_not_done(tmp_path: Path) -> None:
+async def test_an_answer_empty_twice_ends_as_empty_answer(tmp_path: Path) -> None:
     state, deps, sink, _ = ask_run(tmp_path, "mute", '    - say: ""\n' * 2)
     out = await executor_loop(state, deps)
     assert out.kind == OutcomeKind.ERROR and out.error_code == "empty_answer"
     assert state.steps == 2 and state.max_tokens is None  # it did not reason, so no extra room
-    errors = [e.payload for e in sink.events if e.type == "error"]
-    assert len(errors) == 1 and errors[0]["code"] == "empty_answer" and errors[0]["retryable"]
+    assert {"role": "user", "content": EMPTY_NOTE} in state.messages
+    assert "error" not in sink.types()  # the caller reports it
 
 
 async def test_an_empty_executor_reply_is_asked_again_then_nudged(tmp_path: Path) -> None:
@@ -432,3 +435,18 @@ async def test_an_empty_executor_reply_is_asked_again_then_nudged(tmp_path: Path
     assert out.kind == OutcomeKind.FINISHED and out.summary == "Done now."
     assert {"role": "user", "content": EMPTY_NOTE} in state.messages
     assert {"role": "user", "content": "Continue with tools, or call finish()."} in state.messages
+
+
+async def test_an_executor_that_reasoned_out_gets_room_to_think(tmp_path: Path) -> None:
+    think = "    - reasoning: 5000\n"
+    fake = write_script(
+        tmp_path,
+        "deep",
+        think + think + "      tools: [{name: finish, args: {status: done, summary: Ok.}}]\n",
+    )
+    state, deps, *_ = make(fake, "deep")
+    state.max_tokens = 1000
+    out = await executor_loop(state, deps)
+    assert out.kind == OutcomeKind.FINISHED and out.summary == "Ok."
+    assert state.steps == 2 and state.max_tokens == EMPTY_RETRY_MAX_TOKENS
+    assert next(m["content"] for m in state.messages if m["role"] == "assistant") == EMPTY_TURN
