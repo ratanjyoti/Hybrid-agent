@@ -1,13 +1,13 @@
 "use client";
 
 import { useRouter, useSearchParams } from "next/navigation";
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ApiError, safeNextPath } from "@/lib/api/client";
-import { useLogin } from "@/lib/api/hooks";
+import { useLogin, useMe } from "@/lib/api/hooks";
 
 import { APP_NAME } from "./sidebar";
 
@@ -16,9 +16,15 @@ export function SignIn() {
   const router = useRouter();
   const params = useSearchParams();
   const login = useLogin();
+  const me = useMe();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
+
+  // Already signed in (another tab, or AUTH_MODE=none): go where the link pointed instead of asking again.
+  useEffect(() => {
+    if (me.data) router.replace(safeNextPath(params.get("next"), window.location.origin));
+  }, [me.data, params, router]);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();

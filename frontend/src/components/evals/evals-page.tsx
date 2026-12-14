@@ -71,7 +71,7 @@ export function EvalsPage() {
             />
           </div>
         ) : (
-          <div className="overflow-x-auto rounded-xl border bg-surface">
+          <div className="relative overflow-x-auto rounded-xl border bg-surface">
             <table className="w-full min-w-[820px] text-small" data-testid="eval-runs">
               <thead>
                 <tr className="text-left text-caption text-text-muted">

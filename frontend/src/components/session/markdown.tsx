@@ -106,7 +106,7 @@ const components: ComponentProps<typeof ReactMarkdown>["components"] = {
     </a>
   ),
   table: ({ children }) => (
-    <div className="my-3 overflow-x-auto rounded-xl border">
+    <div className="relative my-3 overflow-x-auto rounded-xl border">
       <table className="w-full text-left text-body">{children}</table>
     </div>
   ),

@@ -1,6 +1,8 @@
 "use client";
 
 import {
+  BarChart3,
+  Boxes,
   FileSearch,
   FlaskConical,
   FolderGit2,
@@ -8,6 +10,8 @@ import {
   Moon,
   PanelRight,
   Plus,
+  Settings,
+  type LucideIcon,
 } from "lucide-react";
 import { useParams, useRouter } from "next/navigation";
 
@@ -28,7 +32,16 @@ import { applyTheme, readThemePreference, resolveDark } from "@/lib/theme";
 /** Fired by the palette and handled by the session workspace ("Run tests"). */
 export const RUN_TESTS_EVENT = "ca:run-tests";
 
-/** Ctrl/Cmd+K (plan 7.6): new session, switch session, open file, run tests, toggle theme. */
+/** The sidebar's pages, so "usage" or "models" finds the page and not a session that happens to match. */
+const PAGES: { href: string; label: string; icon: LucideIcon }[] = [
+  { href: "/projects", label: "Projects", icon: FolderGit2 },
+  { href: "/usage", label: "Usage", icon: BarChart3 },
+  { href: "/models", label: "Models", icon: Boxes },
+  { href: "/evals", label: "Evals", icon: FlaskConical },
+  { href: "/settings", label: "Settings", icon: Settings },
+];
+
+/** Ctrl/Cmd+K (plan 7.6): new session, switch session, open file, run tests, toggle theme, and the sidebar's pages. */
 export function CommandPalette() {
   const open = useUi((s) => s.paletteOpen);
   const setOpen = useUi((s) => s.setPalette);
@@ -78,9 +91,6 @@ export function CommandPalette() {
                 </CommandItem>
               </>
             )}
-            <CommandItem onSelect={() => run(() => router.push("/projects"))}>
-              <FolderGit2 aria-hidden /> Projects
-            </CommandItem>
             <CommandItem
               onSelect={() =>
                 run(() => {
@@ -91,6 +101,13 @@ export function CommandPalette() {
             >
               <Moon aria-hidden /> Toggle theme
             </CommandItem>
+          </CommandGroup>
+          <CommandGroup heading="Go to">
+            {PAGES.map(({ href, label, icon: Icon }) => (
+              <CommandItem key={href} value={`Go to ${label}`} onSelect={() => run(() => router.push(href))}>
+                <Icon aria-hidden /> {label}
+              </CommandItem>
+            ))}
           </CommandGroup>
           {(recent.data?.items.length ?? 0) > 0 && (
             <CommandGroup heading="Switch session">

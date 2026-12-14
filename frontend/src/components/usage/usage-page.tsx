@@ -337,7 +337,7 @@ function ModelsTable({ u }: { u: Usage }) {
       <h2 id="by-model" className="text-body font-medium">
         By model
       </h2>
-      <div className="overflow-x-auto">
+      <div className="relative overflow-x-auto">
         <table className="w-full min-w-[560px] text-small tabular-nums" data-testid="usage-models">
           <thead className="text-left text-text-muted">
             <tr>
@@ -380,7 +380,7 @@ function SessionsTable({ u }: { u: Usage }) {
       <h2 id="by-session" className="text-body font-medium">
         By session
       </h2>
-      <div className="overflow-x-auto">
+      <div className="relative overflow-x-auto">
         <table className="w-full min-w-[520px] text-small tabular-nums" data-testid="usage-sessions">
           <thead className="text-left text-text-muted">
             <tr>

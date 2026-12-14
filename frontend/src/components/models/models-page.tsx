@@ -220,7 +220,7 @@ export function ModelsPage() {
             <h2 id="models-heading" className="sr-only">
               Model registry
             </h2>
-            <div className="overflow-x-auto px-4">
+            <div className="relative overflow-x-auto px-4">
               <table className="w-full min-w-[980px] text-small" data-testid="models-table">
                 <thead className="text-left text-text-muted">
                   <tr>

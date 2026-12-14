@@ -92,7 +92,7 @@ export function NewRunDialog({ open, onOpenChange }: { open: boolean; onOpenChan
                 onCheckedChange={(v) => toggle(p.value, v === true)}
                 className="mt-0.5"
               />
-              <Label htmlFor={`${ids}-${p.value}`} className="text-small font-normal">
+              <Label htmlFor={`${ids}-${p.value}`} className="block text-small leading-5 font-normal">
                 <span className="font-medium">{PROFILE_TEXT[p.value]}</span>
                 <span className="text-text-muted">: {p.help}</span>
               </Label>
@@ -186,7 +186,7 @@ export function NewRunDialog({ open, onOpenChange }: { open: boolean; onOpenChan
               {live && (
                 <div className="flex items-start gap-2 border-t pt-2">
                   <Checkbox id={`${ids}-ok`} checked={approved} onCheckedChange={(v) => setApproved(v === true)} className="mt-0.5" />
-                  <Label htmlFor={`${ids}-ok`} className="text-small font-normal">
+                  <Label htmlFor={`${ids}-ok`} className="block text-small leading-5 font-normal">
                     I approve this estimate and spending up to the cap on real models.
                   </Label>
                 </div>

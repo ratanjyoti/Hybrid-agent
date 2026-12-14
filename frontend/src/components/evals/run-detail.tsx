@@ -81,7 +81,7 @@ function MetricsTable({ run, metrics }: { run: EvalRunDetail; metrics: Record<st
       <h2 id="metrics-h" className="text-body font-medium">
         Metrics per profile
       </h2>
-      <div className="overflow-x-auto">
+      <div className="relative overflow-x-auto">
         <table
           // Two profiles fit a phone; three need the sideways scroll.
           className={cn("w-full text-small tabular-nums", run.profiles.length > 2 && "min-w-[480px]")}
@@ -241,7 +241,7 @@ function TaskMatrix({ run }: { run: EvalRunDetail }) {
       <h2 id="tasks-h" className="text-body font-medium">
         Per task
       </h2>
-      <div className="overflow-x-auto">
+      <div className="relative overflow-x-auto">
         <table className="w-full min-w-[720px] text-small" data-testid="eval-matrix">
           <thead>
             <tr className="text-left text-caption text-text-muted">
