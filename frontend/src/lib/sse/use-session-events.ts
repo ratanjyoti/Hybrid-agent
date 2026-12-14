@@ -94,6 +94,12 @@ export function useSessionEvents(sessionId: string) {
     if (types.has("session.summary") || types.has("message.created") || types.has("session.status")) {
       qc.invalidateQueries({ queryKey: keys.session(sessionId) });
     }
+    if (types.has("session.project")) {
+      // ADR 0038: the session moved into a new project: its header, the sidebar groups and the project lists change.
+      qc.invalidateQueries({ queryKey: keys.session(sessionId) });
+      qc.invalidateQueries({ queryKey: keys.projects });
+      qc.invalidateQueries({ queryKey: ["sessions"] });
+    }
   }, [qc, sessionId]);
 
   useEffect(() => {

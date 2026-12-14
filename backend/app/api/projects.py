@@ -86,7 +86,7 @@ class ProjectOut(BaseModel):
     status: str
     error: str | None
     settings: dict[str, Any]
-    kind: str = "project"  # project | chat (the hidden "General chat" project)
+    kind: str = "project"  # project | chat (the hidden "No project" workspace, ADR 0038)
     created_at: datetime
     updated_at: datetime
 
@@ -136,11 +136,12 @@ async def list_projects(db: DB, user: CurrentUser, page: Annotated[PageParams, D
     return ProjectPage(items=[to_out(p) for p in items], next_cursor=nxt)
 
 
-CHAT_NAME = "General chat"
+CHAT_NAME = "No project"  # ADR 0038; ADR 0008 called it "General chat"
+OLD_CHAT_NAME = "General chat"
 
 
 def not_chat() -> ColumnElement[bool]:
-    """Projects lists leave out the hidden General chat project (it has its own entry on Home) and evaluation
+    """Projects lists leave out the hidden "no project" workspace (it has its own entry on Home) and evaluation
     projects (they belong to their run on the Evals page)."""
     kind = Project.settings["kind"].astext
     return or_(kind.is_(None), kind.not_in(("chat", "eval")))
@@ -152,18 +153,37 @@ def not_eval() -> ColumnElement[bool]:
     return or_(kind.is_(None), kind != "eval")
 
 
-@router.post("/chat", response_model=ProjectOut)
-async def ensure_chat_project(db: DB, user: CurrentUser) -> ProjectOut:
-    """The user's General chat project: an empty workspace for chats that are not about a project's code.
-    Created on first use (a blank template import that takes a few seconds), then reused."""
-    existing = (
+async def _chat_project(db: DB, user_id: str) -> Project | None:
+    """The user's "no project" workspace, if it exists. One made before ADR 0038 gets the new name."""
+    project = (
         await db.execute(
             select(Project)
-            .where(Project.owner_id == user.id, Project.settings["kind"].astext == "chat")
+            .where(Project.owner_id == user_id, Project.settings["kind"].astext == "chat")
             .order_by(Project.created_at)
             .limit(1)
         )
     ).scalar_one_or_none()
+    if project is not None and project.name == OLD_CHAT_NAME:
+        project.name = CHAT_NAME
+        await db.commit()
+        await db.refresh(project)
+    return project
+
+
+@router.get("/chat", response_model=ProjectOut)
+async def get_chat_project(db: DB, user: CurrentUser) -> ProjectOut:
+    """The "no project" workspace without creating it (the sidebar lists its sessions): 404 before first use."""
+    project = await _chat_project(db, user.id)
+    if project is None:
+        raise not_found("Project")
+    return to_out(project)
+
+
+@router.post("/chat", response_model=ProjectOut)
+async def ensure_chat_project(db: DB, user: CurrentUser) -> ProjectOut:
+    """The user's "no project" workspace (ADR 0008, ADR 0038): an empty workspace for sessions that have no project
+    of their own yet. Created on first use (a blank template import that takes a few seconds), then reused."""
+    existing = await _chat_project(db, user.id)
     if existing is not None:
         if existing.status == "failed":
             return await retry_import(existing.id, db, user)

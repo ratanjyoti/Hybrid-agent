@@ -17,11 +17,14 @@ import { useChatProject, useCreateSession, useMe, useProjects, useRecentSessions
 import { relativeTime, sessionStatus, usd } from "@/lib/format";
 import { useUi } from "@/lib/store/ui";
 
-const STARTERS = ["Build a Next.js todo app", "Add tests to this project", "Explain this codebase", "Fix failing tests"];
-const CHAT_STARTERS = ["Explain how HTTPS works", "Write a polite follow-up email", "Compare Python and Go", "Plan a 3-day trip to Rome"];
+const STARTERS = ["Explain this codebase", "Add tests to this project", "Fix failing tests", "Review the code"];
+/** With no project: questions are answered in the session; a request to build something new starts a project. */
+const CHAT_STARTERS = ["Build a Ludo game", "Build a Next.js todo app", "Explain how HTTPS works", "Compare Python and Go"];
 const NEW_PROJECT = "__new__";
-/** General chat: no project; the agent answers questions on any topic and does not edit code. */
-/** Picker value for General chat (no project). */
+/**
+ * Picker value for "No project" (ADR 0038), Home's default. Ask mode answers only. Plan and build mode answer
+ * questions too, and give a request to build something new its own new project.
+ */
 export const CHAT = "__chat__";
 
 export function Home() {
@@ -31,7 +34,11 @@ export function Home() {
   const recent = useRecentSessions(8);
   const create = useCreateSession();
   const chatProject = useChatProject();
-  const { mode, policy, setMode, setPolicy, lastProjectId, setLastProject } = useUi();
+  const { mode, policy, setMode, setPolicy } = useUi();
+  const homeProject = useUi((s) => s.homeProject);
+  // ADR 0038: a new session starts with no project. "Open" on the Projects page, a new project and /clear hand
+  // Home a project once.
+  const [picked, setPicked] = useState<string>(CHAT);
   const [dialog, setDialog] = useState<{ open: boolean; source: Source }>({
     open: false,
     source: "empty",
@@ -39,15 +46,17 @@ export function Home() {
   const [error, setError] = useState<string | null>(null);
   const composer = useRef<ComposerHandle>(null);
 
-  const list = projects.data?.items ?? [];
-  const ready = list.filter((p) => p.status === "ready");
-  const chat = lastProjectId === CHAT || (projects.isSuccess && ready.length === 0 && !list.some((p) => p.id === lastProjectId));
-  const projectId = chat ? "" : (ready.find((p) => p.id === lastProjectId)?.id ?? ready[0]?.id ?? "");
-  const importing = chat ? undefined : list.find((p) => p.id === lastProjectId && p.status !== "ready");
-
+  if (homeProject && homeProject !== picked) setPicked(homeProject); // taken during render, then cleared below
   useEffect(() => {
-    if (!chat && projectId && projectId !== lastProjectId && !importing) setLastProject(projectId);
-  }, [chat, projectId, lastProjectId, importing, setLastProject]);
+    if (homeProject) useUi.getState().setHomeProject(null);
+  }, [homeProject]);
+
+  const list = projects.data?.items ?? [];
+  const pickedProject = picked === CHAT ? undefined : list.find((p) => p.id === picked);
+  // A project that is gone (deleted) falls back to no project once the list has loaded.
+  const chat = picked === CHAT || (projects.isSuccess && !pickedProject);
+  const projectId = !chat && pickedProject?.status === "ready" ? pickedProject.id : "";
+  const importing = !chat && pickedProject && pickedProject.status !== "ready" ? pickedProject : undefined;
 
   const openDialog = (source: Source) => setDialog({ open: true, source });
 
@@ -74,8 +83,8 @@ export function Home() {
 
   const projectPicker = (
     <Select
-      value={chat ? CHAT : importing ? importing.id : projectId}
-      onValueChange={(v) => (v === NEW_PROJECT ? openDialog("empty") : setLastProject(v))}
+      value={chat ? CHAT : picked}
+      onValueChange={(v) => (v === NEW_PROJECT ? openDialog("empty") : setPicked(v))}
     >
       <SelectTrigger className="h-8 w-auto max-w-[220px] gap-1.5 border-none bg-surface-2 text-small shadow-none" aria-label="Project">
         {!chat && <FolderGit2 className="size-4 text-text-muted" aria-hidden />}
@@ -83,7 +92,7 @@ export function Home() {
       </SelectTrigger>
       <SelectContent>
         <SelectItem value={CHAT}>
-          <MessageSquare className="size-4" aria-hidden /> General chat (no project)
+          <MessageSquare className="size-4" aria-hidden /> No project
         </SelectItem>
         <SelectSeparator />
         {list.map((p) => (
@@ -111,8 +120,7 @@ export function Home() {
           <Composer
             ref={composer}
             autoFocus
-            hideMode={chat}
-            placeholder={chat ? "Ask anything..." : undefined}
+            placeholder={chat ? (mode === "ask" ? "Ask anything..." : "Ask anything, or describe what to build...") : undefined}
             mode={mode}
             policy={policy}
             onModeChange={setMode}
@@ -121,9 +129,11 @@ export function Home() {
             left={projectPicker}
             hint={
               chatProject.isPending
-                ? "Preparing General chat (first time only)..."
+                ? "Getting ready (first time only)..."
                 : chat
-                  ? "General chat: ask anything. Pick a project to have the agent change code."
+                  ? mode === "ask"
+                    ? "No project, Ask mode: the agent answers here and changes no files."
+                    : "No project: questions are answered here. A request to build something new gets a new project."
                   : importing
                     ? `${importing.name} is ${importing.status === "failed" ? "not imported: " + (importing.error ?? "the import failed") : "being imported..."}`
                     : undefined
@@ -133,11 +143,7 @@ export function Home() {
               setError(null);
               try {
                 const target = chat ? (await chatProject.mutateAsync()).id : projectId;
-                const res = await create.mutateAsync({
-                  projectId: target,
-                  ...v,
-                  ...(chat ? { mode: "ask" as const } : {}),
-                });
+                const res = await create.mutateAsync({ projectId: target, ...v });
                 router.push(`/s/${res.session.id}`);
               } catch (err) {
                 setError(errorMessage(err));
@@ -242,7 +248,7 @@ export function Home() {
         open={dialog.open}
         initialSource={dialog.source}
         onOpenChange={(open) => setDialog((d) => ({ ...d, open }))}
-        onCreated={(p) => setLastProject(p.id)}
+        onCreated={(p) => setPicked(p.id)}
       />
     </div>
   );

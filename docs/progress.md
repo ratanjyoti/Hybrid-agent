@@ -1600,3 +1600,22 @@ The owner asked for a stronger check that generated code does what the request s
 - **Deployed:** the first backend fixes are live through the tunnel (api and worker rebuilt). The next-model change
   is not deployed yet: api and worker are rebuilt only when no session is running. The frontend fixes reach Vercel
   only when `main` is pushed (owner's decision).
+
+### 2026-12-14: a new session starts with no project; a build request gets its own project (owner request, ADR 0038)
+- **Problem (owner):** "When I start a new session and ask it to create a project for a Ludo game, it works on a project I
+  already have." Home preselected the last project used (plan 7.4) and remembered it, so a new request went into that
+  project. General chat, the only start without a project, could only answer.
+- **Owner's choice:** "fresh, smart". No project is preselected. Questions get an answer. A request to build something
+  new gets a new, empty project named after it. An existing project is used only when picked.
+- **What changed:**
+  - Home starts with "No project". "Open" on the Projects page, a project just created and `/clear` hand Home a
+    project once (`homeProject` in the UI store).
+  - With no project, the Mode picker shows. Ask answers only. Plan and build run the triage first, with a header that
+    says no project is open. `new_project` makes a project from the blank template inside the turn (no queue wait),
+    moves the session into it and continues there. The triage is reused, so there is no second call. Anything else is
+    answered.
+  - New event `session.project`. The transcript shows "Started a new project, *name*, for this request".
+  - The sidebar has a "No project" group first (QA finding ask-chat-01). `GET /projects/chat` reads the workspace
+    without creating it. The workspace is renamed "No project", and an old "General chat" is renamed when read.
+  - Starter chips: "Build a Next.js todo app" moved to the no-project chips, because in a project it builds there.
+  - Home no longer sends to another project while the picked one imports (QA finding build-session-01).

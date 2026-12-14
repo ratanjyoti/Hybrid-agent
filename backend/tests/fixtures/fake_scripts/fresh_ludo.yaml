@@ -1,0 +1,22 @@
+# ADR 0038: a session with no project asks for something new to be built: it gets a new project and its plan.
+name: fresh_ludo
+roles:
+  small:
+    - say: "Ludo Game"
+  intake:
+    - json: { type: new_project, needs_plan: true, risk_tags: [], est_files: 3, hard: false, summary: "Build a Ludo game for the browser" }
+  ask:
+    - say: "Ludo is a race game for two to four players."
+  planner:
+    - json:
+        title: "Ludo game"
+        spec_md: "A Ludo game in one HTML page."
+        plan_md: "1. Write index.html with the board and the rules."
+        adrs: []
+        tasks:
+          - id: t1
+            title: "Write the page"
+            description: "index.html with the board and the rules."
+            type: feature
+            files_hint: [ "index.html" ]
+            acceptance: [ { kind: command, value: "test -s index.html" } ]

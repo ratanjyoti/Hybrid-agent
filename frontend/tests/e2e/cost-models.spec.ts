@@ -4,7 +4,7 @@ import { createProjectApi, createSessionApi, QUICK_EDIT, uniqueName } from "./he
 
 /**
  * M8 acceptance (plan 16): cost chip and popover, Usage page (KPIs, chart with a table view, models and sessions),
- * Models page (status, connection test with its cost), routing settings (save, reload, reset), and General chat.
+ * Models page (status, connection test with its cost), routing settings (save, reload, reset), and a session with no project (ADR 0038).
  */
 let sessionId = "";
 
@@ -27,22 +27,27 @@ test("cost chip opens a popover with the spend by model", async ({ page }) => {
 test("usage page: KPIs, chart and its table, models and sessions", async ({ page }) => {
   await page.goto("/usage");
   await expect(page.getByRole("heading", { name: "Usage", level: 1 })).toBeVisible();
-  await expect(page.getByTestId("kpi")).toHaveCount(8);
-  // Token efficiency (ADR 0010): tokens per resolved task, waste on replaced attempts, cached answers.
-  const tokensSection = page.getByRole("region", { name: "Tokens" });
-  await expect(tokensSection).toContainText("Tokens per resolved task");
-  await expect(tokensSection).toContainText(/tokens in all/);
-  await expect(tokensSection).toContainText("Wasted on replaced attempts");
+  // ADR 0039: four main tiles, each with today's part while the period includes today (ADR 0036 refresh).
+  const tiles = page.getByTestId("kpi");
+  await expect(tiles).toHaveCount(4);
+  await expect(tiles.first()).toContainText("Model calls");
+  await expect(tiles.first()).toContainText(/\d[\d,]* today/);
+  await expect(page.getByTestId("usage-live")).toContainText(/Live · updated/);
+  // The other figures (ADR 0010 token efficiency among them) sit behind "More figures".
+  await page.getByRole("button", { name: /More figures/ }).click();
+  await expect(tiles).toHaveCount(11);
+  await expect(page.getByText("Tokens per resolved task")).toBeVisible();
+  await expect(page.getByText("Wasted on replaced attempts")).toBeVisible();
+  // The chart opens on tokens, so $0 work on the free open models still shows; Spend is one click away.
+  await expect(page.getByRole("heading", { name: "Tokens per day" })).toBeVisible();
   await page.getByRole("button", { name: "Show as table" }).click();
   await expect(page.getByTestId("spend-table")).toBeVisible();
+  await expect(page.getByTestId("spend-table")).not.toContainText("$");
+  await page.getByRole("radio", { name: "Spend" }).click();
+  await expect(page.getByRole("heading", { name: "Spend per day" })).toBeVisible();
+  await expect(page.getByTestId("spend-table")).toContainText("$");
   await expect(page.getByTestId("usage-models")).toContainText(/Demo open model/);
   await expect(page.getByTestId("usage-sessions")).toBeVisible();
-  // ADR 0036: today's figures refresh while the page is open, and the chart can count tokens and calls ($0 on the
-  // free open models).
-  await expect(page.getByTestId("usage-live")).toContainText(/Today: \d[\d,]* model calls/);
-  await page.getByRole("radio", { name: "Tokens" }).click();
-  await expect(page.getByRole("heading", { name: "Tokens per day by tier" })).toBeVisible();
-  await expect(page.getByTestId("spend-table")).not.toContainText("$");
   // The 7-day period is a filter: it still shows today's session.
   await page.getByRole("radio", { name: /7 days/ }).click();
   await expect(page.getByTestId("usage-models")).toContainText(/Demo open model/);
@@ -77,11 +82,11 @@ test("routing settings: save a profile, reload, reset to file defaults", async (
   await expect(card.getByText("customised")).toBeHidden();
 });
 
-test("general chat: ask a question without a project", async ({ page, request }) => {
+test("no project: ask a question without a project", async ({ page, request }) => {
+  // ADR 0038: Home starts with no project; a question is answered there and no project is made.
   await page.goto("/");
-  await page.getByRole("combobox", { name: "Project" }).click();
-  await page.getByRole("option", { name: "General chat (no project)" }).click();
-  await expect(page.getByText("General chat: ask anything.")).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "Project" })).toContainText("No project");
+  await expect(page.getByText("No project: questions are answered here.")).toBeVisible();
   const input = page.getByRole("textbox", { name: "Message" });
   await input.fill("What is a closure in JavaScript?");
   await input.press("Enter");
@@ -89,7 +94,10 @@ test("general chat: ask a question without a project", async ({ page, request })
   await expect(page.getByTestId("user-message")).toContainText("closure");
   await expect(page.getByTestId("assistant-message").last()).toContainText(/demo mode/i, { timeout: 60_000 });
 
-  // The chat project stays out of the project lists.
+  // The "no project" workspace stays out of the project lists; its sessions have their own sidebar group.
   const projects = (await (await request.get("/api/v1/projects")).json()) as { items: { name: string }[] };
-  expect(projects.items.map((p) => p.name)).not.toContain("General chat");
+  expect(projects.items.map((p) => p.name)).not.toContain("No project");
+  const nav = page.getByRole("navigation", { name: "Main" });
+  await expect(nav.getByRole("button", { name: "No project" })).toBeVisible();
+  await expect(nav.locator("a[aria-current=page]")).toContainText(/\S/);
 });

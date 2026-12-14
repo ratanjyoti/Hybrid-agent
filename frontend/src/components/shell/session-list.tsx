@@ -21,6 +21,7 @@ import {
 import { errorMessage } from "@/lib/api/client";
 import {
   useDeleteSession,
+  useNoProject,
   useProjectSessions,
   useProjects,
   useSearchSessions,
@@ -179,10 +180,14 @@ function ProjectGroup({
   );
 }
 
-/** Sessions grouped by project, newest first (plan 7.4); a flat result list while searching. */
+/**
+ * Sessions grouped by project, newest first (plan 7.4); a flat result list while searching. Sessions with no project
+ * of their own come first, in a "No project" group (ADR 0038).
+ */
 export function SessionList({ query, onNavigate }: { query: string; onNavigate?: () => void }) {
   const params = useParams<{ sessionId?: string }>();
   const projects = useProjects();
+  const noProject = useNoProject();
   const search = useSearchSessions(query);
   const activeId = params?.sessionId;
   const [toDelete, setToDelete] = useState<Session | null>(null);
@@ -209,7 +214,8 @@ export function SessionList({ query, onNavigate }: { query: string; onNavigate?:
   }
   if (projects.isPending) return <ListSkeleton rows={6} />;
   const list = projects.data?.items ?? [];
-  if (!list.length) {
+  const chat = noProject.data ?? null;
+  if (!list.length && !chat) {
     return (
       <div className="flex flex-col items-start gap-1 px-2 py-3 text-small text-text-muted">
         <FolderGit2 className="size-4" aria-hidden />
@@ -221,6 +227,7 @@ export function SessionList({ query, onNavigate }: { query: string; onNavigate?:
     <>
       {dialog}
       <ul className="space-y-2">
+        {chat && <ProjectGroup project={chat} activeId={activeId} onNavigate={onNavigate} onDelete={setToDelete} />}
         {list.map((p) => (
           <ProjectGroup key={p.id} project={p} activeId={activeId} onNavigate={onNavigate} onDelete={setToDelete} />
         ))}

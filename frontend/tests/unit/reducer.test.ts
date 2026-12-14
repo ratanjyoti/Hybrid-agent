@@ -280,3 +280,16 @@ describe("toMarkdown", () => {
     expect(md).toContain("$ python -m py_compile app/main.py");
   });
 });
+
+describe("session.project (ADR 0038)", () => {
+  it("adds a note when the session moves into a new project of its own", () => {
+    seq = 0;
+    const s = applyEvents(emptyTranscript(), [
+      ev("message.created", { message_id: "u1", role: "user", content: { text: "create a ludo game", mode: "build" } }),
+      ev("session.project", { project_id: "p2", project_name: "Ludo Game", from_project_id: "p1", reason: "Build a Ludo game" }),
+    ]);
+    const note = s.items.find((i): i is NoteItem => i.kind === "project");
+    expect(note?.data).toMatchObject({ project_id: "p2", project_name: "Ludo Game" });
+    expect(s.items.map((i) => i.kind)).toEqual(["message", "project"]);
+  });
+});

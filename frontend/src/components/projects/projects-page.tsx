@@ -60,7 +60,7 @@ function Actions({ p, onDelete }: { p: Project; onDelete: () => void }) {
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
         <DropdownMenuItem asChild disabled={p.status !== "ready"}>
-          <Link href="/" onClick={() => useUi.getState().setLastProject(p.id)}>
+          <Link href="/" onClick={() => useUi.getState().setHomeProject(p.id)}>
             Open
           </Link>
         </DropdownMenuItem>
@@ -163,7 +163,7 @@ export function ProjectsPage() {
         )}
       </div>
 
-      <NewProjectDialog open={open} onOpenChange={setOpen} onCreated={(p) => useUi.getState().setLastProject(p.id)} />
+      <NewProjectDialog open={open} onOpenChange={setOpen} onCreated={(p) => useUi.getState().setHomeProject(p.id)} />
 
       <AlertDialog
         open={Boolean(toDelete)}

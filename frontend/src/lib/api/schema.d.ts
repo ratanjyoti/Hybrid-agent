@@ -114,12 +114,16 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * Get Chat Project
+         * @description The "no project" workspace without creating it (the sidebar lists its sessions): 404 before first use.
+         */
+        get: operations["get_chat_project_api_v1_projects_chat_get"];
         put?: never;
         /**
          * Ensure Chat Project
-         * @description The user's General chat project: an empty workspace for chats that are not about a project's code.
-         *     Created on first use (a blank template import that takes a few seconds), then reused.
+         * @description The user's "no project" workspace (ADR 0008, ADR 0038): an empty workspace for sessions that have no project
+         *     of their own yet. Created on first use (a blank template import that takes a few seconds), then reused.
          */
         post: operations["ensure_chat_project_api_v1_projects_chat_post"];
         delete?: never;
@@ -2628,6 +2632,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_chat_project_api_v1_projects_chat_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectOut"];
                 };
             };
         };

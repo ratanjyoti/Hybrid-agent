@@ -9,6 +9,7 @@ import {
   FileCode2,
   FilePen,
   FileSearch,
+  FolderPlus,
   FolderTree,
   GitCompare,
   ListTodo,
@@ -18,6 +19,7 @@ import {
   TerminalSquare,
   XCircle,
 } from "lucide-react";
+import Link from "next/link";
 import { useState, type KeyboardEvent, type ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -301,6 +303,25 @@ const TRIGGER_TEXT: Record<string, string> = {
   E8: "the review found blocking issues",
   E9: "no open model is reachable (rate limits or outages)",
 };
+
+/** The session started a new project of its own for the request (ADR 0038): a slim row with a link to it. */
+export function ProjectNote({ note }: { note: NoteItem }) {
+  const id = String(note.data.project_id ?? "");
+  const name = String(note.data.project_name ?? "a new project");
+  return (
+    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-small text-text-muted" data-testid="project-note">
+      <FolderPlus className="size-3.5 shrink-0 text-brand-text" aria-hidden />
+      <span>
+        Started a new project, <span className="font-medium text-text">{name}</span>, for this request.
+      </span>
+      {id && (
+        <Link href={`/projects/${id}`} className="text-brand-text hover:underline">
+          Project settings
+        </Link>
+      )}
+    </div>
+  );
+}
 
 /** Routing / escalation note (plan 7.5): a slim muted row with details on click. */
 export function RoutingNote({ note, names }: { note: NoteItem; names?: Record<string, string> }) {

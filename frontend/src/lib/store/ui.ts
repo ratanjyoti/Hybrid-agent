@@ -1,6 +1,6 @@
 "use client";
 
-/** UI state (plan 7.10): sidebar, right panel width and tab, last project, composer defaults. Saved in localStorage. */
+/** UI state (plan 7.10): sidebar, right panel width and tab, Home's project, composer defaults. Saved in localStorage. */
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
@@ -15,7 +15,11 @@ interface UiState {
   panelOpen: boolean;
   panelSize: number;
   panelTab: PanelTab;
-  lastProjectId: string | null;
+  /**
+   * The project Home should start with, once (ADR 0038): set by "Open" on the Projects page, a new project or /clear,
+   * and taken by Home when it opens. Otherwise Home starts with no project.
+   */
+  homeProject: string | null;
   mode: Mode;
   policy: Policy;
   paletteOpen: boolean;
@@ -28,7 +32,7 @@ interface UiState {
   togglePanel: () => void;
   setPanelSize: (size: number) => void;
   openTab: (tab: PanelTab, path?: string | null) => void;
-  setLastProject: (id: string) => void;
+  setHomeProject: (id: string | null) => void;
   setMode: (mode: Mode) => void;
   setPolicy: (policy: Policy) => void;
   setPalette: (open: boolean) => void;
@@ -44,7 +48,7 @@ export const useUi = create<UiState>()(
       panelOpen: false,
       panelSize: 45,
       panelTab: "changes",
-      lastProjectId: null,
+      homeProject: null,
       mode: "build",
       policy: "auto",
       paletteOpen: false,
@@ -56,7 +60,7 @@ export const useUi = create<UiState>()(
       togglePanel: () => set((s) => ({ panelOpen: !s.panelOpen })),
       setPanelSize: (size) => set({ panelSize: Math.round(Math.min(70, Math.max(25, size))) }),
       openTab: (tab, path = null) => set({ panelOpen: true, panelTab: tab, focusPath: path }),
-      setLastProject: (id) => set({ lastProjectId: id }),
+      setHomeProject: (id) => set({ homeProject: id }),
       setMode: (mode) => set({ mode }),
       setPolicy: (policy) => set({ policy }),
       setPalette: (open) => set({ paletteOpen: open }),
@@ -71,7 +75,7 @@ export const useUi = create<UiState>()(
         panelOpen: s.panelOpen,
         panelSize: s.panelSize,
         panelTab: s.panelTab,
-        lastProjectId: s.lastProjectId,
+        homeProject: s.homeProject,
         mode: s.mode,
         policy: s.policy,
       }),

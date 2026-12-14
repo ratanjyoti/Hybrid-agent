@@ -119,6 +119,9 @@ class Transcript:
     def _on_escalation(self, seq: int, p: dict[str, Any]) -> None:
         self._item(f"escalation:{seq}", "escalation", seq, **p)
 
+    def _on_session_project(self, seq: int, p: dict[str, Any]) -> None:
+        self._item(f"project:{seq}", "project", seq, **p)
+
     def _on_plan_proposed(self, seq: int, p: dict[str, Any]) -> None:
         item = self._item(f"plan:{p['plan_id']}", "plan", seq, id=p["plan_id"])
         item.update(p, status="draft")

@@ -51,6 +51,11 @@ EVENT_FIELDS: dict[str, tuple[str, ...]] = {
     "cost.updated": ("session_cost_usd", "est_frontier_cost_usd"),
     "session.status": ("status", "reason"),
     "session.summary": ("changed_files", "tests", "cost_usd", "model_mix", "next_actions"),
+    "session.project": (
+        "project_id",
+        "project_name",
+        "reason",
+    ),  # ADR 0038: the session got its own new project
     "error": ("code", "message", "retryable"),
 }
 

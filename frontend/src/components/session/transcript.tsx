@@ -13,6 +13,7 @@ import {
   CommandCard,
   EditCard,
   ErrorCard,
+  ProjectNote,
   RoutingNote,
   StatusLine,
   SummaryCard,
@@ -47,6 +48,8 @@ function Row({ d, state, actions }: { d: DisplayItem; state: TranscriptState; ac
     case "routing":
     case "escalation":
       return <RoutingNote note={item} names={modelNames(state)} />;
+    case "project":
+      return <ProjectNote note={item} />;
     case "plan":
       return actions.sessionId ? <PlanCard note={item} sessionId={actions.sessionId} /> : null;
     case "verification":

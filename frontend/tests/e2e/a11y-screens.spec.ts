@@ -168,9 +168,9 @@ const SCREENS: Screen[] = [
     name: "home-chat",
     open: async (page) => {
       await page.goto("/");
-      await page.getByRole("combobox", { name: "Project" }).click();
-      await page.getByRole("option", { name: "General chat (no project)" }).click();
-      await expect(page.getByText("General chat: ask anything.")).toBeVisible();
+      // ADR 0038: Home starts with no project.
+      await expect(page.getByRole("combobox", { name: "Project" })).toContainText("No project");
+      await expect(page.getByText("No project: questions are answered here.")).toBeVisible();
     },
   },
   {

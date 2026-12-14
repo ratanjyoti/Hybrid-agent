@@ -59,7 +59,7 @@ function Conversation({ sessionId, live }: { sessionId: string; live: Live }) {
 
   const s = session.data;
   const project = useProject(s?.project_id ?? "");
-  const isChat = project.data?.kind === "chat"; // General chat: always asks, so no mode picker
+  const isChat = project.data?.kind === "chat"; // no project yet (ADR 0038)
   const status = live.state.status ?? s?.status ?? "idle";
   const running = BUSY.has(status);
   const hasRun = live.state.items.length > 0 || (s?.last_seq ?? 0) > 0;
@@ -149,7 +149,7 @@ function Conversation({ sessionId, live }: { sessionId: string; live: Live }) {
     if (cmd === "/cost") document.querySelector<HTMLButtonElement>("[data-testid=cost-chip]")?.click();
     else if (cmd === "/undo") actions.undo();
     else if (cmd === "/clear" && s) {
-      useUi.getState().setLastProject(isChat ? CHAT : s.project_id);
+      useUi.getState().setHomeProject(isChat ? CHAT : s.project_id);
       router.push("/");
     }
   };
@@ -248,8 +248,7 @@ function Conversation({ sessionId, live }: { sessionId: string; live: Live }) {
             ref={composer}
             sessionId={sessionId}
             autoFocus
-            hideMode={isChat}
-            placeholder={isChat ? "Ask a follow-up..." : undefined}
+            placeholder={isChat ? "Ask a follow-up, or describe what to build..." : undefined}
             mode={(mode ?? s?.mode ?? "build") as Mode}
             policy={(policy ?? s?.policy ?? "auto") as Policy}
             onModeChange={setMode}

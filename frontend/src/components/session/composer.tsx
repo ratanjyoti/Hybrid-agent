@@ -64,8 +64,6 @@ export const Composer = forwardRef<
     left?: ReactNode;
     right?: ReactNode;
     hint?: ReactNode;
-    /** Hide the Ask / Plan / Build picker (General chat always asks). */
-    hideMode?: boolean;
     placeholder?: string;
     autoFocus?: boolean;
     className?: string;
@@ -286,20 +284,18 @@ export const Composer = forwardRef<
         />
         <div className="flex flex-wrap items-center gap-1.5 pt-1">
           {props.left}
-          {!props.hideMode && (
-            <Select value={mode} onValueChange={(v) => props.onModeChange(v as Mode)}>
-              <SelectTrigger className="h-8 w-auto gap-1.5 border-none bg-surface-2 text-small shadow-none" aria-label="Mode">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {MODES.map((m) => (
-                  <SelectItem key={m.value} value={m.value}>
-                    {m.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          )}
+          <Select value={mode} onValueChange={(v) => props.onModeChange(v as Mode)}>
+            <SelectTrigger className="h-8 w-auto gap-1.5 border-none bg-surface-2 text-small shadow-none" aria-label="Mode">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {MODES.map((m) => (
+                <SelectItem key={m.value} value={m.value}>
+                  {m.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
           <Select value={policy} onValueChange={(v) => props.onPolicyChange(v as Policy)}>
             <SelectTrigger className="h-8 w-auto gap-1.5 border-none bg-surface-2 text-small shadow-none" aria-label="Model policy">
               <SelectValue />

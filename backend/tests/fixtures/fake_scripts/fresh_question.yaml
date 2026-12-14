@@ -1,0 +1,9 @@
+# ADR 0038: a question in a session with no project is answered there; no project is made.
+name: fresh_question
+roles:
+  small:
+    - say: "About Ludo"
+  intake:
+    - json: { type: question, needs_plan: false, risk_tags: [], est_files: 0, hard: false, summary: "Explain the rules of Ludo" }
+  ask:
+    - say: "Ludo is a race game for two to four players."

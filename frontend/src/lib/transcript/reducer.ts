@@ -76,7 +76,7 @@ export interface RunItem {
 }
 
 export interface NoteItem {
-  kind: "routing" | "escalation" | "error" | "summary" | "task" | "approval" | "plan" | "verification" | "todo";
+  kind: "routing" | "escalation" | "error" | "summary" | "task" | "approval" | "plan" | "verification" | "todo" | "project";
   key: string;
   seq: number;
   id?: string;
@@ -415,6 +415,9 @@ export function applyEvent(prev: TranscriptState, ev: SessionEvent): TranscriptS
       break;
     case "error":
       put<NoteItem>(s, { kind: "error", key: `error:${ev.seq}`, seq: ev.seq, data: p });
+      break;
+    case "session.project": // ADR 0038: the session moved into a new project of its own
+      put<NoteItem>(s, { kind: "project", key: `project:${ev.seq}`, seq: ev.seq, data: p });
       break;
     default:
       break;

@@ -212,9 +212,14 @@ async def test_routing_settings_roundtrip(auth_client: httpx.AsyncClient, db: As
 
 
 async def test_general_chat_project(auth_client: httpx.AsyncClient, db: AsyncSession) -> None:
+    """The hidden workspace for sessions with no project (ADR 0008, renamed "No project" by ADR 0038)."""
+    missing = await auth_client.get("/api/v1/projects/chat")
+    assert missing.status_code == 404  # reading it never creates it
     a = await auth_client.post("/api/v1/projects/chat")
     assert a.status_code == 200, a.text
-    assert a.json()["kind"] == "chat" and a.json()["name"] == "General chat"
+    assert a.json()["kind"] == "chat" and a.json()["name"] == "No project"
+    got = await auth_client.get("/api/v1/projects/chat")
+    assert got.status_code == 200 and got.json()["id"] == a.json()["id"]
     b = await auth_client.post("/api/v1/projects/chat")
     assert b.json()["id"] == a.json()["id"]  # one per user
     listed = (await auth_client.get("/api/v1/projects")).json()["items"]
@@ -222,3 +227,8 @@ async def test_general_chat_project(auth_client: httpx.AsyncClient, db: AsyncSes
     assert (await auth_client.get(f"/api/v1/projects/{a.json()['id']}")).json()["kind"] == "chat"
     row = await db.get(Project, a.json()["id"])
     assert row is not None and row.settings["template"] == "blank"
+    # One made before ADR 0038 is still called "General chat": reading it gives it the new name.
+    row.name = "General chat"
+    await db.commit()
+    renamed = await auth_client.get("/api/v1/projects/chat")
+    assert renamed.json()["name"] == "No project"

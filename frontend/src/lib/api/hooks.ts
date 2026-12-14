@@ -10,7 +10,7 @@ import {
   type QueryClient,
 } from "@tanstack/react-query";
 
-import { api, idempotencyKey, unwrap, type Schemas } from "./client";
+import { api, ApiError, idempotencyKey, unwrap, type Schemas } from "./client";
 
 export type Project = Schemas["ProjectOut"];
 export type Session = Schemas["SessionOut"];
@@ -148,8 +148,26 @@ export function useCreateProject() {
 }
 
 /**
- * General chat: the user's hidden chat project, created on first use. Resolves once it is ready (the first time it
- * waits for a blank workspace, a few seconds).
+ * "No project" (ADR 0038): the user's hidden workspace for sessions without a project of their own, read without
+ * creating it (null before first use). The sidebar lists its sessions in their own group.
+ */
+export function useNoProject() {
+  return useQuery({
+    queryKey: [...keys.projects, "chat"],
+    queryFn: async () => {
+      try {
+        return await unwrap(api.GET("/api/v1/projects/chat"));
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 404) return null;
+        throw err;
+      }
+    },
+  });
+}
+
+/**
+ * "No project": the user's hidden workspace for sessions without a project of their own, created on first use.
+ * Resolves once it is ready (the first time it waits for a blank workspace, a few seconds).
  */
 export function useChatProject() {
   return useMutation({
@@ -159,7 +177,7 @@ export function useChatProject() {
         await new Promise((r) => setTimeout(r, 1000));
         p = await unwrap(api.GET("/api/v1/projects/{project_id}", { params: { path: { project_id: p.id } } }));
       }
-      if (p.status !== "ready") throw new Error(p.error || "General chat is not ready yet. Try again in a moment.");
+      if (p.status !== "ready") throw new Error(p.error || "The workspace is not ready yet. Try again in a moment.");
       return p;
     },
   });
