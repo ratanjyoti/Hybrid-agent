@@ -180,6 +180,19 @@ def redact_args(args: dict[str, Any]) -> dict[str, Any]:
 # ------------------------------------------------------------------ test output parsing
 
 _PYTEST_COUNTS = re.compile(r"(\d+) (passed|failed|errors?|skipped)")
+# A bash command that runs tests (ADR 0031): its counts are recorded like run_tests', so the loop knows when the
+# executor's tests passed. Models often run pytest through bash (live QA T08, 2026-12-13: 9 bash runs, 1 run_tests).
+_TEST_COMMAND = re.compile(
+    r"(?:^|[\s;&|(])(?:pytest|py\.test|python3? -m (?:pytest|unittest)|vitest|jest|mocha|go test|cargo test"
+    r"|(?:npm|pnpm|yarn|bun)(?: run)? test|npx (?:vitest|jest|mocha)|rspec|phpunit|tox|nox|dotnet test"
+    r"|mvn(?:w)? test|\.?/?gradlew? test)(?=$|[\s;&|)])"
+)
+
+
+def runs_tests(command: str) -> bool:
+    return _TEST_COMMAND.search(command) is not None
+
+
 _UNITTEST_RAN = re.compile(r"^Ran (\d+) tests?", re.M)
 _UNITTEST_FAILED = re.compile(r"^FAILED \(([^)]*)\)", re.M)
 _UNITTEST_ID = re.compile(r"^(?:FAIL|ERROR): (\S+) \(([\w.]+)\)", re.M)
@@ -761,6 +774,11 @@ class ToolRuntime:
             if res.exit_code == 0
             else "error"
         )
+        tests = None
+        if status in {"ok", "error"} and runs_tests(a.command):
+            parsed = parse_test_output(res.output, res.exit_code)
+            if parsed["passed"] or parsed["failed"] or parsed["errors"]:  # not `pip install pytest`
+                tests = {**parsed, "command": a.command}
         return ToolResult(
             call.id,
             call.name,
@@ -770,6 +788,7 @@ class ToolRuntime:
             exit_code=res.exit_code,
             summary=head,
             files=files,
+            tests=tests,
             mutating=True,
         )
 

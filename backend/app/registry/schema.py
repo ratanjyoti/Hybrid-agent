@@ -296,6 +296,10 @@ class RoutingDefaults(_Strict):
     # ADR 0030: a small task (the same test as the cheap executor's) is one task: no planner run, whatever the
     # intake said. Plan mode, chosen by the user, still plans.
     skip_plan_small_tasks: bool = True
+    # ADR 0031: the tests passed and no file has changed since. After this many steps without finish() a note asks
+    # for it; after as many more the run ends as finished and the system's checks run. A run budget or a loop stop
+    # in that state also ends as finished, so the work is checked instead of restarted. 0 turns it off.
+    done_check_steps: int = Field(default=3, ge=0)
     logic_check: LogicCheckSettings = Field(default_factory=LogicCheckSettings)  # ADR 0016
 
 

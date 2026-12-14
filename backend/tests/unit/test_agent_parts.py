@@ -6,11 +6,13 @@ import asyncio
 import itertools
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from app.agent.compaction import KEEP_TAIL, SUMMARY_HEADER, compact, render_transcript, split_for_compaction
 from app.agent.context import TaskBrief, build_messages, render_project_context, task_message
+from app.agent.loop import green_run
 from app.agent.loopdetect import LoopDetector
 from app.agent.prompts import ROLE_PROMPT, load, system_prompt
 from app.agent.schemas import FileStat, Handoff, IntakeResult, LastVerification, PlanResult, ReviewResult
@@ -20,9 +22,10 @@ from app.agent.tools.runtime import (
     ToolRuntime,
     parse_test_output,
     redact_args,
+    runs_tests,
     summarize_args,
 )
-from app.agent.tools.specs import ASK_TOOLS, tool_names, tools_for
+from app.agent.tools.specs import ASK_TOOLS, BashArgs, tool_names, tools_for
 from app.core.settings import Settings
 from app.events.writer import (
     Coalescer,
@@ -111,6 +114,78 @@ def test_parse_test_output_formats() -> None:
         "", 1, {"found": True, "passed": 3, "failed": 1, "errors": 0, "skipped": 0, "failing": ["b", "a"]}
     )
     assert junit["failing"] == ["a", "b"] and junit["source"] == "junit"
+
+
+def test_bash_test_commands_are_recognised() -> None:
+    """ADR 0031: a bash command that runs tests is recorded like run_tests (live QA T08 ran pytest through bash)."""
+    for cmd in (
+        "pytest -q",
+        "python -m pytest -q tests/test_cli.py 2>&1 | tail -20",
+        "git status --short && python -m pytest -q",
+        "npx vitest run",
+        "npm test",
+        "npm run test -- --watch=false",
+        "cd web && pnpm test",
+        "go test ./...",
+        "cargo test",
+        "python3 -m unittest discover",
+    ):
+        assert runs_tests(cmd), cmd
+    for cmd in (
+        "cat pytest.ini",
+        "python -c 'import pytest'",
+        "ls tests",
+        "echo vitest-config",
+        "pytest-watch",
+    ):
+        assert not runs_tests(cmd), cmd
+    assert green_run({"exit_code": 0, "passed": 4, "failed": 0, "errors": 0})
+    for bad in (
+        {"exit_code": 1, "passed": 4, "failed": 0, "errors": 0},  # exit code
+        {"exit_code": 0, "passed": 3, "failed": 1, "errors": 0},  # `pytest | tail`: tail's exit code
+        {"exit_code": 0, "passed": 0, "failed": 0, "errors": 0},  # nothing ran
+        {"exit_code": 0, "passed": 2, "failed": 0, "errors": 1},
+    ):
+        assert not green_run(bad), bad
+
+
+async def test_bash_test_runs_record_their_counts(monkeypatch: pytest.MonkeyPatch) -> None:
+    rt = _runtime()
+    outputs = {
+        "python -m pytest -q": (0, "....\n4 passed in 0.10s"),
+        "pytest -q 2>&1 | tail -3": (
+            0,
+            "FAILED tests/test_a.py::test_x - assert 1 == 2\n1 failed, 3 passed in 0.2s",
+        ),
+        "python -m pytest --version": (0, "pytest 8.3.4"),  # a test command without test counts
+        "ls": (0, "a.py"),
+    }
+
+    async def stream(call: ToolCall, command: str, workdir: str, timeout_s: float) -> tuple[ExecResult, bool]:
+        code, out = outputs[command]
+        return ExecResult(code, out), False
+
+    async def no_files(*_: object) -> Any:
+        return {}
+
+    async def no_changes(*_: object) -> Any:
+        return []
+
+    monkeypatch.setattr(rt, "_stream", stream)
+    monkeypatch.setattr(rt, "worktree_state", no_files)
+    monkeypatch.setattr(rt, "changed_files_since", no_changes)
+
+    async def bash(command: str) -> Any:
+        return await rt._t_bash(ToolCall("c1", "bash", "", {"command": command}), BashArgs(command=command))
+
+    ok = await bash("python -m pytest -q")
+    assert ok.tests is not None and ok.tests["passed"] == 4 and green_run(ok.tests)
+    assert ok.tests["command"] == "python -m pytest -q" and ok.mutating
+    piped = await bash("pytest -q 2>&1 | tail -3")
+    assert piped.tests is not None and piped.tests["failing"] == ["tests/test_a.py::test_x"]
+    assert not green_run(piped.tests)
+    assert (await bash("python -m pytest --version")).tests is None
+    assert (await bash("ls")).tests is None
 
 
 def _runtime(root: str = "/workspace/.worktrees/s1", **verify: object) -> ToolRuntime:

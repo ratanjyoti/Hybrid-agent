@@ -207,14 +207,14 @@ def test_an_avoided_family_still_comes_before_the_open_fallback() -> None:
     assert failed.model.tier == "open" and failed.warning
     # Open roles: another model first, the avoided one when nothing else serves.
     nim = make({"NVIDIA_API_KEY": "x"})
-    assert nim.select("checker", avoid=["nim-kimi-k3.1-pro"]).model_key == "nemotron-3-ultra"
+    assert nim.select("checker", avoid=["nim-nemotron-3-ultra"]).model_key == "kimi-k3.1-pro"
     every_nim = [
         "nim-kimi-k3.1-pro",
         "nim-nemotron-3-ultra",
         "nim-minimax-m3.1-flash",
         "nim-nemotron-3.5-super-vl",
     ]
-    assert nim.select("checker", avoid=every_nim).model_key == "kimi-k3.1-pro"
+    assert nim.select("checker", avoid=every_nim).model_key == "nemotron-3-ultra"
     # The open fallback of a frontier role avoids the family too while it can.
     fallback = nim.select("checker_deep", avoid=["nim-minimax-m3.1-flash"])
     assert fallback.model_key == "kimi-k3.1-pro" and fallback.warning
@@ -355,8 +355,18 @@ def test_nemotron_super_vl_is_a_free_fallback_before_haiku() -> None:
     instead of Claude Haiku; small jobs switch its thinking off through chat_template_kwargs."""
     nim_and_claude = make({"NVIDIA_API_KEY": "x", "ANTHROPIC_API_KEY": "x"})
     assert nim_and_claude.select("ask").model_key == "nemotron-3.5-super-vl"
-    busy = ["nim-kimi-k3.1-pro"]
+    busy = ["nim-nemotron-3-ultra", "nim-kimi-k3.1-pro"]
     assert nim_and_claude.select("reviewer_lite", exclude=busy).model_key == "nemotron-3.5-super-vl"
     vl = nim_and_claude.model("nemotron-3.5-super-vl").endpoints[0]
     assert vl.price.output == 0 and vl.extra_body == {"chat_template_kwargs": {"enable_thinking": True}}
     assert vl.no_thinking_params == {"extra_body": {"chat_template_kwargs": {"enable_thinking": False}}}
+
+
+def test_the_fast_free_model_checks_and_reviews_first() -> None:
+    """ADR 0031: Nemotron 3 Ultra (median 29 s) before Kimi (83-173 s) for the logic check and the sampled review;
+    Kimi checks the work Ultra wrote."""
+    nim = make({"NVIDIA_API_KEY": "x"})
+    for profile in ("hybrid", "open_only"):
+        assert nim.select("checker", profile).model_key == "nemotron-3-ultra"
+        assert nim.select("reviewer_lite", profile).model_key == "nemotron-3-ultra"
+    assert nim.select("checker", avoid=["nim-nemotron-3-ultra"]).model_key == "kimi-k3.1-pro"

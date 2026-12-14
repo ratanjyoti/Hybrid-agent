@@ -483,10 +483,12 @@ role_bindings:
     intake:            [glm-5.3-flash, claude-haiku-5-5, nemotron-3.5-lightning, ollama-local, lmstudio-local]
     # ADR 0013: Sonnet plans and reviews (half Opus's price); Opus is kept for deep plans and the advisor, whose one
     # call decides whether a whole frontier loop is needed. Sampled reviews go to a strong open model.
+    # ADR 0031: Nemotron 3 Ultra comes first in reviewer_lite and checker: free like Kimi, but its checks took a
+    # median 29 s against Kimi's 83-173 s (QA 2026-12-13). Kimi stays next, and checks when Ultra wrote the code.
     planner:           [claude-sonnet-5-5, gpt-5.5, claude-opus-5-5]
     planner_deep:      [claude-opus-5-5, gpt-5.5]
     reviewer:          [claude-sonnet-5-5, claude-opus-5-5]
-    reviewer_lite:     [kimi-k3.1-pro, glm-5.3, nemotron-3.5-super-vl, claude-haiku-5-5]
+    reviewer_lite:     [nemotron-3-ultra, kimi-k3.1-pro, glm-5.3, nemotron-3.5-super-vl, claude-haiku-5-5]
     advisor:           [claude-opus-5-5, claude-sonnet-5-5, gpt-5.5]
     frontier_executor: [claude-sonnet-5-5, gpt-5.5]
     devops_executor:   [gpt-5.5, claude-sonnet-5-5]
@@ -500,7 +502,7 @@ role_bindings:
     # The escalation judge (ADR 0012): a local model first (free, private), then free small endpoints.
     judge:             [ollama-local, lmstudio-local, nemotron-3.5-lightning, glm-5.3-flash, claude-haiku-5-5]
     # ADR 0016: the logic check. Several families, so it can leave out the executor's own family.
-    checker:           [kimi-k3.1-pro, glm-5.3, deepseek-v4.1-flash, nemotron-3-ultra, minimax-m3.1-flash, nemotron-3.5-super-vl, claude-haiku-5-5]
+    checker:           [nemotron-3-ultra, kimi-k3.1-pro, glm-5.3, deepseek-v4.1-flash, minimax-m3.1-flash, nemotron-3.5-super-vl, claude-haiku-5-5]
     checker_deep:      [claude-sonnet-5-5, gpt-5.5, claude-opus-5-5]
     # ADR 0028: small tasks the open models cannot do or reach go here before Sonnet (20x cheaper per token).
     cheap_executor:    [claude-haiku-5-5]
@@ -516,7 +518,7 @@ role_bindings:
     planner:           [glm-5.3, deepseek-v4.1-flash, kimi-k3.1-pro, nemotron-3.5-super-vl]
     planner_deep:      [glm-5.3, deepseek-v4.1-flash, kimi-k3.1-pro, nemotron-3.5-super-vl]
     reviewer:          [glm-5.3, kimi-k3.1-pro, nemotron-3.5-super-vl]
-    reviewer_lite:     [kimi-k3.1-pro, glm-5.3, nemotron-3.5-super-vl]
+    reviewer_lite:     [nemotron-3-ultra, kimi-k3.1-pro, glm-5.3, nemotron-3.5-super-vl]
     advisor:           [kimi-k3.1-pro, glm-5.3, deepseek-v4.1-flash]
     frontier_executor: [glm-5.3, deepseek-v4.1-flash, nemotron-3-ultra, nemotron-3.5-super-vl]
     devops_executor:   [glm-5.3, nemotron-3-ultra]
@@ -525,7 +527,7 @@ role_bindings:
     ask:               [deepseek-v4.1-flash, nemotron-3.5-super-vl, minimax-m3.1-flash]
     rescue:            [kimi-k3.1-pro]
     judge:             [ollama-local, lmstudio-local, nemotron-3.5-lightning, glm-5.3-flash]
-    checker:           [kimi-k3.1-pro, glm-5.3, deepseek-v4.1-flash, nemotron-3-ultra, minimax-m3.1-flash, nemotron-3.5-super-vl]
+    checker:           [nemotron-3-ultra, kimi-k3.1-pro, glm-5.3, deepseek-v4.1-flash, minimax-m3.1-flash, nemotron-3.5-super-vl]
     checker_deep:      [kimi-k3.1-pro, glm-5.3, deepseek-v4.1-flash, nemotron-3-ultra]
     # Never a paid model here (the step is skipped under open_only; this only keeps Haiku out of the profile).
     cheap_executor:    [nemotron-3.5-super-vl, nemotron-3-ultra]

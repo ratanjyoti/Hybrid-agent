@@ -131,6 +131,12 @@
           "title": "Compaction At",
           "type": "number"
         },
+        "done_check_steps": {
+          "default": 3,
+          "minimum": 0,
+          "title": "Done Check Steps",
+          "type": "integer"
+        },
         "escalate_context_at": {
           "exclusiveMaximum": 1,
           "exclusiveMinimum": 0,

@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from app.agent.context import build_messages
-from app.agent.loop import LoopDeps, OutcomeKind, RunState, executor_loop
+from app.agent.loop import DONE_NOTE, LoopDeps, OutcomeKind, RunState, executor_loop
 from app.agent.schemas import FinishArgs
 from app.agent.tools.runtime import ToolResult
 from app.agent.tools.specs import tools_for
@@ -46,6 +46,11 @@ class StubRuntime:
             elif c.name == "str_replace":
                 r.mutating = True
                 self.marker += 1
+            elif c.name == "run_tests":  # target "fail": a failing run; anything else passes (ADR 0031)
+                failed = int((c.args or {}).get("target") == "fail")
+                r.tests = {"exit_code": failed, "passed": 3, "failed": failed, "errors": 0, "failing": []}
+            elif c.name == "bash":
+                r.mutating = True  # a command could change files; this one does not
             out.append(r)
         return out
 
@@ -229,3 +234,99 @@ async def test_loop_outcome(tmp_path: Path, repeat: int) -> None:
     state, deps, *_ = make(fake, "loop")
     out = await executor_loop(state, deps)
     assert out.kind == OutcomeKind.LOOP and state.steps == repeat
+
+
+# ---------------------------------------------------------------------- ADR 0031: the done check
+EDIT = "    - tools: [{name: str_replace, args: {path: a.py, old_str: a, new_str: b}}]\n"
+PASS = "    - tools: [{name: run_tests, args: {target: tests/test_a.py}}]\n"
+FAIL = "    - tools: [{name: run_tests, args: {target: fail}}]\n"
+
+
+def reads(n: int, start: int = 0) -> str:
+    """Steps that read a new file each: new information, so the loop detector stays quiet."""
+    return "".join(
+        f"    - tools: [{{name: read_file, args: {{path: f{i}.py}}}}]\n" for i in range(start, start + n)
+    )
+
+
+async def test_done_check_notes_then_finishes(tmp_path: Path) -> None:
+    """Live QA T08: the tests passed, then the model kept checking by hand. After 3 steps a note asks for finish;
+    after 3 more the run ends as finished, and the system's checks run."""
+    fake = write_script(tmp_path, "green", EDIT + PASS + reads(10))
+    state, deps, *_ = make(fake, "green")
+    out = await executor_loop(state, deps)
+    assert out.kind == OutcomeKind.FINISHED and state.steps == 8  # green at step 2, 6 steps without a change
+    assert "the tests passed and no file changed since for 6 steps" in (out.reason or "")
+    notes = [m for m in state.messages if m["role"] == "user" and "call finish now" in str(m["content"])]
+    assert notes == [{"role": "user", "content": DONE_NOTE.format(step=2)}]
+    assert state.messages.index(notes[0]) > 0 and out.summary  # the note came once, after step 5
+
+
+async def test_running_the_passing_tests_again_does_not_restart_the_count(tmp_path: Path) -> None:
+    again = "".join(f"    - tools: [{{name: run_tests, args: {{target: {t}}}}}]\n" for t in ("tests/", "."))
+    script = (
+        EDIT
+        + PASS
+        + reads(1)
+        + again.splitlines(True)[0]
+        + reads(1, 1)
+        + again.splitlines(True)[1]
+        + reads(5, 2)
+    )
+    fake = write_script(tmp_path, "rerun", script)
+    state, deps, *_ = make(fake, "rerun")
+    out = await executor_loop(state, deps)
+    assert out.kind == OutcomeKind.FINISHED and state.steps == 8 and state.green_step == 2
+    assert [m for m in state.messages if "call finish now" in str(m["content"])] == [
+        {"role": "user", "content": DONE_NOTE.format(step=2)}
+    ]
+
+
+async def test_a_change_after_the_passing_tests_or_a_failing_run_is_not_done(tmp_path: Path) -> None:
+    finish = "    - tools: [{name: finish, args: {status: done, summary: Finished myself.}}]\n"
+    fake = write_script(tmp_path, "changed", EDIT + PASS + reads(2) + EDIT + reads(6, 2) + finish)
+    state, deps, *_ = make(fake, "changed")
+    out = await executor_loop(state, deps)
+    assert out.kind == OutcomeKind.FINISHED and out.summary == "Finished myself." and state.steps == 12
+    assert not any("call finish now" in str(m["content"]) for m in state.messages if m["role"] == "user")
+    fake = write_script(tmp_path, "red", EDIT + FAIL + reads(6) + finish)
+    state, deps, *_ = make(fake, "red")
+    out = await executor_loop(state, deps)
+    assert out.summary == "Finished myself." and state.green_marker is None
+
+
+async def test_a_budget_or_loop_stop_after_passing_tests_checks_the_work(tmp_path: Path) -> None:
+    """Live QA T08: E5 at step 37 right after green tests started a 27-step restart. Now the work is checked."""
+    budget = Budget(max_steps=3, max_attempts=1, max_usd=Decimal("5"))
+    fake = write_script(tmp_path, "spent", EDIT + PASS + reads(5))
+    state, deps, *_ = make(fake, "spent", budget=budget)
+    out = await executor_loop(state, deps)
+    assert out.kind == OutcomeKind.FINISHED and "step budget of 3 reached, but the tests passed" in (
+        out.reason or ""
+    )
+    fake = write_script(tmp_path, "spent_red", EDIT + FAIL + reads(5))
+    state, deps, *_ = make(fake, "spent_red", budget=budget)
+    assert (await executor_loop(state, deps)).kind == OutcomeKind.BUDGET  # failing tests: E5 as before
+    same = "    - tools: [{name: search, args: {pattern: same}}]\n" * 3
+    fake = write_script(tmp_path, "loop_green", EDIT + PASS + same + reads(3))
+    state, deps, *_ = make(fake, "loop_green")
+    out = await executor_loop(state, deps)
+    assert out.kind == OutcomeKind.FINISHED and "called 3 times" in (out.reason or "")
+
+
+async def test_feedback_after_finish_starts_without_the_old_passing_tests(tmp_path: Path) -> None:
+    """A new loop on the same run follows a failed check or review: the executor's own green no longer counts."""
+    fake = write_script(tmp_path, "again", reads(3))
+    budget = Budget(max_steps=2, max_attempts=1, max_usd=Decimal("5"))
+    state, deps, *_ = make(fake, "again", budget=budget)
+    state.steps, state.green_marker, state.green_step = 2, "0", 1
+    out = await executor_loop(state, deps)
+    assert out.kind == OutcomeKind.BUDGET and state.green_marker is None
+
+
+async def test_done_check_off(tmp_path: Path) -> None:
+    fake = write_script(tmp_path, "off", EDIT + PASS + reads(8))
+    state, deps, *_ = make(fake, "off")
+    deps.defaults = deps.defaults.model_copy(update={"done_check_steps": 0})
+    await executor_loop(state, deps)
+    assert state.steps >= 10 and not any("call finish now" in str(m["content"]) for m in state.messages)

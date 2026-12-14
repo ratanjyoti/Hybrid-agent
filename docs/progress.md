@@ -1370,3 +1370,46 @@ The owner asked for a stronger check that generated code does what the request s
     check was reached.
 - **Not fixed (owner decision).** The quick tunnel will break again the next time this PC sleeps. A fixed address
   needs either the ADR 0018 server, or a named Cloudflare tunnel on an account with a domain.
+
+### 2026-12-13/14: Live QA run, then a done check and a faster check model (owner requests; ADR 0031)
+- **QA run** (owner asked for a whole-project test): evaluation runner, hybrid profile, cap $1, tasks T03, T07 and T08
+  copied into a scratch dataset. Report: `docs/eval_reports/2026-12-13-live-v2yrz1.md`.
+  - All 3 resolved by the hidden tests. $0 paid; $0.31 at list prices (about $4.26 if every call were frontier).
+    105 calls, 652k input and 83k output tokens (64k of it reasoning).
+  - T03: MiniMax executor, 16 steps; own checks passed; 16 min. Kimi's logic check took 7 min of that.
+  - T07: no plan (the code analysis overrode the triage's plan request, correctly: a 2-file change). Executor 13
+    steps in 3.5 min. The 80-minute gap in its review was the PC asleep (Windows event log), not a bug.
+  - T08: hidden tests pass, but its own checks were cut off by the evaluation's 1,800 s limit. MiniMax's tests
+    passed by about step 34 of run 1. It never called `finish`, hit E5 (240k tokens) at step 37, and the restart
+    spent 27 steps checking again, about 15 of them reading typer's source in site-packages. 64 calls and 479k
+    input tokens: 73% of the run's tokens.
+- **Fixes (ADR 0031, owner said "continue" to both):**
+  - Done check in `agent/loop.py`. It starts at the first passing test run after the last file change. After
+    `done_check_steps` (3) idle steps a note asks for `finish`. After 3 more the run ends as finished and the
+    system's checks run. An E4 or E5 stop in that state also ends as finished.
+  - `bash` now records test runs (`runtime.runs_tests` and `parse_test_output`), so pytest run through bash counts.
+  - `executor.md`: finish once the tests pass after the last edit; read a library's source only when an error
+    points into it.
+  - Nemotron 3 Ultra is first for `checker` and `reviewer_lite` (hybrid and open_only), with Kimi next. Median 29 s
+    against Kimi's 83-173 s in `llm_calls`.
+  - The owner's Models page override for hybrid `reviewer_lite` changed to
+    `[nemotron-3-ultra, kimi-k3.1-pro, glm-5.3, claude-haiku-5-5]`. It was Kimi first; that value is in the ADR.
+- **Tests:**
+  - Unit: 481 passed, 2 skipped. New tests: 6 for the done check in `test_executor_loop.py`, 2 for bash test runs
+    in `test_agent_parts.py`, 1 for the check order in `test_registry.py`. Ruff, format and mypy (101 files) clean.
+  - Integration `test_agent_scenarios`, `test_session_flow`, `test_intake_scenarios`, `test_m7_scenarios`,
+    `test_cost_ladder` and `test_logic_check_scenarios`: 39 of 40 passed.
+    `test_a_loop_gets_one_fresh_restart` failed once in the group run (sandbox `fatal: : not a valid SHA1`) and
+    passed alone. Its script runs no tests, so the done check cannot affect it.
+- **Not live yet:** the api and worker images still run the old code and `models.yaml`. The done check and the new
+  checker order apply after `docker compose up -d --build api worker`, which was not done while the app was in use.
+  The `reviewer_lite` override is in the database, so it applied at once.
+- **Open:**
+  - Not measured: whether Nemotron 3 Ultra finds as many real bugs as Kimi in the logic check. A later evaluation
+    should compare them.
+  - The hybrid `planner` override lists Kimi first, which differs from the owner's 2026-12-13 decision that the
+    planner stays on Sonnet. Not changed, for the owner to decide.
+  - `lmstudio-local` is first for intake and small, but LM Studio is not running (port 1234 refused). Each such call
+    loses 0.1-4 s before the next model.
+  - NIM: 40 requests a minute per key (MiniMax hit it), and no prompt caching, so every step pays its full input.
+  - No live end-to-end test through the HTTP API with the rebuilt images yet.

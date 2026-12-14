@@ -47,6 +47,32 @@ WRAP_UP = (
     "what you have found so far, in the format you were asked for."
 )
 NOT_RUN = "Not run: reading has stopped because the run budget is almost used up. Give your final answer now."
+# ADR 0031: the executor's tests passed and no file has changed since, yet it kept checking by hand (live QA T08,
+# 2026-12-13: done by step 34, then E5 at step 37 and a 27-step restart that checked it all again).
+DONE_NOTE = (
+    "The tests passed at step {step} and no file has changed since. If the task is done, call finish now with a "
+    "summary: the system runs the full checks after finish, so more checking by hand only costs steps. If something "
+    "is still missing, make that change."
+)
+DONE_REASON = "the tests passed and no file changed since"
+
+
+def green_run(tests: dict[str, Any]) -> bool:
+    """A test run that passed: exit code 0, at least one test passed, none failed (ADR 0031)."""
+    return (
+        tests.get("exit_code") == 0
+        and int(tests.get("passed") or 0) > 0
+        and not int(tests.get("failed") or 0)
+        and not int(tests.get("errors") or 0)
+    )
+
+
+def _done(state: RunState, reason: str) -> Outcome:
+    log.info(
+        "run.done_check", run_id=state.run_id, steps=state.steps, green_step=state.green_step, reason=reason
+    )
+    summary = state.final_text or f"The tests pass ({DONE_REASON})."
+    return Outcome(OutcomeKind.FINISHED, summary=summary, reason=reason)
 
 
 def budget_tokens(usage: TokenUsage) -> int:
@@ -108,6 +134,11 @@ class RunState:
     # ADR 0014
     wrap_up: bool = False  # near a run budget, ask for the final answer instead of stopping (planner runs)
     wrapped_at: int | None = None  # the step at which the wrap-up note was sent
+    # ADR 0031: the worktree marker right after the executor's last passing test run (None: no such run, or a file
+    # changed since), the step of that run, and whether the note asking for finish() was sent.
+    green_marker: str | None = None
+    green_step: int = 0
+    done_noted: bool = False
 
 
 class RunStore(Protocol):
@@ -220,6 +251,10 @@ async def executor_loop(state: RunState, deps: LoopDeps) -> Outcome:
     defaults = deps.defaults
     detector = LoopDetector(defaults.loop_repeat_threshold, defaults.no_progress_steps)
     marker = await deps.runtime.progress_marker()
+    # A new loop on the same run follows feedback (the checks or the review failed): the executor's own passing tests
+    # no longer say the work is done (ADR 0031).
+    state.green_marker, state.done_noted = None, False
+    done_steps = defaults.done_check_steps
     if not state.context_tokens:
         state.context_tokens = state.estimator.messages(state.messages, state.tools or None)
 
@@ -232,6 +267,9 @@ async def executor_loop(state: RunState, deps: LoopDeps) -> Outcome:
             log.info("run.wrap_up", run_id=state.run_id, steps=state.steps, input_tokens=state.input_tokens)
         spent = _budget_spent(state)
         if spent is not None:
+            if done_steps and state.green_marker is not None:
+                # The work looks done: check it instead of restarting it on a new run (E5).
+                return _done(state, f"{spent}, but {DONE_REASON}")
             return Outcome(OutcomeKind.BUDGET, reason=spent)
         reached = await deps.store.check_budgets(state)
         if reached is not None:
@@ -370,6 +408,15 @@ async def executor_loop(state: RunState, deps: LoopDeps) -> Outcome:
             if summary != state.last_tests:
                 progressed = True
                 state.last_tests = summary
+            if green_run(tests[-1]):
+                if (
+                    state.green_marker != marker
+                ):  # running the same passing tests again is still checking by hand
+                    state.green_marker, state.green_step, state.done_noted = marker, state.steps, False
+            else:
+                state.green_marker = None
+        elif state.green_marker is not None and marker != state.green_marker:
+            state.green_marker, state.done_noted = None, False  # a file changed after the passing tests
 
         n_parse = sum(1 for r in results if r.parse_error)
         if n_parse:
@@ -389,4 +436,15 @@ async def executor_loop(state: RunState, deps: LoopDeps) -> Outcome:
         ]
         reason = detector.observe([(c.name, c.args or {}) for c in result.tool_calls], progressed, reads)
         if reason is not None:
+            if done_steps and state.green_marker is not None:
+                return _done(
+                    state, f"{reason}, but {DONE_REASON}"
+                )  # check the work instead of a loop stop (E4)
             return Outcome(OutcomeKind.LOOP, reason=reason)
+        if done_steps and state.green_marker is not None:
+            idle = state.steps - state.green_step
+            if idle >= 2 * done_steps:
+                return _done(state, f"{DONE_REASON} for {idle} steps")
+            if idle >= done_steps and not state.done_noted:
+                state.done_noted = True
+                state.messages.append({"role": "user", "content": DONE_NOTE.format(step=state.green_step)})
