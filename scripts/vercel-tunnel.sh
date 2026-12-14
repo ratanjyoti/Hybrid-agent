@@ -3,6 +3,7 @@
 #
 #   scripts/vercel-tunnel.sh status    does the tunnel answer, and does the API answer through Vercel? (default)
 #   scripts/vercel-tunnel.sh refresh   start a new quick tunnel, set BACKEND_ORIGIN on Vercel to it, redeploy
+#   scripts/vercel-tunnel.sh watch     check every 60 s and run `refresh` when the tunnel is gone (Ctrl+C stops)
 #
 # A quick tunnel does not survive a sleep or a network drop: Cloudflare deletes it, and cloudflared then retries
 # forever with "Unauthorized: Tunnel not found". Vercel answers 502 on /api/* until `refresh` runs.
@@ -13,7 +14,7 @@ cd "$(dirname "$0")/.."
 export MSYS_NO_PATHCONV=1 # Git Bash on Windows: pass /api/... arguments unchanged
 
 PROJECT="${VERCEL_PROJECT:-hybrid-agent}"
-TUNNEL=ca-tunnel
+TUNNEL="${TUNNEL_CONTAINER:-ca-tunnel}"
 NETWORK="${COMPOSE_NETWORK:-coding-agent_default}"
 HEALTH=/api/v1/healthz
 
@@ -81,8 +82,41 @@ cmd_refresh() {
   [[ "$code" == 200 ]] || die "production does not reach the API yet"
 }
 
+# After a sleep Cloudflare deletes the quick tunnel: refresh at once when cloudflared says so, or after 3 failed checks
+# in a row (a network drop that does not recover). A failed refresh is tried again at the next check.
+# WATCH_EVERY_S sets the interval; WATCH_DRY_RUN=1 only reports what it would do.
+cmd_watch() {
+  local every="${WATCH_EVERY_S:-60}" bad=0 addr code gone
+  echo "$(date -u +%FT%TZ) watching $TUNNEL every ${every} s"
+  while true; do
+    addr=$(tunnel_address)
+    code=000
+    [[ -n "$addr" ]] && code=$(http_code "$addr$HEALTH")
+    gone=no
+    docker logs --tail 3 "$TUNNEL" 2>&1 | grep -q 'Tunnel not found' && gone=yes
+    if [[ "$code" == 200 && "$gone" == no ]]; then
+      bad=0
+    else
+      bad=$((bad + 1))
+      echo "$(date -u +%FT%TZ) tunnel ${addr:-missing} answered $code (deleted by Cloudflare: $gone, failed checks: $bad)"
+      if [[ "$gone" == yes || $bad -ge 3 ]]; then
+        if [[ "${WATCH_DRY_RUN:-}" == 1 ]]; then
+          echo "$(date -u +%FT%TZ) would refresh now (WATCH_DRY_RUN=1)"
+        elif bash scripts/vercel-tunnel.sh refresh; then
+          bad=0
+          echo "$(date -u +%FT%TZ) refreshed"
+        else
+          echo "$(date -u +%FT%TZ) refresh failed; trying again at the next check"
+        fi
+      fi
+    fi
+    sleep "$every"
+  done
+}
+
 case "${1:-status}" in
   status) cmd_status ;;
   refresh) cmd_refresh ;;
-  *) die "usage: scripts/vercel-tunnel.sh [status|refresh]" ;;
+  watch) cmd_watch ;;
+  *) die "usage: scripts/vercel-tunnel.sh [status|refresh|watch]" ;;
 esac

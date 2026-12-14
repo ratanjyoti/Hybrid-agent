@@ -1514,3 +1514,18 @@ The owner asked for a stronger check that generated code does what the request s
     toggle's colour transition).
 - **Deployed locally** (api, worker, web rebuilt). The Vercel frontend gets it only after `main` is pushed. The API
   side already reaches Vercel through the tunnel, and the old frontend ignores the new fields.
+
+### 2026-12-14: Vercel site down again after a sleep; `vercel-tunnel.sh watch` (owner request)
+- **Cause.** The PC slept 10:30-11:36 UTC (Power-Troubleshooter event 1). Cloudflare deleted the quick tunnel, so
+  every `/api/*` request on Vercel answered 502. This is the fourth time (12-12, 12-13, 12-14 twice).
+- **Fixed now.** Ran `scripts/vercel-tunnel.sh refresh`: new tunnel, `BACKEND_ORIGIN` set, production redeployed
+  (1 min), healthz 200. The read-only Playwright check through Vercel passed: sign-in, all screens, live events
+  (220).
+- **New:** `scripts/vercel-tunnel.sh watch` checks every 60 s and refreshes when cloudflared logs "Tunnel not found",
+  or after 3 failed checks. Tested with a 1 s interval and `WATCH_DRY_RUN=1`:
+  - a healthy tunnel stays quiet;
+  - a missing container triggers at the 3rd check;
+  - a container whose log ends in "Tunnel not found" triggers at the 1st check.
+- **Owner decision, open:** what keeps `watch` running (a task at Windows sign-in), and whether the PC should not sleep
+  while plugged in. A fixed address (named Cloudflare tunnel with a domain, or the ADR 0018 server) would remove the
+  redeploys.

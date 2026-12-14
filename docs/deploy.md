@@ -109,6 +109,12 @@ Without a server, the backend can run on this PC behind a Cloudflare quick tunne
    - The Vercel site still loads, but every `/api/*` request answers 502.
    - A restart or reboot also gives a new address.
    - `scripts/vercel-tunnel.sh status` shows this. `scripts/vercel-tunnel.sh refresh` fixes it.
+   - `scripts/vercel-tunnel.sh watch` repairs it without anyone noticing first. It checks every 60 s and runs
+     `refresh` when cloudflared reports the tunnel deleted, or after 3 failed checks. After a sleep the site is back
+     about 3 minutes after the PC wakes. It works only while it runs (a Git Bash window, or a task started at sign-in).
+     `WATCH_DRY_RUN=1` only reports what it would do.
+   - Seen on 2026-12-12, 12-13 and twice on 12-14, each time after the PC slept for an hour or more. Keeping the PC
+     awake while it serves the site avoids it.
 5. **Stop:** `docker rm -f ca-tunnel`. Set `SSE_LONG_POLL_S=0` again. The Vercel site cannot reach a backend until
    `BACKEND_ORIGIN` points at one again.
 
