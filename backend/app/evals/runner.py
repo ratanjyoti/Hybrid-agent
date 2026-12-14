@@ -361,6 +361,10 @@ class EvalRunner:
             except TimeoutError:
                 await control.request_stop(deps.redis, session_id)
                 error = f"timed out after {item.task.timeout_s} s"
+                # wait_for cancelled the turn before it could set its end status, so the session said "running"
+                # for good (QA 2026-12-14). A worker job has the janitor for this; an evaluation item does not.
+                events = EventWriter(session_id, sessionmaker=deps.sessionmaker, redis=deps.redis)
+                await control.set_session_status(deps.sessionmaker, events, session_id, "stopped", error)
             finally:
                 capped = watch is not None and watch.done() and not watch.cancelled() and watch.result()
                 if watch is not None:

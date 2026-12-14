@@ -7,6 +7,7 @@ test fails -> a false pass. The frontier_only profile runs on the demo frontier 
 
 from __future__ import annotations
 
+import asyncio
 from decimal import Decimal
 from pathlib import Path
 
@@ -14,7 +15,9 @@ import pytest
 from sqlalchemy import select
 
 from app.db.models import EvalResult, EvalRun, Project, User
+from app.db.models import Session as SessionRow
 from app.db.session import get_sessionmaker
+from app.evals import runner as runner_mod
 from app.evals.estimate import run_estimate
 from app.evals.report import render
 from app.evals.runner import EvalRunner, fake_script
@@ -216,3 +219,48 @@ async def test_eval_cost_cap_skips_the_rest(tmp_path: Path, admin: User) -> None
         rows = list((await db.execute(select(EvalResult).where(EvalResult.eval_run_id == run_id))).scalars())
     by = {r.task_ref: r for r in rows}
     assert by["T1"].status == "done" and by["T2"].status == "skipped" and "cost cap" in (by["T2"].error or "")
+
+
+async def test_a_timed_out_item_leaves_its_session_stopped(
+    tmp_path: Path, admin: User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """QA 2026-12-14: a task cut off by its time limit left its session "running" for good."""
+    _dataset(tmp_path)
+
+    def one_second(*args: object, **kwargs: object) -> list:  # type: ignore[type-arg]
+        return [t.model_copy(update={"timeout_s": 1}) for t in load_tasks(*args, **kwargs)][:1]  # type: ignore[arg-type]
+
+    async def hang(payload: dict, deps: object) -> None:  # type: ignore[type-arg]
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(runner_mod, "load_tasks", one_second)
+    monkeypatch.setattr(runner_mod, "run_session_turn", hang)
+    sm = get_sessionmaker()
+    async with sm() as db:
+        run = EvalRun(
+            name="timeout",
+            dataset="evals/tasks",
+            profiles=["hybrid"],
+            limit=1,
+            repeats=1,
+            max_usd=Decimal("5"),
+            summary={},
+        )
+        db.add(run)
+        await db.commit()
+        run_id = run.id
+    manager = SandboxManager()
+    try:
+        await EvalRunner(run_id, manager=manager, deps_factory=fake_deps, root=tmp_path).run()
+    finally:
+        async with sm() as db:
+            volumes = [p.volume_name for p in (await db.execute(select(Project))).scalars()]
+        for v in volumes:
+            await manager.remove_volume(v)
+    async with sm() as db:
+        result = (await db.execute(select(EvalResult).where(EvalResult.eval_run_id == run_id))).scalar_one()
+        session = await db.get(SessionRow, result.session_id)
+    assert "timed out after 1 s" in (result.error or "")
+    assert (
+        session is not None and session.status == "stopped" and session.status_reason == "timed out after 1 s"
+    )
