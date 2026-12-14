@@ -10,7 +10,17 @@ from typing import Any
 import pytest
 
 from app.agent.context import build_messages
-from app.agent.loop import DONE_NOTE, WRITE_NOTE, LoopDeps, OutcomeKind, RunState, executor_loop
+from app.agent.loop import (
+    DONE_NOTE,
+    EMPTY_NOTE,
+    EMPTY_RETRY_MAX_TOKENS,
+    EMPTY_TURN,
+    WRITE_NOTE,
+    LoopDeps,
+    OutcomeKind,
+    RunState,
+    executor_loop,
+)
 from app.agent.schemas import FinishArgs
 from app.agent.tools.runtime import ToolResult
 from app.agent.tools.specs import tools_for
@@ -379,3 +389,46 @@ async def test_a_command_that_changes_nothing_does_not_count_as_a_change(tmp_pat
     state, deps, *_ = make(fake, "lister")
     await executor_loop(state, deps)
     assert not state.changed and len(write_notes(state)) == 1
+
+
+def ask_run(tmp_path: Path, name: str, steps: str) -> tuple[RunState, LoopDeps, MemoryEventSink, MemoryStore]:
+    """An ask run (read-only tools, no finish) on a scripted model."""
+    (tmp_path / f"{name}.yaml").write_text(f"name: {name}\nroles:\n  ask:\n{steps}", encoding="utf-8")
+    state, deps, sink, _, store = make(FakeModel(tmp_path), name)
+    state.role, state.tools = "ask", tools_for("ask")
+    state.messages = build_messages("ask", "# Project context\n", f"## TASK\n[fake:{name}] create a game")
+    return state, deps, sink, store
+
+
+async def test_an_answer_lost_to_reasoning_is_asked_again_with_room(tmp_path: Path) -> None:
+    # QA 2026-12-14 (ADR 0037): MiniMax as `ask` spent its whole limit on reasoning, wrote nothing, and the session
+    # showed "Done" with no reply.
+    step = "    - say: Here is the game.\n      reasoning: 5000\n"
+    state, deps, sink, store = ask_run(tmp_path, "lost", step + step)
+    state.max_tokens = 1000  # the call's limit is below the reasoning the step needs
+    out = await executor_loop(state, deps)
+    assert out.kind == OutcomeKind.FINISHED and out.summary == "Here is the game."
+    assert state.steps == 2 and state.max_tokens == EMPTY_RETRY_MAX_TOKENS
+    assert store.calls[0].text == "" and store.calls[0].usage.reasoning == 1000
+    assert store.messages == ["Here is the game."] and "error" not in sink.types()
+    assistants = [m for m in state.messages if m["role"] == "assistant"]
+    assert next(m["content"] for m in assistants) == EMPTY_TURN  # no empty assistant turn is sent again
+    assert {"role": "user", "content": EMPTY_NOTE} in state.messages
+
+
+async def test_an_answer_empty_twice_is_an_error_not_done(tmp_path: Path) -> None:
+    state, deps, sink, _ = ask_run(tmp_path, "mute", '    - say: ""\n' * 2)
+    out = await executor_loop(state, deps)
+    assert out.kind == OutcomeKind.ERROR and out.error_code == "empty_answer"
+    assert state.steps == 2 and state.max_tokens is None  # it did not reason, so no extra room
+    errors = [e.payload for e in sink.events if e.type == "error"]
+    assert len(errors) == 1 and errors[0]["code"] == "empty_answer" and errors[0]["retryable"]
+
+
+async def test_an_empty_executor_reply_is_asked_again_then_nudged(tmp_path: Path) -> None:
+    fake = write_script(tmp_path, "blank", '    - say: ""\n    - say: ""\n    - say: Done now.\n')
+    state, deps, *_ = make(fake, "blank")
+    out = await executor_loop(state, deps)
+    assert out.kind == OutcomeKind.FINISHED and out.summary == "Done now."
+    assert {"role": "user", "content": EMPTY_NOTE} in state.messages
+    assert {"role": "user", "content": "Continue with tools, or call finish()."} in state.messages

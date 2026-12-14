@@ -34,6 +34,16 @@ from app.registry.schema import Budget, RoutingDefaults
 log = get_logger(__name__)
 
 NUDGE = "Continue with tools, or call finish()."
+# ADR 0037: a reply with no text and no tool call is asked again once, with this output limit when the model
+# reasoned (the client caps it at the model's own `max_output`).
+EMPTY_RETRY_MAX_TOKENS = 32_000
+EMPTY_TURN = "(no reply)"
+EMPTY_NOTE = (
+    "Your last reply was empty: no answer and no tool call. Reply now. Keep your hidden reasoning short; "
+    "only the written answer reaches the user."
+)
+EMPTY_ANSWER = "The model sent an empty reply twice."
+EMPTY_ANSWER_REASONED = "The model wrote no answer: its output limit ran out while it was reasoning."
 
 # ADR 0014: a cache read costs about a tenth of fresh input at every provider in the registry (Anthropic, OpenAI,
 # DeepSeek), so the run's token budget counts it at that weight. Endpoints without a cache report no cache reads.
@@ -151,6 +161,9 @@ class RunState:
     # ADR 0034: a file changed during this run; the note asking to start writing was sent.
     changed: bool = False
     write_noted: bool = False
+    # ADR 0037: an empty reply (no text, no tool call) was asked again once; the output limit for that retry.
+    empty_retried: bool = False
+    max_tokens: int | None = None
 
 
 class RunStore(Protocol):
@@ -340,6 +353,7 @@ async def executor_loop(state: RunState, deps: LoopDeps) -> Outcome:
             profile=state.profile,
             pin_model=state.model_key,
             run_key=state.run_id,
+            max_tokens=state.max_tokens,
         )
         sent_estimate = count_messages(state.messages, state.tools or None)
         try:
@@ -387,7 +401,24 @@ async def executor_loop(state: RunState, deps: LoopDeps) -> Outcome:
             )
 
         if not result.tool_calls:
-            if state.nudged or not any(t["function"]["name"] == "finish" for t in state.tools):
+            has_finish = any(t["function"]["name"] == "finish" for t in state.tools)
+            if not text and not state.empty_retried:
+                # An empty reply is not an answer (ADR 0037): MiniMax as `ask` spent its whole 8k limit on hidden
+                # reasoning and wrote nothing, and the session showed "Done" with no reply. Ask once more; when it
+                # reasoned, with room to think. The empty turn becomes a placeholder: an assistant message with no
+                # content is not valid input everywhere, and dropping it would put two user messages in a row.
+                state.empty_retried = True
+                state.messages[-1] = {"role": "assistant", "content": EMPTY_TURN}
+                if result.usage.reasoning > 0:
+                    state.max_tokens = EMPTY_RETRY_MAX_TOKENS  # the client caps it at the model's own limit
+                state.messages.append({"role": "user", "content": EMPTY_NOTE})
+                log.info("run.empty_reply", run_id=state.run_id, reasoning=result.usage.reasoning)
+                continue
+            if not text and not has_finish:
+                message = EMPTY_ANSWER_REASONED if result.usage.reasoning > 0 else EMPTY_ANSWER
+                await _emit_error(deps.events, "empty_answer", message, True, run_id=state.run_id)
+                return Outcome(OutcomeKind.ERROR, reason=message, error_code="empty_answer")
+            if state.nudged or not has_finish:
                 return Outcome(OutcomeKind.FINISHED, summary=text)
             state.nudged = True
             state.messages.append({"role": "user", "content": NUDGE})

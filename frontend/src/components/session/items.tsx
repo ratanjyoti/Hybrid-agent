@@ -426,6 +426,7 @@ const ERROR_HELP: Record<string, string> = {
   budget_reached: "Raise the budget named above in .env (then restart the stack), or start a new session.",
   sandbox_unavailable: "Check that Docker is running, then send the message again.",
   internal: "Send the message again. If it keeps failing, check the worker logs.",
+  empty_answer: "Retry, or ask for a smaller part (for example the rules first, then the code).",
 };
 
 /** Error card (plan 7.5): what failed, what to do, Retry/Resume, Details. */
