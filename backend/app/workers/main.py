@@ -1,7 +1,8 @@
 """Worker process: `python -m app.workers.main`.
 
 Runs WORKER_CONCURRENCY job slots as asyncio tasks. Each slot claims a job (FOR UPDATE SKIP LOCKED), runs its handler
-with a heartbeat every 20 s, and records the outcome. A janitor marks stale running jobs as interrupted.
+with a heartbeat every 20 s, and records the outcome. A janitor marks stale running jobs as interrupted (never one
+this process is running); a job whose heartbeat finds it no longer running is dropped (ADR 0033).
 """
 
 from __future__ import annotations
@@ -32,7 +33,12 @@ JANITOR_EVERY_S = 30.0
 Handler = Callable[[ClaimedJob], Awaitable[None]]
 
 
-async def _heartbeat_loop(job_id: str, stop: asyncio.Event) -> None:
+# Jobs whose handler runs in this process now. The janitor never interrupts them: they are alive, even when the host
+# slept and the wall clock jumped past the stale limit before their next beat (ADR 0033).
+_LIVE_JOBS: set[str] = set()
+
+
+async def _heartbeat_loop(job_id: str, stop: asyncio.Event, drop: Callable[[], object]) -> None:
     while not stop.is_set():
         try:
             await asyncio.wait_for(stop.wait(), timeout=queue.HEARTBEAT_EVERY_S)
@@ -41,9 +47,16 @@ async def _heartbeat_loop(job_id: str, stop: asyncio.Event) -> None:
             # without beats the janitor marks a job that is still running as interrupted.
             try:
                 async with get_sessionmaker()() as db:
-                    await queue.heartbeat(db, job_id)
+                    running = await queue.heartbeat(db, job_id)
             except Exception as exc:
                 log.warning("job.heartbeat_failed", error_type=type(exc).__name__)
+                continue
+            if not running:
+                # Another worker's janitor ended the job. Its turn must stop here: a Resume starts a new one, and two
+                # turns would work on one session at once (ADR 0033).
+                log.warning("job.dropped", reason="no longer running")
+                drop()
+                return
 
 
 async def run_job(job: ClaimedJob, handlers: dict[str, Handler] | None = None) -> str:
@@ -56,23 +69,40 @@ async def run_job(job: ClaimedJob, handlers: dict[str, Handler] | None = None) -
             await queue.set_status(db, job.id, "failed", f"unknown job kind {job.kind}")
             return "failed"
     stop = asyncio.Event()
-    hb = asyncio.create_task(_heartbeat_loop(job.id, stop))
+    work: asyncio.Future[None] = asyncio.ensure_future(handler(job))
+    dropped = False
+
+    def drop() -> None:
+        nonlocal dropped
+        dropped = True
+        work.cancel()  # as at a worker shutdown: the run stays open and Resume continues it
+
+    hb = asyncio.create_task(_heartbeat_loop(job.id, stop, drop))
+    _LIVE_JOBS.add(job.id)
     try:
-        await handler(job)
+        await work
+    except asyncio.CancelledError:
+        if not dropped:
+            raise  # the worker is stopping
     except JobCancelled:
-        async with get_sessionmaker()() as db:
-            await queue.set_status(db, job.id, "cancelled")
-        return "cancelled"
+        if not dropped:
+            async with get_sessionmaker()() as db:
+                await queue.set_status(db, job.id, "cancelled")
+            return "cancelled"
     except Exception as exc:
         log.exception("job.failed", error_type=type(exc).__name__)
-        async with get_sessionmaker()() as db:
-            return await queue.fail(db, job, f"{type(exc).__name__}: {exc}")
+        if not dropped:
+            async with get_sessionmaker()() as db:
+                return await queue.fail(db, job, f"{type(exc).__name__}: {exc}")
     finally:
+        _LIVE_JOBS.discard(job.id)
         stop.set()
         hb.cancel()
         with contextlib.suppress(asyncio.CancelledError, Exception):  # never replace the job's own result
             await hb
         structlog.contextvars.unbind_contextvars("job_id", "job_kind", "session_id")
+    if dropped:
+        return "interrupted"  # the janitor that ended the job already recorded it
     async with get_sessionmaker()() as db:
         await queue.complete(db, job.id)
     return "done"
@@ -133,7 +163,7 @@ async def _janitor(stop: asyncio.Event) -> None:
     while not stop.is_set():
         try:
             async with get_sessionmaker()() as db:
-                stale = await queue.interrupt_stale(db)
+                stale = await queue.interrupt_stale(db, keep=set(_LIVE_JOBS))
             if stale:
                 log.warning("janitor.interrupted_jobs", job_ids=[j for j, _ in stale])
                 await announce_interrupted(stale)

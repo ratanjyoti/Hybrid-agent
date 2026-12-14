@@ -59,6 +59,95 @@ async def test_a_failed_heartbeat_does_not_replace_the_job_result(
     assert fake_db == ["j1"] and beats >= 2  # it kept beating after the first failure
 
 
+async def test_a_job_another_janitor_ended_is_dropped_not_run_on(
+    fake_db: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Live 2026-12-14: after the PC slept, a janitor marked a still-running turn interrupted; nothing stopped it,
+    and the Resume's new turn worked on the same session beside it (ADR 0033)."""
+    recorded: list[str] = []
+
+    async def heartbeat(db: Any, job_id: str) -> bool:
+        return False  # the row is no longer running
+
+    async def set_status(db: Any, job_id: str, status: str, error: str | None = None) -> None:
+        recorded.append(status)
+
+    monkeypatch.setattr(queue, "heartbeat", heartbeat)
+    monkeypatch.setattr(queue, "set_status", set_status)
+    cancelled = asyncio.Event()
+
+    async def handler(job: ClaimedJob) -> None:
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    status = await asyncio.wait_for(worker.run_job(_job(), {"demo": handler}), timeout=5)
+    assert status == "interrupted" and cancelled.is_set()
+    assert fake_db == [] and recorded == []  # the janitor's record stands
+    assert not worker._LIVE_JOBS
+
+
+async def test_a_worker_shutdown_still_cancels_the_job(
+    fake_db: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def heartbeat(db: Any, job_id: str) -> bool:
+        return True
+
+    monkeypatch.setattr(queue, "heartbeat", heartbeat)
+    started, cancelled = asyncio.Event(), asyncio.Event()
+
+    async def handler(job: ClaimedJob) -> None:
+        started.set()
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    slot = asyncio.create_task(worker.run_job(_job(), {"demo": handler}))
+    await asyncio.wait_for(started.wait(), timeout=5)
+    assert "j1" in worker._LIVE_JOBS
+    slot.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await slot
+    assert cancelled.is_set() and fake_db == [] and not worker._LIVE_JOBS
+
+
+async def test_the_janitor_spares_the_jobs_this_process_runs(
+    fake_db: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After a sleep the wall clock jumps an hour: the janitor (30 s timer) used to run before the job's own beat
+    and interrupt the job its own process was running."""
+
+    async def heartbeat(db: Any, job_id: str) -> bool:
+        return True
+
+    kept: list[set[str]] = []
+    stop = asyncio.Event()
+
+    async def interrupt_stale(db: Any, now: Any = None, keep: Any = ()) -> list[tuple[str, str | None]]:
+        kept.append(set(keep))
+        stop.set()
+        return []
+
+    monkeypatch.setattr(queue, "heartbeat", heartbeat)
+    monkeypatch.setattr(queue, "interrupt_stale", interrupt_stale)
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def handler(job: ClaimedJob) -> None:
+        started.set()
+        await release.wait()
+
+    slot = asyncio.create_task(worker.run_job(_job(), {"demo": handler}))
+    await asyncio.wait_for(started.wait(), timeout=5)
+    await asyncio.wait_for(worker._janitor(stop), timeout=5)
+    release.set()
+    assert await slot == "done"
+    assert kept == [{"j1"}]
+
+
 async def test_a_slot_lives_on_when_recording_a_result_fails(
     fake_db: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

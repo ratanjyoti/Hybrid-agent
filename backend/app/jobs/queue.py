@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import random
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -92,11 +93,14 @@ async def claim(db: AsyncSession, worker_id: str) -> ClaimedJob | None:
     )
 
 
-async def heartbeat(db: AsyncSession, job_id: str) -> None:
-    await db.execute(
+async def heartbeat(db: AsyncSession, job_id: str) -> bool:
+    """Beat a running job. False when the job is no longer running (another worker's janitor interrupted it): the
+    worker must then drop it, or its turn runs on beside the one a Resume starts (ADR 0033)."""
+    result = await db.execute(
         update(Job).where(Job.id == job_id, Job.status == "running").values(heartbeat_at=datetime.now(UTC))
     )
     await db.commit()
+    return bool(getattr(result, "rowcount", 0))
 
 
 async def complete(db: AsyncSession, job_id: str) -> None:
@@ -193,10 +197,18 @@ async def _interrupt(db: AsyncSession, *conditions: Any, reason: str) -> list[tu
     return [(r.id, r.session_id) for r in rows]
 
 
-async def interrupt_stale(db: AsyncSession, now: datetime | None = None) -> list[tuple[str, str | None]]:
-    """Mark running jobs without a heartbeat for STALE_AFTER as interrupted; their sessions become interrupted."""
+async def interrupt_stale(
+    db: AsyncSession, now: datetime | None = None, keep: Collection[str] = ()
+) -> list[tuple[str, str | None]]:
+    """Mark running jobs without a heartbeat for STALE_AFTER as interrupted; their sessions become interrupted.
+
+    `keep`: jobs whose handler runs in the caller's own process. They are alive whatever their heartbeat says: after
+    the host sleeps, the wall clock jumps past STALE_AFTER before the next beat (ADR 0033)."""
     cutoff = (now or datetime.now(UTC)) - STALE_AFTER
-    return await _interrupt(db, Job.heartbeat_at < cutoff, reason="no heartbeat")
+    conditions = [Job.heartbeat_at < cutoff]
+    if keep:
+        conditions.append(Job.id.not_in(list(keep)))
+    return await _interrupt(db, *conditions, reason="no heartbeat")
 
 
 async def interrupt_worker(db: AsyncSession, worker_prefix: str) -> list[tuple[str, str | None]]:

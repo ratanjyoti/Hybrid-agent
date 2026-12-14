@@ -83,3 +83,18 @@ async def test_janitor_marks_stale_jobs_and_sessions(db: AsyncSession) -> None:
     assert sess.status == "interrupted"
     status = (await db.execute(select(Job.status))).scalar_one()
     assert status == "interrupted"
+
+
+async def test_janitor_spares_kept_jobs_and_a_dropped_job_learns_it_from_its_heartbeat(
+    db: AsyncSession,
+) -> None:
+    """ADR 0033: a worker's own live jobs are kept; the heartbeat of a job someone else ended returns False."""
+    await queue.enqueue(db, "health_check", {})
+    job = await queue.claim(db, "w")
+    assert job is not None
+    assert await queue.heartbeat(db, job.id) is True
+    await db.execute(update(Job).values(heartbeat_at=datetime.now(UTC) - timedelta(seconds=3600)))
+    await db.commit()
+    assert await queue.interrupt_stale(db, keep={job.id}) == []  # its own worker is running it
+    assert await queue.interrupt_stale(db) == [(job.id, None)]  # another worker's janitor
+    assert await queue.heartbeat(db, job.id) is False
