@@ -483,6 +483,32 @@ def test_loop_detector_lets_a_long_file_be_read_in_parts() -> None:
         )
 
 
+def test_loop_detector_lets_parts_that_share_an_edge_line_through() -> None:
+    """ADR 0032: reading 1-100 and then from offset 100 shares one line; that is paging, not a re-read."""
+    d = LoopDetector(reread_threshold=1)
+    for first, last in ((1, 100), (100, 349), (349, 614)):
+        call = ("read_file", {"path": "n.py", "offset": first, "limit": last - first + 1})
+        assert d.observe([call], False, [("n.py", first, last)]) is None
+    again = ("read_file", {"path": "n.py", "offset": 1, "limit": 100})
+    assert d.observe([again], False, [("n.py", 1, 100)]) == "n.py was read 2 times and nothing changed"
+
+
+def test_loop_detector_replay_of_the_live_number_py_reads() -> None:
+    """Live 2026-12-14: MiniMax's reads of number.py, as shown. The run was stopped as a loop (E4) after the 6th read,
+    although the 3rd read was paging (it shared line 100) and the 4th was forced by masking (ADR 0032)."""
+    d = LoopDetector(repeat_threshold=3, no_progress_steps=8, reread_threshold=4)
+    shown = [(251, 604), (1, 100), (100, 349), (350, 614), (1, 100), (101, 350)]
+    for first, last in shown:
+        call = ("read_file", {"path": "number.py", "offset": first, "limit": last - first + 1})
+        assert d.observe([call], False, [("number.py", first, last)]) is None
+    assert d.rereads["number.py"] == 3
+    more = ("read_file", {"path": "number.py", "offset": 200, "limit": 100})
+    assert (
+        d.observe([more], False, [("number.py", 200, 299)])
+        == "number.py was read 5 times and nothing changed"
+    )
+
+
 def test_loop_detector_counts_the_lines_a_cut_read_showed() -> None:
     """ADR 0026: a read cut at the output limit showed fewer lines than it asked for. Reading on from the offset its
     note names is new information; reading lines it did show is still a re-read."""

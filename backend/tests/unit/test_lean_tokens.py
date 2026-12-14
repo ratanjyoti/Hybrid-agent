@@ -12,7 +12,13 @@ from typing import Any
 
 import pytest
 
-from app.agent.compaction import MASK_MARK, mask_old_results, pinned_file_views
+from app.agent.compaction import (
+    MASK_FILE_KEEP_CHARS,
+    MASK_MARK,
+    covered_lines,
+    mask_old_results,
+    pinned_file_views,
+)
 from app.agent.context import (
     MAX_README_CHARS,
     PREFIX_PARTS,
@@ -443,7 +449,7 @@ def test_mask_hides_a_view_that_a_newer_read_of_the_same_lines_replaces() -> Non
     messages = steps(
         ("read_file", {"path": "number.py", "offset": 1, "limit": 120}, "old" + "N" * 600),
         ("read_file", {"path": "number.py", "offset": 390, "limit": 100}, "tail" + "N" * 600),
-        ("read_file", {"path": "number.py", "offset": 1, "limit": 100}, "new" + "N" * 600),
+        ("read_file", {"path": "number.py", "offset": 1, "limit": 130}, "new" + "N" * 600),
         ("search", {"pattern": "x"}, LONG),
         ("search", {"pattern": "y"}, LONG),
         ("search", {"pattern": "z"}, LONG),
@@ -451,6 +457,50 @@ def test_mask_hides_a_view_that_a_newer_read_of_the_same_lines_replaces() -> Non
     assert mask_old_results(messages, keep=3, file_budget=24_000) == 1
     first, tail, newest = tool_contents(messages)[:3]
     assert first.startswith(MASK_MARK) and tail.startswith("tail") and newest.startswith("new")
+
+
+def test_mask_keeps_an_older_view_that_newer_reads_cover_only_in_part() -> None:
+    """Live 2026-12-14 (ADR 0032): MiniMax read number.py 251-604, then 1-100 and 100-349. The newer 100-349 overlapped
+    the old view, which was hidden whole, lines 350-604 too, so the model had to read 350-614 again."""
+    messages = steps(
+        ("read_file", {"path": "number.py", "offset": 251, "limit": 354}, "old" + "N" * 600),
+        ("read_file", {"path": "number.py", "offset": 1, "limit": 100}, "head" + "N" * 600),
+        ("read_file", {"path": "number.py", "offset": 100, "limit": 250}, "mid" + "N" * 600),
+        ("search", {"pattern": "x"}, LONG),
+        ("search", {"pattern": "y"}, LONG),
+        ("search", {"pattern": "z"}, LONG),
+    )
+    assert mask_old_results(messages, keep=3, file_budget=24_000) == 0
+    assert [c[:4] for c in tool_contents(messages)[:3]] == ["oldN", "head", "midN"]
+
+
+def test_a_source_file_and_its_tests_fit_the_file_budget() -> None:
+    """Live 2026-12-14 (ADR 0032): number.py in three parts, test_number.py and __init__.py, at the sizes the model
+    was sent. Under the old 24,000-character budget the test file was hidden and read again."""
+
+    def calls() -> list[dict[str, Any]]:
+        return steps(
+            ("read_file", {"path": "tests/test_number.py"}, "T" * 12_053),
+            ("read_file", {"path": "src/humanize/__init__.py"}, "I" * 1_245),
+            ("read_file", {"path": "src/humanize/number.py", "offset": 1, "limit": 100}, "a" * 2_852),
+            ("read_file", {"path": "src/humanize/number.py", "offset": 101, "limit": 250}, "b" * 8_350),
+            ("read_file", {"path": "src/humanize/number.py", "offset": 351, "limit": 270}, "c" * 8_878),
+            ("search", {"pattern": "x"}, LONG),
+            ("search", {"pattern": "y"}, LONG),
+            ("search", {"pattern": "z"}, LONG),
+        )
+
+    assert mask_old_results(calls(), keep=3, file_budget=24_000) >= 1
+    kept = calls()
+    assert mask_old_results(kept, keep=3, file_budget=MASK_FILE_KEEP_CHARS) == 0
+    assert not any(c.startswith(MASK_MARK) for c in tool_contents(kept))
+
+
+def test_covered_lines_counts_each_line_once() -> None:
+    assert covered_lines(1, 100, []) == 0
+    assert covered_lines(100, 349, [(1, 100), (251, 604)]) == 100  # line 100 and lines 251-349
+    assert covered_lines(1, 120, [(1, 100), (50, 130)]) == 120
+    assert covered_lines(10, 20, [(1, 5), (30, 40)]) == 0
 
 
 def test_mask_does_not_keep_a_view_of_a_file_edited_after_it() -> None:

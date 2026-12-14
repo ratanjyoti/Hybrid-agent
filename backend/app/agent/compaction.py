@@ -95,7 +95,9 @@ _PACK_FILE = re.compile(r"^### (\S+) \(", re.M)
 MASK_MIN_CHARS = 400  # shorter results cost little to keep
 # The newest view of each part of each file stays whole up to this many characters in all (ADR 0025): a model that
 # read 3-5 files in one step lost some of them two steps later and read them again and again (live, 2026-12-12).
-MASK_FILE_KEEP_CHARS = 24_000
+# ADR 0032: 24,000 could not hold a source file and its test file (humanize's number.py and test_number.py came to
+# about 33,000 characters as read), so one of the two was always hidden and the model read it again.
+MASK_FILE_KEEP_CHARS = 40_000
 WRITE_TOOLS = frozenset({"write_file", "str_replace"})
 _ARG_KEYS = ("path", "pattern", "command", "target", "paths")
 
@@ -137,10 +139,22 @@ def read_range(args: dict[str, Any], content: str | None = None) -> tuple[int, i
     return start, start + limit - 1
 
 
+def covered_lines(start: int, end: int, ranges: list[tuple[int, int]]) -> int:
+    """How many of the lines start..end the ranges show (overlapping ranges count once)."""
+    spans = sorted((max(s, start), min(e, end)) for s, e in ranges if s <= end and start <= e)
+    total, last = 0, start - 1
+    for s, e in spans:
+        if e > last:
+            total += e - max(s, last + 1) + 1
+            last = e
+    return total
+
+
 def pinned_file_views(messages: list[dict[str, Any]], tool_idx: list[int], budget: int) -> set[int]:
     """The read_file results that stay whole although they are old: newest first, the newest view of each part of each
-    file, until `budget` characters are used. Not pinned: a view that a newer read of the same lines replaces, and a
-    view of a file that was written or edited after it (it no longer shows the file)."""
+    file, until `budget` characters are used. Not pinned: a view whose every line newer reads show again, and a view of
+    a file that was written or edited after it (it no longer shows the file). A view that newer reads cover only in
+    part stays (ADR 0032): hiding it also hid the lines no newer read showed, so the model had to read them again."""
     if budget <= 0:
         return set()
     calls = _call_index(messages)
@@ -166,7 +180,7 @@ def pinned_file_views(messages: list[dict[str, Any]], tool_idx: list[int], budge
             continue
         start, end = read_range(args, content)
         seen = views.setdefault(path, [])
-        if any(s <= end and start <= e for s, e in seen):
+        if covered_lines(start, end, seen) == end - start + 1:
             continue
         seen.append((start, end))
         if used + len(content) <= budget:

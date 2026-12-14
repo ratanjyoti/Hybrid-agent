@@ -6,7 +6,8 @@
   with arguments not seen before in this run, such as reading a new file, counts as new information; ADR 0003)
 - the same lines of the same file read again `reread_threshold` times (default 4) with no change in files or test
   results, whatever offset and limit each read used (ADR 0025: a model read one file 11 times in 29 steps, each with a
-  slightly different range, so no two calls were the same)
+  slightly different range, so no two calls were the same). A read counts as a re-read when at least half of its lines
+  were read before (ADR 0032): reading a file in parts whose edges share a line is not a loop.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ import json
 from collections import Counter
 from typing import Any
 
-from app.agent.compaction import read_range
+from app.agent.compaction import covered_lines, read_range
 
 IGNORED = frozenset({"todo_write", "finish"})
 
@@ -53,9 +54,10 @@ class LoopDetector:
     def _reread(
         self, calls: list[tuple[str, dict[str, Any]]], reads: list[tuple[str, int, int]] | None
     ) -> str | None:
-        """Count reads of lines already read since the last change. Masking does not reset this (unlike the repeat
-        count): the newest view of each file stays visible (ADR 0025), so reading the same lines again and again is a
-        loop. `reads` are the (path, first, last) lines each read showed (ADR 0026); without it, the lines asked for."""
+        """Count reads of lines already read since the last change: a read is a re-read when at least half of its
+        lines were read before (ADR 0032). Masking does not reset this (unlike the repeat count): the newest view of
+        each file stays visible (ADR 0025), so reading the same lines again and again is a loop. `reads` are the
+        (path, first, last) lines each read showed (ADR 0026); without it, the lines asked for."""
         if reads is None:
             reads = [
                 (str(args.get("path") or ""), *read_range(args))
@@ -66,7 +68,7 @@ class LoopDetector:
             if not path:
                 continue
             seen = self.ranges.setdefault(path, [])
-            if any(s <= end and start <= e for s, e in seen):
+            if 2 * covered_lines(start, end, seen) >= end - start + 1:
                 self.rereads[path] += 1
                 if self.rereads[path] >= self.reread_threshold:
                     return f"{path} was read {self.rereads[path] + 1} times and nothing changed"
