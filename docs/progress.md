@@ -1413,3 +1413,77 @@ The owner asked for a stronger check that generated code does what the request s
     loses 0.1-4 s before the next model.
   - NIM: 40 requests a minute per key (MiniMax hit it), and no prompt caching, so every step pays its full input.
   - No live end-to-end test through the HTTP API with the rebuilt images yet.
+
+### 2026-12-14: Percentage task on humanize never finished (owner request; ADR 0032, 0033, 0034, 0035)
+- **Symptom (owner's screenshot).** Session "Stopped", no files changed, MiniMax M3.1 Flash 23 calls. The last
+  command was `pip download humanize --no-binary :all:`, which hung 120 s before the owner pressed Stop.
+- **Cause 1, file views (ADR 0032, commit cd393e4).** Run 1 was stopped as a loop (E4, "number.py was read 5 times"):
+  - a newer read hid every older view it touched, even when it covered only part of it;
+  - any overlap counted as a re-read, even one shared edge line;
+  - the 24k-character budget for whole file views could not hold `number.py` and its tests together.
+
+  The fresh restart then fetched the package from PyPI, against prompt rule 7.
+
+  Fix: an older view stays unless newer reads cover all of it; a re-read needs half of the lines seen before;
+  `MASK_FILE_KEEP_CHARS` is 40,000; prompt rule 7 says not to download the project or its upstream source.
+- **Cause 2, worker after a sleep (ADR 0033, commit dd81044).** The first live check was cut by the PC sleeping
+  (12:08-13:08 IST, Windows Kernel-Power 42/107). After the wake, the janitor marked the still-running job
+  interrupted (the wall clock jumped an hour), but its turn kept going. The Resume then started a second turn: two
+  turns on one session, both making model calls (seen in `llm_calls`). Both were stopped.
+
+  Fix: the janitor leaves out the jobs its own process runs. A heartbeat that finds its job no longer running cancels
+  the handler, as a shutdown does.
+- **Cause 3, reading without writing (ADR 0034, commit 792eff8).** In the second live check, file views stayed whole
+  and no re-read stop came. MiniMax still read for 17 steps, then 20 more after the restart (translations, `git log
+  -S percentage`, `git fsck`, the pip cache), and wrote nothing until E5 twice.
+  - In every finished live executor run the first change came by step 6 (table in the ADR).
+  - Fix: an executor run with no change after 8 steps gets one note to make the change now; prompt rule 2 says do
+    what the task asks and no more.
+  - In that session the advisor's plan got Kimi K3.1 Pro to change the 3 files in one step. NVIDIA's queue then
+    refused Kimi ("router policy class default queue"). Nemotron 3 Ultra took over: 6 new tests and 769 project tests
+    passed, and the system's setup and test checks passed.
+  - The logic check then failed with docker `NotFound`, which was my doing: I ran the integration suite at the same
+    time, and `test_sandbox.py`'s janitor test removed every session sandbox on the host. Fixed in commit 42352ea: the
+    test keeps the other sessions. The janitor still removes every import container.
+  - The agent's diff is right, but its summary says `percentage` was added to `__all__` in `humanize/__init__.py`,
+    and it was not. `humanize.percentage` works; `from humanize import *` does not include it.
+- **Tests.**
+  - Unit: 492 passed, 2 skipped.
+  - Integration (`-m "not live"`): 110 passed, including the new queue test.
+  - Ruff, format and mypy (101 files) clean.
+  - `test_sandbox.py` run alone fails 2-4 timing tests (concurrent worktree, command timeout, merge conflict) on the
+    committed version too. They pass in the full run.
+- **Live result with all fixes** (session `01M9SWD180R9TTBV6YMWGBE9EM`, open_only):
+  - Done in 30 min, $0, 42 calls, no frontier model.
+  - MiniMax got the note at step 8 and wrote `number.py` at step 11, `__init__.py` (with `__all__`) at step 16 and
+    the tests at step 18. E5 at step 20. The restart installed the test extras, the tests passed at step 12, and the
+    done check ended the run 6 steps later.
+  - Setup, tests and logic check passed. The code uses `format(value, ".{p}%")` and handles the locale's decimal
+    separator and NaN/inf.
+  - The owner's Retry of the NotFound session (09:05) also finished: MiniMax, 15 steps, `__all__` added; setup, tests
+    and review passed; the logic check was skipped (its tests were not valid).
+- **Cause 4, the sandbox gone (ADR 0035, commit b8f6b25).** The owner asked for a fallback instead of "The turn failed
+  with an internal error (NotFound)". The sandbox manager now records how it made each container. A command or file
+  copy that gets 404 makes the container again with the same arguments and the same project volume, then retries. A
+  container removed on purpose is not made again.
+  - Checked against real Docker in the worker: after `docker rm -f`, the same `Container` object ran `exec` and
+    `exec_stream` in a new container, and a file on the volume was still there.
+- **Vercel, checked after the fixes** (read-only Playwright run on production, scratchpad `vercel-smoke`):
+  - tunnel and production healthz 200;
+  - sign-in through the form, cookie httpOnly, secure, SameSite=Lax;
+  - `/`, `/projects`, `/models`, `/usage`, `/settings` and `/evals` all 200;
+  - a running session's live events through Vercel: first response 1.5 s, 185 events;
+  - screenshots look right.
+
+  The only console messages are four 401s that the sign-in page gets before sign-in (`/auth/me`, `/sessions`,
+  `/projects`). They are expected and not shown on screen.
+- **Deployed:** api and worker rebuilt from the working tree at b8f6b25. This also made ADR 0031 (done check, Nemotron
+  first for checks) live. Commits cd393e4, dd81044, 42352ea, 792eff8 and b8f6b25 are on local `main`, not pushed. The
+  backend fixes do not need a push for Vercel, because Vercel reaches this PC's API through the tunnel.
+- **Open:**
+  - `lmstudio-local` is still first for intake and fails each time (LM Studio is not running), then Nemotron
+    Lightning answers. It costs about 5 s per session. Remove it, or start LM Studio (owner decision).
+  - The integration tests still remove every `ca-imp-*` import container. Do not run them while the app imports a
+    project.
+  - With the note, MiniMax's first run still reaches E5 (240k tokens) at step 20 on this task, because each step
+    carries about 14k tokens. The restart finishes the work.
