@@ -43,8 +43,11 @@ const POLICIES: { value: Policy; label: string }[] = [
   { value: "open_only", label: "Open only" },
 ];
 
-const MAX_LINES = 12;
+// A compact box (ADR 0046): one line when empty, it grows to 6 lines and then scrolls. 6 x 24 px + 12 px of
+// padding is the textarea's max-h-[156px] below.
+const MAX_LINES = 6;
 const LINE_PX = 24;
+const PAD_PX = 12;
 
 type Menu = { kind: "slash"; items: typeof SLASH_COMMANDS } | { kind: "file"; items: string[]; start: number } | null;
 
@@ -102,7 +105,7 @@ export const Composer = forwardRef<
     const el = area.current;
     if (!el) return;
     el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, MAX_LINES * LINE_PX + 16)}px`;
+    el.style.height = `${Math.min(el.scrollHeight, MAX_LINES * LINE_PX + PAD_PX)}px`;
   };
 
   const updateMenu = (value: string, caret: number) => {
@@ -256,7 +259,7 @@ export const Composer = forwardRef<
       )}
       <div
         className={cn(
-          "rounded-2xl border bg-surface p-2 shadow-[0_1px_2px_rgb(0_0_0/0.04)] transition-colors focus-within:border-brand-border dark:shadow-none",
+          "rounded-2xl border bg-surface p-1.5 shadow-[0_1px_2px_rgb(0_0_0/0.04)] transition-colors focus-within:border-brand-border dark:shadow-none",
           disabled && "opacity-70",
         )}
       >
@@ -280,7 +283,7 @@ export const Composer = forwardRef<
           }}
           onKeyDown={onKeyDown}
           onBlur={() => setTimeout(() => setMenu(null), 100)}
-          className="block max-h-[304px] min-h-16 w-full sm:min-h-10 resize-none bg-transparent px-2 py-2 text-reading placeholder:text-text-muted focus:outline-none focus-visible:outline-none"
+          className="block max-h-[156px] min-h-9 w-full resize-none bg-transparent px-2 py-1.5 text-reading placeholder:text-text-muted focus:outline-none focus-visible:outline-none"
         />
         <div className="flex flex-wrap items-center gap-1.5 pt-1">
           {props.left}
@@ -316,7 +319,7 @@ export const Composer = forwardRef<
               onClick={props.onStop}
               aria-label="Stop the agent (Esc)"
               title="Stop (Esc)"
-              className="flex size-10 items-center justify-center rounded-full bg-text text-background transition-opacity hover:opacity-85"
+              className="flex size-10 items-center justify-center rounded-full bg-text text-background sm:size-9 transition-opacity hover:opacity-85"
             >
               <Square className="size-3.5 fill-current" aria-hidden />
             </button>
@@ -327,7 +330,7 @@ export const Composer = forwardRef<
               disabled={!canSend}
               aria-label={running ? "Queue the message" : "Send"}
               title={running ? "Queue: sent when the agent finishes" : "Send (Enter)"}
-              className="flex size-10 items-center justify-center rounded-full bg-brand text-primary-foreground transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:bg-surface-3 disabled:text-text-muted"
+              className="flex size-10 items-center justify-center rounded-full bg-brand text-primary-foreground sm:size-9 transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:bg-surface-3 disabled:text-text-muted"
             >
               <ArrowUp className="size-[18px]" aria-hidden />
             </button>

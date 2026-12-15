@@ -1649,3 +1649,17 @@ The owner asked for a stronger check that generated code does what the request s
   - Sessions with no project ran in Ask mode, which makes no tool calls (checked: 0 tool calls in today's three
     chats), so the right panel's Changes and Terminal were empty for them. Files and commands appear once a chat
     builds. ADR 0038's "build request gets its own project" is live once the worker is restarted.
+
+### 2026-12-15: A smaller prompt box (owner request; ADR 0046)
+- **Owner ask:** "make the prompt taking box small".
+- **Before** (measured in the app, home and session, both themes): 102 px empty on desktop, 126 px on a phone (two
+  lines of blank space), and up to 366 px with a long prompt (12 lines); on a phone that hid about half the screen.
+- **Built (ADR 0046, `composer.tsx`):** one line when empty on every screen; it grows to 6 lines (156 px), then
+  scrolls; padding 8 -> 6 px; Send and Stop 36 px on desktop, 40 px on phones. Now 90 px empty on desktop, 94 px on a
+  phone, at most 210/214 px.
+- **Checked:** a test web image (`coding-agent-web:composer-test`, its own container, the live `web` left as it was)
+  measured and screenshotted with Playwright: `docs/screenshots/composer-*.png` (home and session, empty and with a
+  20-line prompt, 1440x900 and 390x844, light and dark). ESLint clean; vitest 131 passed (the composer test's cap is
+  now 156 px). `tsc --noEmit` in the e2e container reports only `LayoutProps`, a type `next build` generates; the
+  image build (which type-checks) passed.
+- **Open:** the live app shows the new box after the `web` service is rebuilt.
