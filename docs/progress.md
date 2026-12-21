@@ -1770,6 +1770,20 @@ The owner asked for a stronger check that generated code does what the request s
     Render, which is in the same region. The branch is deleted.
   - Integration tests on a local Postgres 18 (hosted backend, stand-in): 87 passed, 2 skipped.
   - The Neon plugin of Claude Code (skills and MCP server) is installed for the owner's user.
-- **Waiting on the owner:** `SITE_ADMIN_EMAIL`, `SITE_ADMIN_PASSWORD` in `.env.deploy`; and the choice of the service that runs
-  the code: the owner wants no payment at all, so alternatives to E2B are being compared.
-- **Next:** connect that service, check it for real, push `render-deploy`, configure `Hybrid-agent`, deploy, check live.
+- **Paused by the owner (2026-12-21, 23:40):** they want the Vercel link of the local app to work now
+  (https://hybrid-agent-sigma.vercel.app, checked: it does while this PC is on). Nothing is pushed or deployed on Render.
+- **If it continues: Vercel Sandbox instead of E2B** (owner said yes on 12-21; no card, renews monthly). No code is changed
+  for it yet. Measured on the real service (region `pdx1`, Python library `vercel-sandbox` 1.5.0):
+  - Design: one 1 GB drive per visitor for the files of all their projects (free plan: 15 GB, so 15 visitors with files at
+    once), and throwaway sandboxes (`persistent=False`) started from a template sandbox with our tools.
+  - Create 1.3 to 2 s, stop 2.7 s. Files on a drive survive a stop, the time limit and deleting the running sandbox, also
+    without `sync`. A second writer gets 409 `drive_attached`. Processes and other files are lost.
+  - Commands run as root (`sudo=True`); `PATH` and `HOME` are then reset, so `enter.sh` must set them. Other variables get
+    through and are not in the process list. `Command.kill()` leaves the children running: use a cgroup and `cgroup.kill`.
+  - `GET /api/v2/sandboxes/sessions` gives CPU time, duration and traffic per finished run, also of deleted sandboxes. While
+    one runs the sandbox's own total shows 0, so read `/proc/stat` inside. Each start costs about 1.5 CPU seconds.
+  - Free per month: 5 CPU hours, 420 GB-hours, 5,000 starts, 20 GB out, 30 GB drive reads and writes. 45 minutes per run.
+  - Open: large uploads (20 MB through standard input took over 55 s from this PC), memory use of the library.
+- **Waiting on the owner to continue:** a Vercel access token, `SITE_ADMIN_EMAIL` and `SITE_ADMIN_PASSWORD` in
+  `.env.deploy`.
+- **Then:** build and test this part, push `render-deploy`, configure `Hybrid-agent`, deploy, check live.
