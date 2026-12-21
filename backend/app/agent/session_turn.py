@@ -53,7 +53,9 @@ from app.agent.schemas import IntakeResult, IntakeTriage, PlanResult, ReviewResu
 from app.agent.store import DbRunStore
 from app.agent.verifier import StageResult, Verifier
 from app.core import keystore
+from app.core.errors import AppError
 from app.core.ids import new_id
+from app.core.limits import check_projects
 from app.core.logging import get_logger
 from app.db.models import Approval, LlmCall, Message, Plan, Project, Run, Task
 from app.db.models import Session as SessionRow
@@ -315,6 +317,12 @@ class SessionTurn:
                 if not getattr(exc, "emitted", False):
                     await self.events.emit("error", {"code": code, "message": message, "retryable": True})
                 result = TurnResult("failed", Outcome(OutcomeKind.ERROR, reason=message, error_code=code))
+            except SandboxError as exc:
+                log.warning("turn.sandbox_error", session_id=self.session_id, code=exc.code)
+                await self.events.emit("error", {"code": exc.code, "message": exc.message, "retryable": True})
+                result = TurnResult(
+                    "failed", Outcome(OutcomeKind.ERROR, reason=exc.message, error_code=exc.code)
+                )
             except Exception as exc:
                 log.exception("turn.failed", session_id=self.session_id)
                 await self.events.emit(
@@ -1352,6 +1360,11 @@ class SessionTurn:
     async def _start_project(self, triage: IntakeTriage) -> None:
         """Move this session from "no project" into a new, empty project, made from the blank template (ADR 0038).
         The import runs here, not as a queued job, so it never waits behind other sessions' turns."""
+        async with self.deps.sessionmaker() as db:
+            try:
+                await check_projects(db, self.owner_id)
+            except AppError as exc:  # a visitor's limit (ADR 0047)
+                raise InvalidModelOutput(exc.message, code=exc.code) from exc
         name = await self._project_name(triage)
         manager = self.deps.manager
         old_project = self.project_id

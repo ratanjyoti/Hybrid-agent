@@ -252,6 +252,8 @@ async def push(session_id: str, body: PushIn, db: DB, user: CurrentUser) -> Any:
         project.repo_url = url  # remembered for the next push; never holds a token (check_remote_url)
         await db.commit()
     token = (body.token or "").strip()
+    if not token and not user.is_admin:  # GITHUB_TOKEN writes to the admin's repositories (ADR 0047)
+        raise bad_request("token_required", "Add a GitHub access token with write access to push")
     sid = s.id
     await db.close()
     if token:
@@ -264,6 +266,7 @@ async def push(session_id: str, body: PushIn, db: DB, user: CurrentUser) -> Any:
             "branch": branch,
             "message": (body.message or "").strip(),
             "has_token": bool(token),
+            "server_token": user.is_admin,
         },
         timeout_s=PUSH_TIMEOUT_S,
     )

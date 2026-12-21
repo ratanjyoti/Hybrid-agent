@@ -63,9 +63,15 @@ async def open_sandbox(session_id: str, manager: SandboxManager | None = None) -
         if project is None or project.status != "ready":
             raise RpcError(409, "project_not_ready", "The project is not ready")
         settings = project.settings or {}
-        container = await m.ensure_session_container(
-            project.id, session.id, network=settings.get("network"), cache_volume=settings.get("cache_volume")
-        )
+        try:
+            container = await m.ensure_session_container(
+                project.id,
+                session.id,
+                network=settings.get("network"),
+                cache_volume=settings.get("cache_volume"),
+            )
+        except SandboxError as exc:  # no room (ADR 0047)
+            raise RpcError(409, exc.code, exc.message) from exc
         ws = Workspace(m, project.id)
         info = await ws.create_worktree(container, session.id)
         if not session.base_commit or not session.worktree_path:
@@ -276,7 +282,8 @@ async def op_push(args: dict[str, Any]) -> dict[str, Any]:
         token = (raw.decode() if isinstance(raw, bytes) else raw) or None
         if token is None:
             raise RpcError(400, "token_expired", "The token expired before the push started. Try again.")
-    token = token or env_value(os.environ.get("GITHUB_TOKEN")).strip() or None
+    if token is None and args.get("server_token"):
+        token = env_value(os.environ.get("GITHUB_TOKEN")).strip() or None
     sb = await open_sandbox(session_id)
     _guard_running(sb, False, "Push")
     await sb.workspace.checkpoint(sb.container, sb.session_id, str(args.get("message") or "agent: changes"))

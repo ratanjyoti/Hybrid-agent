@@ -69,6 +69,9 @@ class LongContextPrice(Price):
 class Endpoint(_Strict):
     id: str = Field(pattern=r"^[a-z0-9][a-z0-9.\-]*$")
     litellm_model: str = Field(min_length=3)
+    # direct: our own small client for hosts with an OpenAI-style API (app/llm/direct.py, ADR 0048). It needs api_base,
+    # and the model's name is what follows the "/" in litellm_model.
+    client: Literal["litellm", "direct"] = "litellm"
     key_env: str = ""  # empty = no key needed (fake)
     # More keys for the same host (ADR 0017), such as a second free NVIDIA account. The client uses key_env first and
     # moves to a spare key when the current one is out of its rpm budget or is refused (429, 401/403, no credits).
@@ -81,6 +84,11 @@ class Endpoint(_Strict):
     long_context_price: LongContextPrice | None = None
     reference_price: Price | None = None  # list price for honest cost display on free trial endpoints
     rpm: int = Field(default=60, gt=0)
+    # Tries after the first on a busy host (5xx) before the next model takes the call. Empty: the client's usual 5.
+    max_retries: int | None = Field(default=None, ge=0, le=10)
+    rest_minutes: int = Field(
+        default=5, ge=1, le=60
+    )  # left out of routing this long after its last try failed
     terms: Literal["commercial", "trial"] = "commercial"
     data_training: bool | Literal["unknown"] = "unknown"
     prompt_includes_cache: bool = True
@@ -92,6 +100,12 @@ class Endpoint(_Strict):
     # Extra LiteLLM kwargs that switch the model's thinking off, sent only for roles whose limit says
     # `thinking: false` (ADR 0013). VERIFY per provider before setting it.
     no_thinking_params: dict[str, Any] | None = None
+
+    @model_validator(mode="after")
+    def _direct_base(self) -> Endpoint:
+        if self.client == "direct" and not self.api_base:
+            raise ValueError(f"{self.id}: client: direct needs api_base")
+        return self
 
     @model_validator(mode="after")
     def _spare_keys(self) -> Endpoint:

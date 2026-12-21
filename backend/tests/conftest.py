@@ -176,3 +176,13 @@ async def auth_client(client: object) -> object:
     )
     assert r.status_code == 200, r.text
     return client
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _sandbox_backend() -> None:
+    """TEST_SANDBOX=e2b: get_manager() gives the hosted backend on local Docker (tests/support/docker_e2b.py)."""
+    if os.environ.get("TEST_SANDBOX") == "e2b":
+        from app.sandbox import manager
+        from tests.support.docker_e2b import make_manager
+
+        manager._manager = make_manager()

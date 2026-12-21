@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import re
 from datetime import datetime
 from pathlib import Path
@@ -10,14 +11,16 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
 from pydantic import AfterValidator, BaseModel, Field, StringConstraints, field_validator
 from sqlalchemy import and_, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.api.deps import DB, CurrentUser, SettingsDep
 from app.api.pagination import PageParams, decode_cursor, encode_cursor, parse_dt
 from app.core.errors import AppError, bad_request, not_found
 from app.core.ids import new_id
+from app.core.limits import check_projects
 from app.core.redis import get_redis, import_token_key
-from app.db.models import Project
+from app.db.models import Project, User
 from app.jobs.queue import enqueue
 
 router = APIRouter(prefix="/projects", tags=["projects"])
@@ -233,7 +236,7 @@ async def ensure_chat_project(db: DB, user: CurrentUser) -> ProjectOut:
             return await retry_import(existing.id, db, user)
         return to_out(existing)
     body = ProjectCreate(name=CHAT_NAME, source=EmptySource(type="empty", template="blank"))
-    out = await create_project(body, db, user)
+    out = await _create(body, db, user)
     project = await db.get(Project, out.id)
     assert project is not None
     project.settings = {**(project.settings or {}), "kind": "chat"}
@@ -244,6 +247,11 @@ async def ensure_chat_project(db: DB, user: CurrentUser) -> ProjectOut:
 
 @router.post("", response_model=ProjectOut, status_code=201)
 async def create_project(body: ProjectCreate, db: DB, user: CurrentUser) -> ProjectOut:
+    await check_projects(db, user.id)
+    return await _create(body, db, user)
+
+
+async def _create(body: ProjectCreate, db: AsyncSession, user: User) -> ProjectOut:
     pid = new_id()
     project = Project(
         id=pid,
@@ -270,6 +278,24 @@ async def create_project(body: ProjectCreate, db: DB, user: CurrentUser) -> Proj
     return to_out(project)
 
 
+def prune_uploads(folder: Path, max_mb: int) -> None:
+    """Drop the oldest zips once the folder holds more than `max_mb`. Only for an API whose worker runs on another
+    machine and so cannot delete them after the import (ADR 0047); 0 turns it off."""
+    if max_mb <= 0:
+        return
+    found = []
+    for f in folder.glob("*.zip"):
+        with contextlib.suppress(OSError):
+            st = f.stat()
+            found.append((st.st_mtime, st.st_size, f))
+    total = sum(size for _, size, _ in found)
+    for _, size, f in sorted(found, key=lambda x: x[0]):
+        if total <= max_mb * 1024 * 1024:
+            break
+        f.unlink(missing_ok=True)
+        total -= size
+
+
 @router.post("/upload", response_model=ProjectOut, status_code=201)
 async def upload_project(
     db: DB,
@@ -280,8 +306,10 @@ async def upload_project(
 ) -> ProjectOut:
     if not (file.filename or "").lower().endswith(".zip"):
         raise bad_request("not_a_zip", "Upload a .zip file")
+    await check_projects(db, user.id)
     pid = new_id()
     settings.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    prune_uploads(settings.UPLOAD_DIR, settings.UPLOAD_DIR_MAX_MB)
     dest = Path(settings.UPLOAD_DIR) / f"{pid}.zip"
     limit = settings.MAX_UPLOAD_MB * 1024 * 1024
     size = 0

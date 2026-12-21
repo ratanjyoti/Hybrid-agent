@@ -22,7 +22,7 @@ vi.mock("next/link", () => ({
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
 vi.mock("@/components/projects/new-project-dialog", () => ({ NewProjectDialog: () => null }));
 vi.mock("@/lib/api/hooks", () => ({
-  useMe: () => ({ data: { has_provider_key: true, llm_mode: "fake" } }),
+  useMe: () => ({ data: { has_provider_key: true, llm_mode: "fake", is_admin: true } }),
   useProjects: () => ({ isSuccess: true, data: { items: projects } }),
   useRecentSessions: () => ({
     isPending: false,

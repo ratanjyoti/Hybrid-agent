@@ -6,15 +6,24 @@ import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { useIsAdmin } from "@/lib/api/hooks";
 import { usd } from "@/lib/format";
 import type { NoteItem, TranscriptState } from "@/lib/transcript/reducer";
 
-const NAME: Record<string, string> = { run: "run", task: "task", session: "session", month: "monthly" };
+const NAME: Record<string, string> = { run: "run", task: "task", session: "session", month: "monthly", user: "monthly" };
 const WHERE: Record<string, { text: string; href?: string; link?: string }> = {
   run: { text: "Raise the run budget on the Models page (Routing, Run budgets).", href: "/models", link: "Open Models" },
   task: { text: "Raise TASK_BUDGET_USD in .env, then restart the stack (scripts/dev.sh up)." },
   session: { text: "Raise SESSION_BUDGET_USD in .env and restart the stack, or start a new session." },
   month: { text: "Raise MONTHLY_BUDGET_USD in .env and restart the stack, or wait for next month." },
+};
+/** The same for people who signed up (ADR 0047): they cannot change the server's settings. */
+const VISITOR_WHERE: typeof WHERE = {
+  run: { text: "Send the message again, or ask for a smaller part of the work." },
+  task: { text: "Ask for a smaller part of the work." },
+  session: { text: "Start a new session to go on." },
+  user: { text: "This is your account's limit. It starts again next month." },
+  month: { text: "This is the limit for the whole site. It starts again next month." },
 };
 
 /**
@@ -24,6 +33,7 @@ const WHERE: Record<string, { text: string; href?: string; link?: string }> = {
  */
 export function BudgetDialog({ state, since }: { state: TranscriptState; since: number | null }) {
   const [dismissed, setDismissed] = useState(0);
+  const isAdmin = useIsAdmin();
   const latest = [...state.items]
     .reverse()
     .find((i): i is NoteItem => i.kind === "error" && (i as NoteItem).data.code === "budget_reached");
@@ -32,7 +42,7 @@ export function BudgetDialog({ state, since }: { state: TranscriptState; since: 
 
   const d = shown?.data ?? {};
   const budget = String(d.budget ?? "");
-  const where = WHERE[budget];
+  const where = (isAdmin ? WHERE : VISITOR_WHERE)[budget];
   const close = () => {
     if (shown) setDismissed(shown.seq);
   };

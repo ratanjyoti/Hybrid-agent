@@ -25,7 +25,7 @@ import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { errorMessage } from "@/lib/api/client";
-import { useDecideApproval, type ApprovalChoice } from "@/lib/api/hooks";
+import { useDecideApproval, useIsAdmin, type ApprovalChoice } from "@/lib/api/hooks";
 import { duration, plural, usd } from "@/lib/format";
 import { useUi } from "@/lib/store/ui";
 import { groupLabel, type MessageItem, type NoteItem, type Payload, type RunItem, type ToolItem } from "@/lib/transcript/reducer";
@@ -484,22 +484,36 @@ export function VerificationCard({ note }: { note: NoteItem }) {
 
 const ERROR_HELP: Record<string, string> = {
   no_model_available: "Add a model key in .env, or use demo mode (LLM_MODE=fake).",
+  models_busy: "Your message is kept. Retry it in a few minutes.",
   budget_reached: "Raise the budget named above in .env (then restart the stack), or start a new session.",
   sandbox_unavailable: "Check that Docker is running, then send the message again.",
   internal: "Send the message again. If it keeps failing, check the worker logs.",
   empty_answer: "Retry, or ask for a smaller part (for example the rules first, then the code).",
+  project_limit: "Delete a project you no longer need, then try again.",
+  project_too_large: "Delete the project, or start a new one with less data.",
+  no_room: "Try again later.",
+  all_busy: "Send the message again in a few minutes.",
+};
+/** For people who signed up (ADR 0047): they cannot change .env or see the server. */
+const VISITOR_ERROR_HELP: Record<string, string> = {
+  no_model_available: "This site has no working model right now. Try again later.",
+  budget_reached: "The message above says which limit was reached.",
+  sandbox_unavailable: "Send the message again in a moment.",
+  internal: "Send the message again.",
 };
 
 /** Error card (plan 7.5): what failed, what to do, Retry/Resume, Details. */
 export function ErrorCard({ note, onRetry }: { note: NoteItem; onRetry?: () => void }) {
   const code = String(note.data.code ?? "error");
   const message = String(note.data.message ?? "Something went wrong.");
+  const isAdmin = useIsAdmin();
+  const help = (!isAdmin && VISITOR_ERROR_HELP[code]) || ERROR_HELP[code] || "Try again, or rephrase the request.";
   return (
     <div role="alert" className="space-y-2 rounded-xl border border-danger/40 bg-danger-soft px-4 py-3 text-small" data-testid="error-card">
       <p className="flex items-start gap-2 font-medium text-danger-text">
         <XCircle className="mt-0.5 size-4 shrink-0" aria-hidden /> {message}
       </p>
-      <p className="text-text">{ERROR_HELP[code] ?? "Try again, or rephrase the request."}</p>
+      <p className="text-text">{help}</p>
       <div className="flex items-center gap-3">
         {note.data.retryable !== false && onRetry && (
           <Button size="sm" variant="outline" onClick={onRetry}>

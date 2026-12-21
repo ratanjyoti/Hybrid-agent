@@ -22,6 +22,7 @@ from app.api.deps import DB, CurrentUser
 from app.api.pagination import PageParams, decode_cursor, encode_cursor, parse_dt, parse_id
 from app.api.projects import get_owned_project, not_eval
 from app.core.errors import bad_request, conflict, not_found
+from app.core.limits import check_turns
 from app.core.logging import get_logger
 from app.core.redis import get_redis
 from app.core.settings import get_settings
@@ -226,6 +227,10 @@ async def get_owned_session(db: AsyncSession, user_id: str, session_id: str) -> 
     return row
 
 
+async def owner_of(db: AsyncSession, session: SessionRow) -> str:
+    return (await db.execute(select(Project.owner_id).where(Project.id == session.project_id))).scalar_one()
+
+
 async def _busy(db: AsyncSession, session: SessionRow) -> bool:
     """A turn is queued, or one is running and has not finished the turn yet.
 
@@ -298,6 +303,7 @@ async def post_message(
     await lock_session_row(db, session.id)
     if await _busy(db, session):
         raise conflict("session_busy", "The agent is still working on this session. Stop it or wait.")
+    await check_turns(db, await owner_of(db, session))
     parsed = slash.parse(body.text)
     if not parsed.text and parsed.command is None:
         raise bad_request("empty_message", "Write a message after the command")
@@ -602,6 +608,7 @@ async def resume_session(session_id: str, db: DB, user: CurrentUser) -> ResumeOu
     ).scalar_one_or_none()
     if message is None:
         raise conflict("nothing_to_resume", "The session has no message to resume")
+    await check_turns(db, user.id)
     if not await claim_status(db, SessionRow, session.id, RESUMABLE, {"status": "running"}):
         await db.rollback()
         raise conflict("not_resumable", "The session was resumed already")

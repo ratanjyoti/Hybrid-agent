@@ -19,8 +19,9 @@ async def ensure_admin(db: AsyncSession, settings: Settings) -> User:
     """Create the admin user, or update its password hash when ADMIN_PASSWORD changed in env.
 
     There is one admin (FR-A1). When ADMIN_EMAIL changes, the existing admin is renamed, so it keeps its projects, and
-    every other account gets an unusable password: before, a new user was created, the old email and password still
-    signed in (for instance after rotating a leaked password), and the new admin saw none of the old projects.
+    every other admin account gets an unusable password: before, a new user was created, the old email and password
+    still signed in (for instance after rotating a leaked password), and the new admin saw none of the old projects.
+    People who signed up (ADR 0047) are not admins and are left alone.
     """
     email = settings.ADMIN_EMAIL.strip().lower()
     password = settings.ADMIN_PASSWORD or secrets.token_urlsafe(
@@ -29,10 +30,10 @@ async def ensure_admin(db: AsyncSession, settings: Settings) -> User:
     user = (await db.execute(select(User).where(User.email == email))).scalar_one_or_none()
     if user is None:
         oldest = (
-            await db.execute(select(User).order_by(User.created_at, User.id).limit(1))
+            await db.execute(select(User).where(User.is_admin).order_by(User.created_at, User.id).limit(1))
         ).scalar_one_or_none()
         if oldest is None:
-            user = User(email=email, password_hash=hash_password(password))
+            user = User(email=email, password_hash=hash_password(password), is_admin=True)
             db.add(user)
             log.info("auth.admin_created", email=email)
         else:
@@ -44,9 +45,12 @@ async def ensure_admin(db: AsyncSession, settings: Settings) -> User:
         user.password_hash = hash_password(settings.ADMIN_PASSWORD)
         await db.commit()
         log.info("auth.admin_password_updated", email=email)
-    others = (await db.execute(select(User).where(User.id != user.id))).scalars().all()
+    if not user.is_admin:  # ADMIN_EMAIL now names somebody who had signed up
+        user.is_admin = True
+        await db.commit()
+    others = (await db.execute(select(User).where(User.is_admin, User.id != user.id))).scalars().all()
     for other in others:  # kept (they may own projects), but they can no longer sign in
-        other.password_hash = hash_password(secrets.token_urlsafe(24))
+        other.password_hash, other.is_admin = hash_password(secrets.token_urlsafe(24)), False
         log.info("auth.other_user_locked", email=other.email)
     if others:
         await db.commit()

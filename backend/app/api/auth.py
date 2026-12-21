@@ -6,17 +6,19 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import os
+import re
 
 from fastapi import APIRouter, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 
 from app.api.deps import DB, CurrentUser, SettingsDep
 from app.core import keystore
 from app.core.errors import AppError
 from app.core.keystore import stored_env
 from app.core.redis import rate_limit_clear, rate_limit_hit
-from app.core.security import COOKIE_NAME, TOKEN_TTL, create_token, verify_login
+from app.core.security import COOKIE_NAME, TOKEN_TTL, create_token, hash_password, verify_login
 from app.core.settings import PROVIDER_KEY_ENVS, Settings, env_value
 from app.db.models import User
 
@@ -28,6 +30,48 @@ LOGIN_LIMIT_PER_MINUTE = 30
 ACCOUNT_FAILURE_LIMIT = 10
 ACCOUNT_WINDOW_S = 15 * 60
 RATE_LIMITED = "Too many sign-in attempts. Wait a few minutes and try again."
+# Sign-up (ADR 0047). There is no email check, so these limits are what slows down made-up accounts.
+SIGNUP_LIMIT_PER_HOUR = 5  # per address
+SIGNUP_LIMIT_PER_DAY = 50  # for everyone together
+MIN_PASSWORD = 10
+# Where Google's free Gemini service may not be offered (ADR 0048): the EEA, Switzerland and the United Kingdom.
+GEMINI_FREE_TIER_CLOSED = frozenset(
+    [
+        "AT",
+        "BE",
+        "BG",
+        "HR",
+        "CY",
+        "CZ",
+        "DK",
+        "EE",
+        "FI",
+        "FR",
+        "DE",
+        "GR",
+        "HU",
+        "IE",
+        "IT",
+        "LV",
+        "LT",
+        "LU",
+        "MT",
+        "NL",
+        "PL",
+        "PT",
+        "RO",
+        "SK",
+        "SI",
+        "ES",
+        "SE",
+        "IS",
+        "LI",
+        "NO",
+        "CH",
+        "GB",
+    ]
+)
+_EMAIL = re.compile(r"[^@\s]+@[^@\s.]+(\.[^@\s.]+)+")
 
 
 class LoginIn(BaseModel):
@@ -35,9 +79,24 @@ class LoginIn(BaseModel):
     password: str = Field(min_length=1, max_length=1000)
 
 
+class SignupIn(BaseModel):
+    email: str = Field(min_length=3, max_length=320)
+    password: str = Field(min_length=MIN_PASSWORD, max_length=200)
+    confirmed: bool = False  # the box under the notice about Google's free service, when the page shows it
+
+    @field_validator("email")
+    @classmethod
+    def _email(cls, v: str) -> str:
+        v = v.strip().lower()
+        if not _EMAIL.fullmatch(v) or not v.isprintable():
+            raise ValueError("Enter an email address such as you@example.com")
+        return v
+
+
 class UserOut(BaseModel):
     id: str
     email: str
+    is_admin: bool = False
     auth_mode: str
     llm_mode: str = "fake"
     # True when at least one provider key env var is set. Key values never leave the server.
@@ -51,10 +110,12 @@ def user_out(user: User, settings: Settings) -> UserOut:
     return UserOut(
         id=user.id,
         email=user.email,
+        is_admin=user.is_admin,
         auth_mode=settings.AUTH_MODE,
         llm_mode=settings.LLM_MODE,
         has_provider_key=has_key,
-        has_github_token=bool(env_value(os.environ.get("GITHUB_TOKEN")).strip()),
+        # The server's token is the admin's: nobody else may push with it (ADR 0047).
+        has_github_token=user.is_admin and bool(env_value(os.environ.get("GITHUB_TOKEN")).strip()),
     )
 
 
@@ -75,6 +136,52 @@ async def login(
     if user is None or not ok:
         raise AppError(401, "invalid_credentials", "Email or password is wrong")
     await rate_limit_clear(account_key)
+    set_session_cookie(user, request, response, settings)
+    return user_out(user, settings)
+
+
+@router.post("/signup", response_model=UserOut, status_code=201)
+async def signup(
+    body: SignupIn, request: Request, response: Response, db: DB, settings: SettingsDep
+) -> UserOut:
+    """Make an account and sign it in (ADR 0047). Off unless SIGNUP_ENABLED."""
+    if not settings.SIGNUP_ENABLED:
+        raise AppError(403, "signup_disabled", "Sign-up is turned off here")
+    if settings.GEMINI_FREE_TIER:
+        # Cloudflare, in front of Render, sets the country from the visitor's address.
+        if request.headers.get("cf-ipcountry", "").upper() in GEMINI_FREE_TIER_CLOSED:
+            raise AppError(
+                403,
+                "country_not_supported",
+                "This site runs on Google's free Gemini service, which is not offered in the EU, the EEA, "
+                "Switzerland or the UK.",
+            )
+        if not body.confirmed:
+            raise AppError(
+                400, "confirmation_needed", "Tick the box to confirm before you create an account."
+            )
+    too_many = "Too many new accounts right now. Try again later."
+    if await rate_limit_hit(f"rl:signup:ip:{client_ip(request)}", SIGNUP_LIMIT_PER_HOUR, 3600):
+        raise AppError(429, "rate_limited", too_many)
+    if await rate_limit_hit("rl:signup:all", SIGNUP_LIMIT_PER_DAY, 86_400):
+        raise AppError(429, "rate_limited", too_many)
+    if (await db.execute(select(func.count()).select_from(User))).scalar_one() >= settings.MAX_USERS:
+        raise AppError(403, "signup_full", "This site has no room for more accounts")
+    taken = AppError(409, "email_taken", "There is already an account with this email. Sign in instead.")
+    if (await db.execute(select(User.id).where(func.lower(User.email) == body.email))).first():
+        raise taken
+    user = User(email=body.email, password_hash=hash_password(body.password), is_admin=False)
+    db.add(user)
+    try:
+        await db.commit()
+    except IntegrityError:  # two sign-ups with one email at once
+        await db.rollback()
+        raise taken from None
+    set_session_cookie(user, request, response, settings)
+    return user_out(user, settings)
+
+
+def set_session_cookie(user: User, request: Request, response: Response, settings: Settings) -> None:
     response.set_cookie(
         COOKIE_NAME,
         create_token(settings, user.id),
@@ -84,7 +191,6 @@ async def login(
         secure=settings.COOKIE_SECURE or came_over_https(request),
         path="/",
     )
-    return user_out(user, settings)
 
 
 def client_ip(request: Request) -> str:

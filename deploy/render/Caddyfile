@@ -1,0 +1,41 @@
+# The front of the Render service (ADR 0048). Render ends HTTPS and forwards plain HTTP to $PORT.
+{
+	admin off
+	auto_https off
+}
+
+:{$PORT:10000} {
+	# The visitor's address, for the sign-in and sign-up limits. Cloudflare, in front of Render, sets Cf-Connecting-Ip
+	# and overwrites one sent by the visitor. X-Forwarded-For is not used: its first entry is whatever the visitor sent.
+	route {
+		vars visitor_ip {remote_host}
+		@cloudflare header Cf-Connecting-Ip *
+		vars @cloudflare visitor_ip {header.Cf-Connecting-Ip}
+
+		# API (REST + SSE). flush_interval -1 streams events without buffering.
+		handle /api/* {
+			reverse_proxy 127.0.0.1:8000 {
+				flush_interval -1
+				header_up X-Forwarded-For {vars.visitor_ip}
+				header_up X-Forwarded-Proto https
+				transport http {
+					read_timeout 0
+				}
+			}
+		}
+
+		# Everything else: the Next.js app.
+		handle {
+			encode zstd gzip
+			reverse_proxy 127.0.0.1:3000
+		}
+	}
+
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy same-origin
+		X-Frame-Options DENY
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+}

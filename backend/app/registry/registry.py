@@ -282,6 +282,20 @@ class Registry:
                 skipped.append((ep.id, reason))
         return None
 
+    def none_left(self, role: str, profile: str | None = None) -> tuple[str, str]:
+        """The error code and message when select() found nothing: every model is resting (busy, or over its limit), or
+        none is set up."""
+        bound = [*self.bindings(role, profile), *self.bindings("open_executor", profile)]
+        if any(self.skip_reason(ep) is None for key in bound for ep in self.model(key).endpoints):
+            return (
+                "models_busy",
+                "Every model is busy or over its limit right now. Try again in a few minutes.",
+            )
+        return (
+            "no_model_available",
+            f"No model is available for the {role} role. Add an API key in .env (see the Models page).",
+        )
+
 
 def get_registry(settings: Settings | None = None) -> Registry:
     s = settings or get_settings()

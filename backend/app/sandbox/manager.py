@@ -13,12 +13,13 @@ import io
 import json
 import posixpath
 import shlex
+import shutil
 import socket
 import tarfile
 import tempfile
 import threading
 import time
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -70,6 +71,10 @@ _GROUP_WRAPPER = (
 OnOutput = Callable[[str, str], Awaitable[None]]  # (stream: "stdout"|"stderr", text)
 
 
+NO_ROOM = "The machine that runs the code has almost no disk space left. Try again later."
+ALL_BUSY = "Too many sessions are running right now. Try again in a few minutes."
+
+
 class SandboxError(Exception):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
@@ -104,17 +109,34 @@ def volume_name(project_id: str) -> str:
     return f"ca_ws_{project_id.lower()}"
 
 
+def label(key: str) -> str:
+    """A `ca.*` label under this worker's SANDBOX_PREFIX, so two workers on one Docker engine leave each other's
+    containers alone (ADR 0047)."""
+    return get_settings().SANDBOX_PREFIX + key.removeprefix("ca")
+
+
 def session_container_name(session_id: str) -> str:
-    return f"ca-sbx-{short_id(session_id)}"
+    return f"{get_settings().SANDBOX_PREFIX}-sbx-{short_id(session_id)}"
 
 
 def import_container_name(project_id: str, op_id: str) -> str:
     """One maintenance container per operation (import, push, session cleanup): two at once must not share one."""
-    return f"ca-imp-{project_id.lower()}-{op_id.lower()}"
+    return f"{get_settings().SANDBOX_PREFIX}-imp-{project_id.lower()}-{op_id.lower()}"
 
 
 def worktree_path(session_id: str) -> str:
     return f"{WORKTREES}/{session_id}"
+
+
+def proxy_env(url: str) -> dict[str, str]:
+    """For sandboxes whose only way out is the egress proxy (ADR 0047): git, curl, pip, uv, npm and Node read these."""
+    local = "localhost,127.0.0.1,::1"
+    env = {name: url for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy")}
+    return {**env, "NO_PROXY": local, "no_proxy": local, "NODE_USE_ENV_PROXY": "1"}
+
+
+GB = 1024**3
+DU_EVERY_S = 30.0
 
 
 class SandboxManager:
@@ -126,6 +148,9 @@ class SandboxManager:
         self._lock = asyncio.Lock()
         # How each container this process made was created: one removed under a running turn is made again (ADR 0035).
         self._specs: dict[str, dict[str, Any]] = {}
+        # Containers stopped for using too much disk, with the message (ADR 0047). They stay stopped.
+        self._blocked: dict[str, str] = {}
+        self._measured: dict[str, float] = {}
 
     # ------------------------------------------------------------------ docker plumbing
     @property
@@ -151,7 +176,7 @@ class SandboxManager:
             try:
                 self.client.volumes.get(name)
             except docker.errors.NotFound:
-                self.client.volumes.create(name=name, labels={LABEL_PROJECT: project_id})
+                self.client.volumes.create(name=name, labels={label(LABEL_PROJECT): project_id})
 
         await self._run(_ensure)
         return name
@@ -167,7 +192,7 @@ class SandboxManager:
             try:
                 self.client.volumes.get(name)
             except docker.errors.NotFound:
-                self.client.volumes.create(name=name, labels={LABEL_KIND: "cache"})
+                self.client.volumes.create(name=name, labels={label(LABEL_KIND): "cache"})
             self.client.containers.run(
                 self.settings.SANDBOX_IMAGE,
                 ["sh", "-c", f'[ "$(stat -c %u:%g /c)" = {AGENT_USER} ] || chown -R {AGENT_USER} /c'],
@@ -211,23 +236,28 @@ class SandboxManager:
         volumes = {volume: {"bind": WORKSPACE, "mode": "rw"}}
         if cache_volume:  # a shared cache mounted over the project's own /workspace/.cache (evaluation runs)
             volumes[cache_volume] = {"bind": CACHE, "mode": "rw"}
+        network_mode = network or s.SANDBOX_NETWORK
+        proxy: dict[str, str] = {}
+        if network_mode != "none" and s.SANDBOX_EGRESS_NETWORK:
+            # The only place that picks a network, so imports and pushes go through the proxy too (ADR 0047).
+            network_mode, proxy = s.SANDBOX_EGRESS_NETWORK, proxy_env(s.SANDBOX_EGRESS_PROXY)
         return {
             "image": s.SANDBOX_IMAGE,
             "name": name,
             "command": ["sleep", "infinity"],
             "detach": True,
-            "labels": {**labels, LABEL_KIND: labels.get(LABEL_KIND, "session")},
+            "labels": {label(k): v for k, v in {LABEL_KIND: "session", **labels}.items()},
             "volumes": volumes,
             "working_dir": workdir,
             "user": AGENT_USER,
-            "environment": {"HOME": "/home/agent", **GIT_ENV, **CACHE_ENV},
+            "environment": {"HOME": "/home/agent", **GIT_ENV, **CACHE_ENV, **proxy},
             "nano_cpus": int(float(s.SANDBOX_CPUS) * 1_000_000_000),
             "mem_limit": s.SANDBOX_MEMORY,
             "pids_limit": 512,
             "cap_drop": ["ALL"],
             "security_opt": ["no-new-privileges"],
             "privileged": False,
-            "network_mode": network or s.SANDBOX_NETWORK,
+            "network_mode": network_mode,
             "tmpfs": {"/tmp": "rw,exec,nosuid,nodev,size=1g"},  # noqa: S108  (inside the sandbox)
             "init": True,
         }
@@ -256,6 +286,7 @@ class SandboxManager:
             try:
                 c = self.client.containers.get(name)
             except docker.errors.NotFound:
+                self._make_room(name, kwargs["labels"])
                 try:
                     return self.client.containers.run(**kwargs)
                 except docker.errors.APIError as exc:  # created by a racing caller
@@ -263,10 +294,12 @@ class SandboxManager:
                         raise
                     c = self.client.containers.get(name)
             if c.status != "running":
+                self._make_room(name, kwargs["labels"])
                 c.start()
                 c.reload()
             return c
 
+        await self._run(self._check_room, name)
         async with self._lock:
             container = await self._run(_ensure)
         self._specs[name] = kwargs
@@ -292,15 +325,6 @@ class SandboxManager:
             cache_volume=cache_volume,
         )
 
-    async def get_container(self, name: str) -> Container | None:
-        def _get() -> Container | None:
-            try:
-                return self.client.containers.get(name)
-            except docker.errors.NotFound:
-                return None
-
-        return await self._run(_get)
-
     async def remove_container(self, name: str) -> None:
         def _remove() -> None:
             with contextlib.suppress(docker.errors.NotFound):
@@ -309,6 +333,90 @@ class SandboxManager:
         await self._run(_remove)
         self._last_used.pop(name, None)
         self._specs.pop(name, None)  # removed on purpose: never made again by a stray command
+        self._blocked.pop(name, None)
+        self._measured.pop(name, None)
+
+    async def end_session(self, container: Container, session_id: str) -> None:
+        """End what a deleted session left in `container`. Nothing here: its own container is removed with it."""
+
+    # ------------------------------------------------------------------ limits for visitors' sandboxes (ADR 0047)
+    def _make_room(self, name: str, labels: Mapping[str, str]) -> None:
+        """Before a session container starts: at SANDBOX_MAX_RUNNING, stop the one unused longest (it starts again when
+        it is needed). Refused when all of them are running a command. Import containers do not count: they are short,
+        and the job slots limit them."""
+        limit = self.settings.SANDBOX_MAX_RUNNING
+        kind = label(LABEL_KIND)
+        if not limit or labels.get(kind) != "session":
+            return
+        others = [
+            c for c in self.client.containers.list(filters={"label": f"{kind}=session"}) if c.name != name
+        ]
+        busy = {r.container.name for r in self._running.values()}
+        idle = sorted(
+            (c for c in others if c.name not in busy), key=lambda c: self._last_used.get(c.name, 0.0)
+        )
+        for c in idle[: max(0, len(others) - limit + 1)]:
+            with contextlib.suppress(docker.errors.NotFound):
+                c.stop(timeout=1)
+            others.remove(c)
+        if len(others) >= limit:
+            raise SandboxError("all_busy", ALL_BUSY)
+
+    def _host_full(self) -> bool:
+        """The drive with Docker's data is nearly full. Docker's own figures do not show it: its virtual disk reports
+        hundreds of free GB that the drive does not have, so this reads a folder of the drive itself."""
+        need = self.settings.HOST_MIN_FREE_GB
+        return need > 0 and shutil.disk_usage(self.settings.HOST_DISK_PATH).free < need * GB
+
+    def _check_room(self, name: str) -> None:
+        if name in self._blocked:
+            raise SandboxError("project_too_large", self._blocked[name])
+        if self._host_full():
+            raise SandboxError("no_room", NO_ROOM)
+
+    def _used_mb(self, container: Container) -> int | None:
+        """What a session container has written: its project's volume and its own home folder. None when that cannot be
+        measured. `du` by its full path: the sandbox user can put another one first on the PATH."""
+        try:
+            _, out = container.exec_run(["/usr/bin/du", "-smc", WORKSPACE, "/home/agent"], user=AGENT_USER)
+        except docker.errors.APIError:
+            return None
+        lines = out.decode("utf-8", "replace").strip().splitlines()
+        total = lines[-1].split()[0] if lines else ""
+        return int(total) if total.isdigit() else None
+
+    async def enforce_disk(self) -> list[str]:
+        """Stop session containers over SANDBOX_MAX_PROJECT_MB, and every one while the host's drive is nearly full.
+        Files are kept: deleting the project frees the space. The worker calls this every few seconds."""
+        limit = self.settings.SANDBOX_MAX_PROJECT_MB
+        names = [n for n in self._last_used if n not in self._blocked]
+
+        def _sweep() -> list[str]:
+            full, stopped = self._host_full(), []
+            for name in names:
+                now = time.monotonic()
+                if not full and (not limit or now - self._measured.get(name, -DU_EVERY_S) < DU_EVERY_S):
+                    continue
+                self._measured[name] = now
+                with contextlib.suppress(docker.errors.APIError):
+                    c = self.client.containers.get(name)
+                    if c.status != "running":
+                        continue
+                    used = None if full else self._used_mb(c)
+                    if used is not None and used <= limit:
+                        continue
+                    if used is not None:
+                        self._blocked[name] = (
+                            f"This project uses {used} MB; the limit is {limit} MB. "
+                            "Delete it on the Projects page and start a smaller one."
+                        )
+                    # Not measurable (for example no process slot left for `du`): stopping it clears that.
+                    c.stop(timeout=1)
+                    stopped.append(name)
+            return stopped
+
+        stopped: list[str] = await self._run(_sweep)
+        return stopped
 
     async def stop_idle(self, idle_minutes: int | None = None) -> list[str]:
         """Stop session containers unused for SANDBOX_IDLE_MINUTES (they restart on demand)."""
@@ -340,9 +448,9 @@ class SandboxManager:
 
         def _sweep() -> list[str]:
             removed = []
-            for c in self.client.containers.list(all=True, filters={"label": LABEL_KIND}):
-                kind = c.labels.get(LABEL_KIND)
-                sid = c.labels.get(LABEL_SESSION)
+            for c in self.client.containers.list(all=True, filters={"label": label(LABEL_KIND)}):
+                kind = c.labels.get(label(LABEL_KIND))
+                sid = c.labels.get(label(LABEL_SESSION))
                 if kind == "import" or (kind == "session" and sid not in keep):
                     with contextlib.suppress(docker.errors.NotFound):
                         c.remove(force=True)
@@ -360,7 +468,8 @@ class SandboxManager:
     def _exec_create(self, container: Container, cmd: list[str], **kwargs: Any) -> str:
         """Create an exec (in a worker thread). A container that stop_idle() stopped is started again first: a run
         that waits for an approval or an answer longer than SANDBOX_IDLE_MINUTES must still be able to go on. One that
-        was removed is made again (ADR 0035)."""
+        was removed is made again (ADR 0035). One stopped for its disk use stays stopped (ADR 0047)."""
+        self._check_room(container.name)
         api = self.client.api
         try:
             created = api.exec_create(container.id, cmd, **kwargs)
@@ -369,6 +478,7 @@ class SandboxManager:
             if status == 404 and self._recreate(container):
                 created = api.exec_create(container.id, cmd, **kwargs)
             elif status == 409:  # the container is not running
+                self._make_room(container.name, container.labels)
                 log.info("sandbox.restarted", container=container.name)
                 api.start(container.id)
                 created = api.exec_create(container.id, cmd, **kwargs)
@@ -417,8 +527,11 @@ class SandboxManager:
         env: dict[str, str] | None = None,
         stdin: bytes | None = None,
         timeout_s: float = 300,
+        secret: bool = False,
     ) -> ExecResult:
-        """Run a command to completion (no process group). For short internal commands and tools."""
+        """Run a command to completion (no process group). For short internal commands and tools. `secret`: `env` holds
+        a token that the project's own processes must not see. Here such a command always gets a container of its own
+        (Workspace.push_branch); HostedManager runs it as another user (ADR 0048)."""
         started = time.monotonic()
         self._last_used[container.name] = started
 
@@ -690,5 +803,10 @@ _manager: SandboxManager | None = None
 def get_manager() -> SandboxManager:
     global _manager
     if _manager is None:
-        _manager = SandboxManager()
+        if get_settings().SANDBOX_BACKEND == "e2b":
+            from app.sandbox.hosted import HostedManager
+
+            _manager = HostedManager()
+        else:
+            _manager = SandboxManager()
     return _manager

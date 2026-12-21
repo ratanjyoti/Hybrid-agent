@@ -115,7 +115,7 @@ def redis(monkeypatch: pytest.MonkeyPatch) -> FakeRedis:
 
 @pytest.fixture
 def admin() -> SimpleNamespace:
-    return SimpleNamespace(id=new_id(), email=EMAIL, password_hash=hash_password(PASSWORD))
+    return SimpleNamespace(id=new_id(), email=EMAIL, password_hash=hash_password(PASSWORD), is_admin=True)
 
 
 @pytest.fixture

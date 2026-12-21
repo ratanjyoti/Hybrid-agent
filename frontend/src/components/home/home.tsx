@@ -90,7 +90,15 @@ export function Home() {
     <div role="note" className="flex items-start gap-3 rounded-xl border border-info/30 bg-info-soft px-4 py-3 text-small text-info-text">
       <Info className="mt-0.5 size-4 shrink-0" aria-hidden />
       <p>
-        {me.data.llm_mode === "fake" ? (
+        {!me.data.is_admin ? (
+          me.data.llm_mode === "fake" ? (
+            <>
+              <strong className="font-semibold">Demo mode.</strong> Replies come from scripts, not real models.
+            </>
+          ) : (
+            <>This site has no working model right now, so the agent cannot answer.</>
+          )
+        ) : me.data.llm_mode === "fake" ? (
           <>
             <strong className="font-semibold">Demo mode.</strong> Replies come from scripts, not real models, and cost nothing. Add a model
             key to <code className="font-mono">.env</code> and set <code className="font-mono">LLM_MODE=live</code> to use real models.{" "}
@@ -100,9 +108,11 @@ export function Home() {
             Add a model key to <code className="font-mono">.env</code> to start. Demo mode works without keys.{" "}
           </>
         )}
-        <Link href="/settings#providers" className="font-medium underline">
-          How to
-        </Link>
+        {me.data.is_admin && (
+          <Link href="/settings#providers" className="font-medium underline">
+            How to
+          </Link>
+        )}
       </p>
     </div>
   );

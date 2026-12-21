@@ -16,7 +16,7 @@ from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from app.api.deps import DB, CurrentUser
+from app.api.deps import DB, AdminUser
 from app.core.errors import bad_request, conflict, not_found
 from app.core.settings import get_settings
 from app.db.models import EvalResult, EvalRun, Job
@@ -217,17 +217,17 @@ async def _run_out(db: DB, run: EvalRun, results: list[EvalResult] | None = None
 
 
 @router.get("/tasks", response_model=TasksOut)
-async def list_tasks(user: CurrentUser, dataset: Annotated[str, Query()] = "evals/tasks") -> TasksOut:
+async def list_tasks(user: AdminUser, dataset: Annotated[str, Query()] = "evals/tasks") -> TasksOut:
     return TasksOut(dataset=dataset, tasks=[_task_out(t) for t in _tasks(dataset)])
 
 
 @router.post("/estimate", response_model=EstimateOut)
-async def estimate(body: EstimateIn, user: CurrentUser) -> EstimateOut:
+async def estimate(body: EstimateIn, user: AdminUser) -> EstimateOut:
     return _estimate(body)
 
 
 @router.post("", response_model=EvalRunOut, status_code=201)
-async def start_run(body: EvalRunIn, db: DB, user: CurrentUser) -> EvalRunOut:
+async def start_run(body: EvalRunIn, db: DB, user: AdminUser) -> EvalRunOut:
     est = _estimate(body)
     live = est.llm_mode != "fake"
     if live and (body.approved_estimate_usd is None or body.approved_estimate_usd < est.estimate_usd):
@@ -261,7 +261,7 @@ async def start_run(body: EvalRunIn, db: DB, user: CurrentUser) -> EvalRunOut:
 
 
 @router.get("", response_model=EvalRunList)
-async def list_runs(db: DB, user: CurrentUser) -> EvalRunList:
+async def list_runs(db: DB, user: AdminUser) -> EvalRunList:
     runs = list((await db.execute(select(EvalRun).order_by(EvalRun.created_at.desc()).limit(100))).scalars())
     return EvalRunList(items=[await _run_out(db, r) for r in runs])
 
@@ -274,7 +274,7 @@ async def _get(db: DB, run_id: str) -> EvalRun:
 
 
 @router.get("/{run_id}", response_model=EvalRunDetail)
-async def get_run(run_id: str, db: DB, user: CurrentUser) -> EvalRunDetail:
+async def get_run(run_id: str, db: DB, user: AdminUser) -> EvalRunDetail:
     run = await _get(db, run_id)
     results = list(
         (
@@ -321,7 +321,7 @@ async def get_run(run_id: str, db: DB, user: CurrentUser) -> EvalRunDetail:
 
 
 @router.post("/{run_id}/cancel", response_model=EvalRunOut)
-async def cancel_run(run_id: str, db: DB, user: CurrentUser) -> EvalRunOut:
+async def cancel_run(run_id: str, db: DB, user: AdminUser) -> EvalRunOut:
     """Stops after the task that is running now; the rest is skipped."""
     run = await _get(db, run_id)
     if run.status in {"queued", "running"}:
@@ -331,7 +331,7 @@ async def cancel_run(run_id: str, db: DB, user: CurrentUser) -> EvalRunOut:
 
 
 @router.get("/{run_id}/report", response_class=PlainTextResponse)
-async def report(run_id: str, db: DB, user: CurrentUser) -> str:
+async def report(run_id: str, db: DB, user: AdminUser) -> str:
     """The Markdown report (the same as the CLI writes to docs/eval_reports/)."""
     detail = await get_run(run_id, db, user)
     data = detail.model_dump()

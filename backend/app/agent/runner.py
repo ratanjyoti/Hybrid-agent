@@ -200,15 +200,11 @@ async def start_run(
             exclude=avoided_endpoints(client, job.avoid_models),
         )
     except NoModelAvailable:
-        message = (
-            f"No other model is available for the {job.role} role ({', '.join(job.avoid_models)} already failed)."
-            if job.avoid_models
-            else f"No model is available for the {job.role} role. Add an API key in .env (see the Models page)."
-        )
-        await events.emit("error", {"code": "no_model_available", "message": message, "retryable": False})
-        return RunReport(
-            None, Outcome(OutcomeKind.ERROR, reason=message, error_code="no_model_available"), None
-        )
+        code, message = client.registry.none_left(job.role, job.profile)
+        if job.avoid_models and code != "models_busy":
+            message = f"No other model is available for the {job.role} role ({', '.join(job.avoid_models)} already failed)."
+        await events.emit("error", {"code": code, "message": message, "retryable": code == "models_busy"})
+        return RunReport(None, Outcome(OutcomeKind.ERROR, reason=message, error_code=code), None)
 
     run = await store.create_run(
         session_id=job.session_id,

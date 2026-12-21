@@ -15,8 +15,12 @@ BACKEND = Path(__file__).resolve().parents[2]
 def test_llm_calls_links_are_cleared_not_cascaded() -> None:
     table = LlmCall.__table__
     fks = {fk.parent.name: fk for fk in table.foreign_keys}
-    assert set(fks) == {"run_id", "session_id"}
-    assert {name: fk.ondelete for name, fk in fks.items()} == {"run_id": "SET NULL", "session_id": "SET NULL"}
+    # user_id (ADR 0047) says whose monthly limit a call counts towards.
+    assert {name: fk.ondelete for name, fk in fks.items()} == {
+        "run_id": "SET NULL",
+        "session_id": "SET NULL",
+        "user_id": "SET NULL",
+    }
     assert table.c.run_id.nullable and table.c.session_id.nullable
     assert not table.c.project_id.foreign_keys  # keeps a deleted project's id for the Usage filter
 

@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from app.core.settings import Settings
+from app.core.settings import Settings, get_settings
 from app.jobs import queue
 from app.jobs.queue import ClaimedJob
 from app.workers import main as worker
@@ -78,7 +78,7 @@ async def test_an_import_runs_while_every_main_slot_runs_a_turn(monkeypatch: pyt
         return "done"
 
     monkeypatch.setattr(worker, "get_sessionmaker", lambda: _Db)
-    monkeypatch.setattr(worker, "POLL_S", 0.01)
+    monkeypatch.setattr(get_settings(), "WORKER_POLL_S", 0.01)
     monkeypatch.setattr(queue, "claim", claim)
     monkeypatch.setattr(queue, "claim_short", claim_short)
     monkeypatch.setattr(worker, "run_job", run_job)

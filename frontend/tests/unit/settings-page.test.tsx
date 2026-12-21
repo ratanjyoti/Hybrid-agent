@@ -8,6 +8,7 @@ import { ApiError } from "@/lib/api/client";
 const mutate = vi.fn();
 const refetch = vi.fn();
 let app: Record<string, unknown>;
+let isAdmin = true;
 
 vi.mock("next/link", () => ({
   default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => (
@@ -18,6 +19,7 @@ vi.mock("next/link", () => ({
 }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock("@/lib/api/hooks", () => ({
+  useIsAdmin: () => isAdmin,
   useMe: () => ({
     data: { email: "admin@example.com", auth_mode: "password", llm_mode: "live", has_provider_key: true },
   }),
@@ -46,6 +48,7 @@ const section = (name: string) => screen.getByRole("region", { name });
 
 describe("SettingsPage: the plan 7.4 sections (ADR 0044)", () => {
   beforeEach(() => {
+    isAdmin = true;
     mutate.mockReset();
     refetch.mockReset();
     app = { isPending: false, isError: false, data: data(), refetch };
@@ -56,6 +59,16 @@ describe("SettingsPage: the plan 7.4 sections (ADR 0044)", () => {
     render(<SettingsPage />);
     const titles = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
     expect(titles).toEqual(["General", "Providers", "Sandbox", "Budgets", "About"]);
+  });
+
+  it("shows people who signed up only what is theirs (ADR 0047)", () => {
+    isAdmin = false;
+    render(<SettingsPage />);
+    const titles = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
+    expect(titles).toEqual(["General", "Sandbox", "Budgets", "About"]);
+    expect(screen.queryByRole("switch", { name: "Auto-approve plans" })).toBeNull();
+    expect(document.body.textContent).not.toMatch(/\.env|SANDBOX_|_BUDGET_USD|README/);
+    expect(within(section("Budgets")).getByText("$0.75 of $100.00")).toBeInTheDocument();
   });
 
   it("shows the sandbox limits in words", () => {

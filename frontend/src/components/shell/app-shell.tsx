@@ -12,6 +12,7 @@ import { useHydrated, useMedia } from "@/lib/use-dark";
 
 import { CommandPalette } from "./command-palette";
 import { APP_NAME, Sidebar } from "./sidebar";
+import { WorkerBanner } from "./worker-banner";
 
 export const SHORTCUTS: [string, string][] = [
   ["Ctrl/Cmd + K", "Command palette"],
@@ -135,6 +136,7 @@ function Shell({ children }: { children: ReactNode }) {
             <span className="font-semibold">{APP_NAME}</span>
           </header>
         )}
+        <WorkerBanner />
         <main id="main" tabIndex={-1} className="flex min-h-0 flex-1 flex-col focus:outline-none">
           {children}
         </main>

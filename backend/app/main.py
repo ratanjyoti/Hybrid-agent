@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import os
+import signal
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -14,6 +17,7 @@ from app.api import (
     auth,
     evals,
     health,
+    internal,
     keys,
     models,
     plans,
@@ -45,10 +49,28 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     async with get_sessionmaker()() as db:
         await ensure_admin(db, settings)
     log.info("api.start", llm_mode=settings.LLM_MODE, auth_mode=settings.AUTH_MODE)
+    stop = asyncio.Event()
+    worker = asyncio.create_task(_worker(stop)) if settings.WORKER_IN_API else None
     yield
+    if worker is not None:
+        stop.set()
+        await asyncio.gather(worker, return_exceptions=True)
     await close_redis()
     await get_engine().dispose()
     log.info("api.stop")
+
+
+async def _worker(stop: asyncio.Event) -> None:
+    """The worker inside this process (ADR 0048). When it ends by itself, so does the server, and the host starts both
+    again: a website whose agent never answers is worse than a short break."""
+    from app.workers.main import run_worker
+
+    try:
+        await run_worker(stop)
+    except Exception as exc:
+        log.exception("api.worker_failed", error_type=type(exc).__name__)
+    if not stop.is_set():
+        os.kill(os.getpid(), signal.SIGTERM)
 
 
 def build_api_router() -> APIRouter:
@@ -64,6 +86,7 @@ def build_api_router() -> APIRouter:
     api.include_router(evals.router)
     api.include_router(keys.router)
     api.include_router(app_settings.router)
+    api.include_router(internal.router)
     return api
 
 

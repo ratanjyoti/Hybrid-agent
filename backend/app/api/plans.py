@@ -17,6 +17,7 @@ from app.agent.plans import SKIPPED_SUMMARY, approve_plan, proposed_payload
 from app.agent.schemas import Acceptance, PlanTask
 from app.api.deps import DB, CurrentUser
 from app.core.errors import bad_request, conflict, not_found
+from app.core.limits import check_turns
 from app.core.redis import get_redis
 from app.db.models import Approval, Escalation, Plan, RoutingDecision, Run, Task, Verification
 from app.db.models import Session as SessionRow
@@ -165,6 +166,9 @@ async def _check_not_busy(db: AsyncSession, session: SessionRow) -> None:
 
 async def start_plan_job(db: AsyncSession, session: SessionRow, payload: dict[str, Any], reason: str) -> str:
     """Enqueue the turn that runs plan tasks (a `run_session_turn` job with `plan_id`; ADR 0007). Caller commits."""
+    from app.api.sessions import owner_of
+
+    await check_turns(db, await owner_of(db, session))
     job_id = await enqueue(
         db, "run_session_turn", {"session_id": session.id, **payload}, session_id=session.id, commit=False
     )

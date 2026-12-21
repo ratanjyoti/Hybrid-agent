@@ -1,0 +1,9 @@
+.pypi.org
+.pythonhosted.org
+.npmjs.org
+.yarnpkg.com
+.github.com
+.githubusercontent.com
+.gitlab.com
+.bitbucket.org
+nodejs.org

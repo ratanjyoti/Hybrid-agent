@@ -10,7 +10,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import Float, case, cast, func, select
 
-from app.api.deps import DB, CurrentUser
+from app.api.deps import DB, AdminUser, CurrentUser
 from app.core import keystore
 from app.core.errors import bad_request, not_found
 from app.core.settings import get_settings
@@ -269,7 +269,7 @@ async def list_models(db: DB, user: CurrentUser) -> ModelsOut:
 
 
 @router.post("/models/{endpoint_id}/test", response_model=TestOut)
-async def test_connection(endpoint_id: str, db: DB, user: CurrentUser) -> TestOut:
+async def test_connection(endpoint_id: str, db: DB, user: AdminUser) -> TestOut:
     """One tiny request (about 20 tokens in, 10 out). The UI shows the cost and asks before calling this."""
     del user
     reg = await registry_for(db)
@@ -294,7 +294,7 @@ async def test_connection(endpoint_id: str, db: DB, user: CurrentUser) -> TestOu
 
 
 @router.post("/models/refresh", response_model=RefreshOut)
-async def refresh_models(db: DB, user: CurrentUser) -> RefreshOut:
+async def refresh_models(db: DB, user: AdminUser) -> RefreshOut:
     """Discovery: list each OpenAI-compatible provider's models (no chat request, no cost)."""
     del user
     res = await discover(db, await registry_for(db))
@@ -302,7 +302,7 @@ async def refresh_models(db: DB, user: CurrentUser) -> RefreshOut:
 
 
 @router.post("/models/{endpoint_id}/enabled", response_model=ModelsOut)
-async def set_enabled(endpoint_id: str, body: EnabledIn, db: DB, user: CurrentUser) -> ModelsOut:
+async def set_enabled(endpoint_id: str, body: EnabledIn, db: DB, user: AdminUser) -> ModelsOut:
     reg = get_registry()
     try:
         reg.endpoint(endpoint_id)
@@ -343,7 +343,7 @@ async def get_routing(db: DB, user: CurrentUser) -> RoutingOut:
 
 
 @router.put("/routing", response_model=RoutingOut)
-async def put_routing(body: RoutingIn, db: DB, user: CurrentUser) -> RoutingOut:
+async def put_routing(body: RoutingIn, db: DB, user: AdminUser) -> RoutingOut:
     """Save the Routing card. Only differences from the files are stored, so file edits still apply elsewhere."""
     del user
     reg = get_registry()
@@ -387,7 +387,7 @@ async def put_routing(body: RoutingIn, db: DB, user: CurrentUser) -> RoutingOut:
 
 
 @router.delete("/routing", response_model=RoutingOut)
-async def reset_routing(db: DB, user: CurrentUser) -> RoutingOut:
+async def reset_routing(db: DB, user: AdminUser) -> RoutingOut:
     """Reset to file defaults (models.yaml, routing.yaml and .env)."""
     del user
     await reset_overrides(db)

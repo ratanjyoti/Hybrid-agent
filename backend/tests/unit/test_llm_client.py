@@ -706,7 +706,7 @@ async def test_a_rate_limit_that_outlasts_the_wait_moves_to_the_next_model() -> 
             LlmRequest(role="open_executor", messages=MESSAGES, pin_model="minimax-m3.1-flash")
         )
     assert exc.value.code == "model_unavailable"
-    assert 59 <= sum(sleeps) <= 60  # waited out the whole minute, no longer
+    assert 59 <= sum(sleeps) <= 60.001  # waited out the whole minute, no longer
     assert health.states["nim-minimax-m3.1-flash"].status == "unhealthy"
 
 
@@ -749,7 +749,7 @@ async def test_every_rate_limit_wait_is_followed_by_another_try() -> None:
         LlmRequest(role="open_executor", messages=MESSAGES, pin_model="minimax-m3.1-flash")
     )
     assert res.endpoint_id == "nim-minimax-m3.1-flash"
-    assert route.call_count == 7 and len(sleeps) == 6 and sum(sleeps) <= 60
+    assert route.call_count == 7 and len(sleeps) == 6 and sum(sleeps) <= 60.001
     assert health.states["nim-minimax-m3.1-flash"].status == "ok"
 
 

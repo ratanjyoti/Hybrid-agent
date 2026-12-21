@@ -22,6 +22,7 @@ export type Policy = "auto" | "frontier_only" | "open_only";
 
 export const keys = {
   me: ["me"] as const,
+  status: ["status"] as const,
   providerKeys: ["provider-keys"] as const,
   projects: ["projects"] as const,
   project: (id: string) => ["project", id] as const,
@@ -74,6 +75,24 @@ export function useMe() {
   });
 }
 
+/**
+ * May this account change what belongs to the installation (keys, routing, evaluations)? With sign-up on (ADR 0047)
+ * other people have accounts too. False until the account has loaded; the server decides either way.
+ */
+export function useIsAdmin(): boolean {
+  return useMe().data?.is_admin ?? false;
+}
+
+/** Public: may people sign up, and is a worker there to run the agent (ADR 0047)? */
+export function useServiceStatus() {
+  return useQuery({
+    queryKey: keys.status,
+    queryFn: () => unwrap(api.GET("/api/v1/status")),
+    refetchInterval: 60_000,
+    staleTime: 30_000,
+  });
+}
+
 // ------------------------------------------------------------------ provider keys (ADR 0021)
 export type ProviderKey = Schemas["ProviderKeyOut"];
 
@@ -105,6 +124,16 @@ export function useLogin() {
   return useMutation({
     mutationFn: (body: { email: string; password: string }) =>
       unwrap(api.POST("/api/v1/auth/login", { body })),
+    onSuccess: () => qc.invalidateQueries(),
+  });
+}
+
+/** Create an account (ADR 0047). The reply signs the browser in, like useLogin. */
+export function useSignUp() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { email: string; password: string; confirmed: boolean }) =>
+      unwrap(api.POST("/api/v1/auth/signup", { body })),
     onSuccess: () => qc.invalidateQueries(),
   });
 }

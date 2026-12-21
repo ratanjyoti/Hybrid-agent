@@ -8,6 +8,9 @@ vi.mock("next/link", () => ({
   default: ({ href, children }: { href: string; children: React.ReactNode }) => <a href={href}>{children}</a>,
 }));
 
+let isAdmin = true;
+vi.mock("@/lib/api/hooks", () => ({ useIsAdmin: () => isAdmin }));
+
 const budgetError = (seq: number, budget: string) =>
   ({
     seq,
@@ -19,7 +22,22 @@ const withEvents = (base: TranscriptState, ...events: { seq: number; type: strin
   events.reduce(applyEvent, base);
 
 describe("BudgetDialog (plan 7.7, scenario 7)", () => {
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    isAdmin = true;
+  });
+
+  it("tells people who signed up what they can do, not to edit .env (ADR 0047)", () => {
+    isAdmin = false;
+    const own = withEvents(emptyTranscript(), budgetError(2, "user"));
+    const { rerender } = render(<BudgetDialog state={own} since={1} />);
+    expect(screen.getByTestId("budget-dialog")).toHaveTextContent("The monthly budget is reached");
+    expect(screen.getByTestId("budget-dialog")).toHaveTextContent("your account's limit");
+    for (const [i, budget] of ["run", "task", "session", "month"].entries()) {
+      act(() => rerender(<BudgetDialog state={withEvents(own, budgetError(3 + i, budget))} since={1} />));
+      expect(screen.getByTestId("budget-dialog").textContent).not.toMatch(/\.env|_USD|Models/);
+    }
+  });
 
   it("does not open for a budget error replayed from history", () => {
     const state = withEvents(emptyTranscript(), budgetError(5, "task"));

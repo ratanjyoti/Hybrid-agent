@@ -30,6 +30,9 @@ REQUESTS = "rpc:requests"
 REPLY_TTL_S = 60
 DEFAULT_TIMEOUT_S = 30.0
 MAX_CONCURRENT = 8
+# redis-py drops a connection that is silent for 5 s (its default socket_timeout), so a longer wait goes in steps. In
+# one step, every operation that took over 5 s (a push, a merge, a stopped worker) ended in a 500 (ADR 0047).
+BLOCK_S = 3.0
 
 
 class RpcError(Exception):
@@ -52,7 +55,11 @@ async def call(redis: Any, op: str, args: dict[str, Any], *, timeout_s: float = 
     request_id = new_id()
     body = {"id": request_id, "op": op, "args": args, "deadline": time.time() + timeout_s}
     await redis.lpush(REQUESTS, json.dumps(body, separators=(",", ":")))
-    popped = await redis.blpop([reply_key(request_id)], timeout=timeout_s)
+    until = time.monotonic() + timeout_s
+    popped = None
+    while popped is None and (left := until - time.monotonic()) > 0:
+        # At least 0.1 s: Redis reads a timeout of 0 as "wait for ever".
+        popped = await redis.blpop([reply_key(request_id)], timeout=max(0.1, min(left, BLOCK_S)))
     if popped is None:
         raise AppError(503, "worker_unavailable", "The worker did not answer in time. Is it running?")
     reply = json.loads(popped[1])

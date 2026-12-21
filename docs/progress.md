@@ -1729,3 +1729,39 @@ The owner asked for a stronger check that generated code does what the request s
     SSH access from this PC, and a DNS name for `API_DOMAIN` (or VERIFY an `<ip>.sslip.io` name with Let's Encrypt).
   - Then follow `docs/deploy.md` sections 2-4. The server clones from GitHub, so commit and push the local work first
     (or copy the folder), and copy the model keys to the server's `.env` over SSH, never through git.
+
+### 2026-12-21: A free public site on Render (ADR 0047 and ADR 0048; built and rehearsed, not deployed)
+- **Owner asks:** a link on Render that anyone can use, with sign-up (12-20). On 12-21: it must work while the PC is off,
+  and it must be free. Approved: once the E2B part is built and tested, push all code to a new branch `render-deploy` of
+  the public repository and point the Render service `Hybrid-agent` at it. Not approved: pushing `main`, deleting
+  services, spending money.
+- **Built:**
+  - ADR 0047: sign-up, admin-only routes, limits per visitor, own usage only, migration `0004_visitors`, `/sign-up`.
+  - ADR 0048: one container with everything (`deploy/render/`, `render.yaml`, `app/serve.py`), E2B sandboxes
+    (`app/sandbox/hosted.py`, `sandbox/e2b.Dockerfile`, `enter.sh`, `leave.sh`), the free Gemini models
+    (`models.free.yaml`) through a client without LiteLLM (`app/llm/direct.py`), 15 messages a day per visitor, and
+    Google's terms on the sign-up page.
+  - Fixes that also help the local app: `rpc.call` waited at most 5 s for the worker (merge, push and big file lists
+    ended in a 500); Google's "requests per minute" refusal was read as "out of credits"; when every model is busy the
+    app says so instead of "add an API key".
+- **Checked:**
+  - Unit 646 passed; ruff, format and mypy clean (110 files). Frontend: ESLint clean, 141 Vitest tests, `next build`.
+  - Integration on Docker: 157 passed. The same scenarios on `HostedManager` with a stand-in for E2B on local Docker
+    (`TEST_SANDBOX=e2b`): 87 passed, 2 skipped. Two of them (stop within 2 s, approval) failed once while other heavy work ran on
+    the PC, and passed when their file ran alone.
+  - Rehearsal with Render's limits (512 MB, 0.1 CPU) and **real free Gemini models**, E2B played by local Docker: a bug
+    fixed in 45 s (13 model calls); a tic-tac-toe game planned and built in 5 minutes (20 calls). At most 276 MB used.
+    First start 44 s, a wake-up 33 s.
+  - Screenshots of the new sign-up page: `docs/screenshots/sign-up-{1440,390}-{light,dark}.png`.
+- **Free Gemini, measured 12-21, 16:00-16:40 UTC:** Hydrogen, Helium, 3.8 and 3.6 Flash answered 503 "high demand" to
+  nearly every call and allow 20 requests a day; 3.1 Flash-Lite answered about half; 3.5 Flash-Lite nearly all, with
+  bursts of refusals. One game build stopped because all of them were busy; retries and rest times were tuned after it.
+- **Not checked yet, needs the owner's E2B key:** the image build at E2B, `enter.sh` and "no sudo" there, the domain rules
+  (also `*.` entries), pause and resume, that no port is public, finding sandboxes by label.
+- **Open:** two integration tests failed once each with `command_failed` right after the logic check, in the first
+  parallel run of 12-20 only. Not reproduced since; cause unknown.
+- **Render account:** `Hybrid-agent` (free, Oregon, auto-deploy from `main`). It needs
+  `dockerfilePath: ./deploy/render/Dockerfile`, the branch and the environment of `render.yaml`. The API key in
+  `.env.deploy` may change services but not create databases. Leave the other three services alone.
+- **Waiting on the owner:** `E2B_API_KEY`, `NEON_DATABASE_URL`, `SITE_ADMIN_EMAIL`, `SITE_ADMIN_PASSWORD` in `.env.deploy`.
+- **Next:** build the E2B image, check it for real, push `render-deploy`, configure `Hybrid-agent`, deploy, check live.

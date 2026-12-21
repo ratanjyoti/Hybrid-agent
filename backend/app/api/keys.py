@@ -8,7 +8,7 @@ from typing import Literal
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
-from app.api.deps import DB, CurrentUser
+from app.api.deps import DB, AdminUser
 from app.core import keystore
 from app.core.errors import bad_request
 
@@ -81,13 +81,13 @@ def _check_name(name: str) -> str:
 
 
 @router.get("", response_model=ProviderKeysOut)
-async def list_keys(db: DB, user: CurrentUser) -> ProviderKeysOut:
+async def list_keys(db: DB, user: AdminUser) -> ProviderKeysOut:
     del user
     return await _list(db)
 
 
 @router.put("/{name}", response_model=ProviderKeysOut)
-async def save_key(name: str, body: ProviderKeyIn, db: DB, user: CurrentUser) -> ProviderKeysOut:
+async def save_key(name: str, body: ProviderKeyIn, db: DB, user: AdminUser) -> ProviderKeysOut:
     del user
     value = body.value.strip()
     if len(value) < 8 or any(ch.isspace() for ch in value):
@@ -97,7 +97,7 @@ async def save_key(name: str, body: ProviderKeyIn, db: DB, user: CurrentUser) ->
 
 
 @router.delete("/{name}", response_model=ProviderKeysOut)
-async def remove_key(name: str, db: DB, user: CurrentUser) -> ProviderKeysOut:
+async def remove_key(name: str, db: DB, user: AdminUser) -> ProviderKeysOut:
     del user
     await keystore.remove_key(db, _check_name(name))
     return await _list(db)

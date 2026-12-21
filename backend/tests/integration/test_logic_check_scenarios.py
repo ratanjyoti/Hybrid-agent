@@ -13,7 +13,6 @@ from typing import Any
 import pytest
 
 from app.db.models import LlmCall, Run, Verification
-from app.sandbox.manager import session_container_name
 from app.sandbox.workspace import worktree_path
 from tests.integration.test_m7_scenarios import _calc, _db_rows, _git_log, _task
 from tests.integration.test_session_flow import (  # noqa: F401 - `stack` is a fixture
@@ -21,6 +20,7 @@ from tests.integration.test_session_flow import (  # noqa: F401 - `stack` is a f
     _session_status,
     create_session,
     events_of,
+    project_of,
     stack,
     wait_db,
 )
@@ -38,7 +38,7 @@ async def _kinds(task_id: str) -> list[str]:
 
 
 async def _files(stack: Stack, sid: str) -> list[str]:
-    container = await stack.manager.get_container(session_container_name(sid))
+    container = await stack.manager.ensure_session_container(await project_of(sid), sid)
     assert container is not None
     res = await stack.manager.exec(
         container, ["sh", "-c", "git ls-files; git status --porcelain"], workdir=worktree_path(sid)

@@ -14,10 +14,10 @@ from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import DB, CurrentUser
+from app.api.deps import DB, AdminUser, CurrentUser
 from app.core.settings import get_settings
-from app.db.models import Setting
-from app.llm.budget import budget_statuses, month_start
+from app.db.models import Setting, User
+from app.llm.budget import budget_statuses, month_start, user_month
 
 router = APIRouter(prefix="/settings", tags=["settings"])
 
@@ -95,10 +95,13 @@ async def _schema_revision(db: AsyncSession) -> str | None:
         return None
 
 
-async def settings_out(db: AsyncSession, version: str) -> AppSettingsOut:
+async def settings_out(db: AsyncSession, version: str, user: User) -> AppSettingsOut:
     s = get_settings()
     now = datetime.now(UTC)
-    month = next(b for b in await budget_statuses(db, settings=s, now=now) if b.name == "month")
+    if user.is_admin:
+        month = next(b for b in await budget_statuses(db, settings=s, now=now) if b.name == "month")
+    else:  # their own limit and spending; the installation's is not theirs to see (ADR 0047)
+        month = await user_month(db, user.id, s, now)
     return AppSettingsOut(
         session_defaults=await load_session_defaults(db),
         sandbox=SandboxOut(
@@ -111,7 +114,7 @@ async def settings_out(db: AsyncSession, version: str) -> AppSettingsOut:
         budgets=BudgetsOut(
             task_usd=s.TASK_BUDGET_USD,
             session_usd=s.SESSION_BUDGET_USD,
-            month_usd=s.MONTHLY_BUDGET_USD,
+            month_usd=month.limit_usd,
             month_spent_usd=month.spent_usd,
             month_start=month_start(now),
         ),
@@ -126,16 +129,14 @@ async def settings_out(db: AsyncSession, version: str) -> AppSettingsOut:
 
 @router.get("", response_model=AppSettingsOut)
 async def get_app_settings(request: Request, db: DB, user: CurrentUser) -> AppSettingsOut:
-    del user
-    return await settings_out(db, request.app.version)
+    return await settings_out(db, request.app.version, user)
 
 
 @router.put("/session-defaults", response_model=AppSettingsOut)
 async def put_session_defaults(
-    body: SessionDefaultsIn, request: Request, db: DB, user: CurrentUser
+    body: SessionDefaultsIn, request: Request, db: DB, user: AdminUser
 ) -> AppSettingsOut:
     """Applies to sessions made from now on; an existing session keeps its own value (PATCH /sessions/{id})."""
-    del user
     await save_session_defaults(db, SessionDefaults(**body.model_dump()))
     await db.commit()
-    return await settings_out(db, request.app.version)
+    return await settings_out(db, request.app.version, user)

@@ -6,7 +6,6 @@ Run in the worker service: `docker compose run --rm worker pytest tests/integrat
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 from collections.abc import AsyncIterator
 from typing import Any
@@ -19,6 +18,7 @@ from app.db.models import Session as SessionRow
 from app.db.session import get_sessionmaker
 from app.sandbox.manager import session_container_name, volume_name
 from tests.integration.test_session_flow import Stack, _session_status, events_of, wait_db
+from tests.support.docker_e2b import session_volumes
 
 pytestmark = [pytest.mark.integration, pytest.mark.docker]
 
@@ -61,14 +61,6 @@ async def session_row(sid: str) -> SessionRow:
         return row
 
 
-async def mounted_volumes(stack: Stack, sid: str) -> list[str]:
-    def _mounts() -> list[str]:
-        c = stack.manager.client.containers.get(session_container_name(sid))
-        return [str(m.get("Name")) for m in c.attrs.get("Mounts", []) if m.get("Type") == "volume"]
-
-    return await asyncio.to_thread(_mounts)
-
-
 async def intake_runs(sid: str) -> int:
     async with get_sessionmaker()() as db:
         return len(
@@ -99,7 +91,7 @@ async def test_a_build_request_with_no_project_starts_a_new_project(stack: Stack
     assert moved[0]["project_name"] == "Ludo Game"
     # The plan is made in the new project: its sandbox mounts the new project's volume, not the chat one.
     assert payloads(events, "plan.proposed") and not payloads(events, "error")
-    assert await mounted_volumes(stack, sid) == [volume_name(row.project_id)]
+    assert await session_volumes(stack.manager, sid) == [volume_name(row.project_id)]
     assert await intake_runs(sid) == 1  # one triage: the build reuses it
 
     listed = [p["name"] for p in (await stack.http.get("/api/v1/projects")).json()["items"]]
@@ -139,7 +131,9 @@ async def test_ask_mode_with_no_project_only_answers(stack: Stack, chat: str) ->
 async def test_a_follow_up_build_request_moves_a_chat_into_a_new_project(stack: Stack, chat: str) -> None:
     sid = await start(stack, chat, "[fake:fresh_question] what are the rules of ludo?", "build")
     await wait_db(lambda: _session_status(sid, "idle"), timeout=120)
-    assert await mounted_volumes(stack, sid) == [volume_name(chat)]  # the chat turn made a sandbox there
+    assert await session_volumes(stack.manager, sid) == [
+        volume_name(chat)
+    ]  # the chat turn made a sandbox there
 
     r = await stack.http.post(
         f"/api/v1/sessions/{sid}/messages", json={"text": "[fake:fresh_ludo] now build it", "mode": "build"}
@@ -153,7 +147,7 @@ async def test_a_follow_up_build_request_moves_a_chat_into_a_new_project(stack: 
         project = await db.get(Project, row.project_id)
         assert project is not None and project.name == "Ludo Game"
     # The old sandbox on the chat volume was replaced by one on the new project's volume.
-    assert await mounted_volumes(stack, sid) == [volume_name(row.project_id)]
+    assert await session_volumes(stack.manager, sid) == [volume_name(row.project_id)]
     assert row.worktree_path and row.base_commit
     events = await events_of(sid)
     assert len(payloads(events, "session.project")) == 1 and payloads(events, "plan.proposed")

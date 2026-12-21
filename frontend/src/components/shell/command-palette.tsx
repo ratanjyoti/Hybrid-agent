@@ -25,7 +25,7 @@ import {
   CommandList,
   CommandShortcut,
 } from "@/components/ui/command";
-import { useRecentSessions } from "@/lib/api/hooks";
+import { useIsAdmin, useRecentSessions } from "@/lib/api/hooks";
 import { useUi } from "@/lib/store/ui";
 import { applyTheme, readThemePreference, resolveDark } from "@/lib/theme";
 
@@ -33,11 +33,11 @@ import { applyTheme, readThemePreference, resolveDark } from "@/lib/theme";
 export const RUN_TESTS_EVENT = "ca:run-tests";
 
 /** The sidebar's pages, so "usage" or "models" finds the page and not a session that happens to match. */
-const PAGES: { href: string; label: string; icon: LucideIcon }[] = [
+const PAGES: { href: string; label: string; icon: LucideIcon; admin?: boolean }[] = [
   { href: "/projects", label: "Projects", icon: FolderGit2 },
   { href: "/usage", label: "Usage", icon: BarChart3 },
   { href: "/models", label: "Models", icon: Boxes },
-  { href: "/evals", label: "Evals", icon: FlaskConical },
+  { href: "/evals", label: "Evals", icon: FlaskConical, admin: true },
   { href: "/settings", label: "Settings", icon: Settings },
 ];
 
@@ -50,6 +50,7 @@ export function CommandPalette() {
   const params = useParams<{ sessionId?: string }>();
   const inSession = Boolean(params?.sessionId);
   const recent = useRecentSessions(20);
+  const isAdmin = useIsAdmin();
 
   const run = (fn: () => void) => {
     setOpen(false);
@@ -103,7 +104,7 @@ export function CommandPalette() {
             </CommandItem>
           </CommandGroup>
           <CommandGroup heading="Go to">
-            {PAGES.map(({ href, label, icon: Icon }) => (
+            {PAGES.filter((p) => isAdmin || !p.admin).map(({ href, label, icon: Icon }) => (
               <CommandItem key={href} value={`Go to ${label}`} onSelect={() => run(() => router.push(href))}>
                 <Icon aria-hidden /> {label}
               </CommandItem>

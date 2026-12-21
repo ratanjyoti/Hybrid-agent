@@ -20,6 +20,7 @@ import json
 import random
 import re
 import secrets
+import sys
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field, replace
@@ -29,6 +30,8 @@ from typing import Any, Protocol
 
 from app.core.logging import get_logger, redact_text
 from app.core.settings import get_settings
+from app.llm import direct
+from app.llm.direct import DirectError
 from app.llm.fake import FakeModel
 from app.llm.pricing import Costs, costs_for
 from app.llm.ratelimit import TokenBucket
@@ -52,6 +55,8 @@ REQUEST_TIMEOUT_S = 600
 FIRST_CHUNK_TIMEOUT_S = 180.0
 # Once a stream has started, a gap this long between chunks is a stalled stream: give up and retry or move on.
 STREAM_IDLE_TIMEOUT_S = 120.0
+# The same two limits for the free models of ADR 0048: they answer in seconds, or not at all.
+DIRECT_IDLE_TIMEOUT_S = 60.0
 OPENAI_SDK_PROVIDERS = frozenset(
     {"openai", "nvidia_nim", "deepinfra", "lm_studio"}
 )  # LiteLLM calls these through the OpenAI SDK
@@ -122,7 +127,7 @@ class LlmError(Exception):
 
 class HealthStore(Protocol):
     async def load(self) -> dict[str, HealthState]: ...
-    async def unhealthy(self, endpoint_id: str, error: str) -> None: ...
+    async def unhealthy(self, endpoint_id: str, error: str, minutes: int = 5) -> None: ...
     async def ok(self, endpoint_id: str, latency_ms: int) -> None: ...
 
 
@@ -136,10 +141,10 @@ class MemoryHealthStore:
     async def load(self) -> dict[str, HealthState]:
         return dict(self.states)
 
-    async def unhealthy(self, endpoint_id: str, error: str) -> None:
+    async def unhealthy(self, endpoint_id: str, error: str, minutes: int = 5) -> None:
         from datetime import timedelta
 
-        self.states[endpoint_id] = HealthState("unhealthy", datetime.now(UTC) + timedelta(minutes=5))
+        self.states[endpoint_id] = HealthState("unhealthy", datetime.now(UTC) + timedelta(minutes=minutes))
         self.errors[endpoint_id] = error
 
     async def ok(self, endpoint_id: str, latency_ms: int) -> None:
@@ -154,7 +159,7 @@ class DbHealthStore:
         async with get_sessionmaker()() as db:
             return await load_health(db)
 
-    async def unhealthy(self, endpoint_id: str, error: str) -> None:
+    async def unhealthy(self, endpoint_id: str, error: str, minutes: int = 5) -> None:
         from app.db.session import get_sessionmaker
         from app.registry.health import mark_unhealthy
 
@@ -164,7 +169,7 @@ class DbHealthStore:
                 db,
                 endpoint_id,
                 f"Out of credits: {error}" if quota else error,
-                minutes=QUOTA_UNHEALTHY_MINUTES if quota else 5,
+                minutes=QUOTA_UNHEALTHY_MINUTES if quota else minutes,
             )
 
     async def ok(self, endpoint_id: str, latency_ms: int) -> None:
@@ -206,6 +211,8 @@ QUOTA_UNHEALTHY_MINUTES = 60  # an account without credits stays out of routing 
 
 def is_out_of_credits(error: str) -> bool:
     text = error.lower()
+    if "perminute" in text:  # Google says "exceeded your current quota" for its requests per minute too
+        return False
     return any(marker in text for marker in QUOTA_MARKERS)
 
 
@@ -217,17 +224,21 @@ KEY_REST_LONG_S = 3600.0  # 401/403 or no credits: waiting minutes does not help
 RATE_LIMIT_WAIT_S = 60.0
 
 
+def _litellm_error(exc: BaseException, *names: str) -> bool:
+    """Is it one of these LiteLLM errors? LiteLLM is not loaded just to ask: without it there are none."""
+    errors = sys.modules.get("litellm.exceptions")
+    return errors is not None and isinstance(exc, tuple(getattr(errors, n) for n in names))
+
+
 def key_rest_s(root: BaseException, error: str) -> float | None:
     """How long the key rests after this error; None when the error is not about the key (a 5xx or a timeout is
     the model's or the host's, and another key of the same host would not help)."""
-    from litellm import exceptions as litellm
-
     status = getattr(root, "status_code", None)
     if is_out_of_credits(error) or status == 402:
         return KEY_REST_LONG_S
-    if isinstance(root, litellm.AuthenticationError | litellm.PermissionDeniedError) or status in (401, 403):
+    if _litellm_error(root, "AuthenticationError", "PermissionDeniedError") or status in (401, 403):
         return KEY_REST_LONG_S
-    if isinstance(root, litellm.RateLimitError) or status == 429:
+    if _litellm_error(root, "RateLimitError") or status == 429:
         return KEY_REST_S
     return None
 
@@ -309,25 +320,21 @@ def _error_text(exc: BaseException) -> str:
 
 def classify_error(exc: BaseException) -> str:
     """retry | endpoint | context | bad_request"""
-    from litellm import exceptions as litellm
-
     exc = root_error(exc)
-    if isinstance(exc, litellm.ContextWindowExceededError):
+    if _litellm_error(exc, "ContextWindowExceededError"):
         return "context"
     status = getattr(exc, "status_code", None)
     if is_out_of_credits(str(exc)) or status == 402:
         # Out of credits (402 Payment Required, LiteLLM's APIError): waiting does not help, and the request itself is
         # fine, so move to the next key, endpoint or model.
         return "endpoint"
-    if isinstance(
-        exc, litellm.RateLimitError | litellm.InternalServerError | litellm.ServiceUnavailableError
-    ):
+    if _litellm_error(exc, "RateLimitError", "InternalServerError", "ServiceUnavailableError"):
         return "retry"
-    if isinstance(exc, litellm.Timeout | litellm.APIConnectionError):
+    if _litellm_error(exc, "Timeout", "APIConnectionError"):
         return "retry"
-    if isinstance(exc, litellm.AuthenticationError | litellm.PermissionDeniedError | litellm.NotFoundError):
+    if _litellm_error(exc, "AuthenticationError", "PermissionDeniedError", "NotFoundError"):
         return "endpoint"
-    if isinstance(exc, litellm.BadRequestError):
+    if _litellm_error(exc, "BadRequestError") or (isinstance(exc, DirectError) and status == 400):
         text = _error_text(exc)
         if HOST_DOWN.search(text):
             return "endpoint"
@@ -382,9 +389,7 @@ async def iter_with_idle_limit(
 
 
 def is_timeout(exc: BaseException) -> bool:
-    from litellm import exceptions as litellm
-
-    return isinstance(exc, TimeoutError | litellm.Timeout)
+    return isinstance(exc, TimeoutError) or _litellm_error(exc, "Timeout")
 
 
 # No server answered at all. With LiteLLM 1.112, a stopped LM Studio gives InternalServerError (500) "Lm_studioException
@@ -397,15 +402,15 @@ CONNECTION_FAILED = re.compile(
 
 def is_connection_error(exc: BaseException) -> bool:
     """The host could not be reached (connection refused, no server listening), as opposed to a slow or busy one."""
-    from litellm import exceptions as litellm
-
     seen: set[int] = set()
     e: BaseException | None = exc
     while e is not None and id(e) not in seen:
         seen.add(id(e))
         if is_timeout(e):
             return False
-        if isinstance(e, litellm.APIConnectionError | ConnectionError) or CONNECTION_FAILED.search(str(e)):
+        if isinstance(e, ConnectionError) or _litellm_error(e, "APIConnectionError"):
+            return True
+        if CONNECTION_FAILED.search(str(e)):
             return True
         inner = getattr(e, "original_exception", None)
         e = inner if isinstance(inner, BaseException) else (e.__cause__ or e.__context__)
@@ -413,8 +418,8 @@ def is_connection_error(exc: BaseException) -> bool:
 
 
 def backoff_s(attempt: int, rng: random.Random | None = None) -> float:
-    """1, 2, 4, 8, 16 s with +/-25 % jitter."""
-    base = float(2**attempt)
+    """1, 2, 4, 8, then 16 s each time, with +/-25 % jitter."""
+    base = float(2 ** min(attempt, 4))
     r = (rng or random).uniform(-0.25, 0.25)
     return base * (1 + r)
 
@@ -551,10 +556,9 @@ class ModelClient:
                     retryable=True,
                     details={"skipped": exc.skipped},
                 ) from exc
+            code, message = self.registry.none_left(req.role, req.profile)
             raise LlmError(
-                "no_model_available",
-                f"No model is available for the {req.role} role. Add an API key in .env (see the Models page).",
-                details={"skipped": exc.skipped},
+                code, message, retryable=code == "models_busy", details={"skipped": exc.skipped}
             ) from exc
 
     async def complete(
@@ -653,7 +657,8 @@ class ModelClient:
                         await self.sleep(wait_rl)
                         attempt += 1
                         continue
-                    if kind == "endpoint" or attempt >= self.max_retries:
+                    tries = self.max_retries if ep.max_retries is None else ep.max_retries
+                    if kind == "endpoint" or attempt >= tries:
                         break
                     wait = backoff_s(attempt, self.rng)
                     if on_retry is not None:
@@ -673,7 +678,7 @@ class ModelClient:
                     await self._to_cache(cache_key_, result)
                 return result
             failed.append((ep.id, last_error))
-            await self.health.unhealthy(ep.id, last_error)
+            await self.health.unhealthy(ep.id, last_error, ep.rest_minutes)
             health[ep.id] = HealthState("unhealthy", None)  # skip it for the rest of this request too
 
     # ------------------------------------------------------------ response cache (ADR 0010)
@@ -795,6 +800,8 @@ class ModelClient:
     ) -> LlmResult:
         if sel.endpoint.is_fake:
             return await self._call_fake(sel, req, on_delta)
+        if sel.endpoint.client == "direct":
+            return await self._call_direct(sel, req, on_delta, key_env)
         return await self._call_live(sel, req, on_delta, key_env)
 
     def _result(
@@ -922,6 +929,47 @@ class ModelClient:
         if ep.params:
             kwargs.update(ep.params)
         return kwargs
+
+    async def _call_direct(
+        self, sel: Selection, req: LlmRequest, on_delta: OnDelta | None, key_env: str | None = None
+    ) -> LlmResult:
+        """Without LiteLLM (ADR 0048)."""
+        ep = sel.endpoint
+        kwargs = self.request_kwargs(sel, req, key_env)
+        extra = kwargs.pop("extra_body", None) or {}
+        for name in ("timeout", "num_retries", "max_retries", "allowed_openai_params", "api_base"):
+            kwargs.pop(name, None)
+        started = time.monotonic()
+        ttft: float | None = None
+
+        async def on_text(piece: str) -> None:
+            nonlocal ttft
+            ttft = ttft or time.monotonic()
+            if on_delta is not None:
+                await on_delta(piece)
+
+        key = kwargs.pop("api_key", "")
+        body = {**kwargs, **extra, "model": ep.litellm_model.split("/", 1)[1]}
+        try:
+            reply = await direct.chat(
+                base=str(ep.api_base), key=key, body=body, idle_s=DIRECT_IDLE_TIMEOUT_S, on_text=on_text
+            )
+        except direct.NothingReceived as exc:
+            raise StalledEndpoint(str(exc)) from exc
+        assistant: dict[str, Any] = {"role": "assistant", "content": reply.text or None}
+        if reply.tool_calls:
+            assistant["tool_calls"] = reply.tool_calls
+        return self._result(
+            sel,
+            req,
+            text=reply.text,
+            calls=parse_tool_calls(reply.tool_calls),
+            assistant=assistant,
+            finish=reply.finish,
+            usage=normalize_usage(reply.usage, prompt_includes_cache=ep.prompt_includes_cache),
+            started=started,
+            ttft=ttft,
+        )
 
     async def _call_live(
         self, sel: Selection, req: LlmRequest, on_delta: OnDelta | None, key_env: str | None = None

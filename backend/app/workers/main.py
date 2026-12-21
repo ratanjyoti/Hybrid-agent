@@ -29,7 +29,6 @@ from app.workers.handlers import HANDLERS, JobCancelled
 
 log = get_logger(__name__)
 
-POLL_S = 0.5
 JANITOR_EVERY_S = 30.0
 
 Handler = Callable[[ClaimedJob], Awaitable[None]]
@@ -122,7 +121,7 @@ async def _slot(worker_id: str, stop: asyncio.Event, *, short: bool = False) -> 
             job = None
         if job is None:
             with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(stop.wait(), timeout=POLL_S)
+                await asyncio.wait_for(stop.wait(), timeout=get_settings().WORKER_POLL_S)
             continue
         log.info("job.start", job_id=job.id, kind=job.kind, attempt=job.attempts, lane=lane)
         try:
@@ -132,7 +131,7 @@ async def _slot(worker_id: str, stop: asyncio.Event, *, short: bool = False) -> 
             # again while the liveness check stays green. The janitor sees the job's missing heartbeat.
             log.exception("job.record_failed", job_id=job.id, error_type=type(exc).__name__)
             with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(stop.wait(), timeout=POLL_S)
+                await asyncio.wait_for(stop.wait(), timeout=get_settings().WORKER_POLL_S)
             continue
         log.info("job.end", job_id=job.id, kind=job.kind, status=status, lane=lane)
 
@@ -213,13 +212,52 @@ async def _idle_sandboxes(stop: asyncio.Event) -> None:
             log.warning("sandbox.idle_stop_failed", error_type=type(exc).__name__)
 
 
+async def _presence(stop: asyncio.Event) -> None:
+    """Tell the API that a worker is running (ADR 0047)."""
+    from app.core import presence
+    from app.core.redis import get_redis
+
+    while not stop.is_set():
+        try:
+            await presence.beat(get_redis())
+        except Exception as exc:
+            log.warning("worker.presence_failed", error_type=type(exc).__name__)
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(stop.wait(), timeout=presence.BEAT_EVERY_S)
+
+
+GUARD_EVERY_S = 10.0
+
+
+async def _disk_guard(stop: asyncio.Event) -> None:
+    """Stop sandboxes that use too much disk (ADR 0047)."""
+    from app.sandbox.manager import get_manager
+
+    while not stop.is_set():
+        try:
+            stopped = await get_manager().enforce_disk()
+            if stopped:
+                log.warning("sandbox.disk_guard_stopped", containers=stopped)
+        except Exception as exc:
+            log.warning("sandbox.disk_guard_failed", error_type=type(exc).__name__)
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(stop.wait(), timeout=GUARD_EVERY_S)
+
+
 async def main() -> None:
     settings = get_settings()
     configure_logging(settings.LOG_LEVEL)
+    settings.validate_worker()
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
+    await run_worker(stop)
+
+
+async def run_worker(stop: asyncio.Event) -> None:
+    """The worker until `stop` is set: in a process of its own, or inside the API (WORKER_IN_API, ADR 0048)."""
+    settings = get_settings()
     worker_id = f"{socket.gethostname()}:{os.getpid()}"
     from app.workers.startup import on_worker_start
 
@@ -244,6 +282,9 @@ async def main() -> None:
     tasks.append(asyncio.create_task(_liveness(stop)))
     tasks.append(asyncio.create_task(_idle_sandboxes(stop)))
     tasks.append(asyncio.create_task(_rpc(stop)))
+    tasks.append(asyncio.create_task(_presence(stop)))
+    if settings.HOST_MIN_FREE_GB or settings.SANDBOX_MAX_PROJECT_MB:
+        tasks.append(asyncio.create_task(_disk_guard(stop)))
     await stop.wait()
     log.info("worker.stopping")
     for t in tasks:

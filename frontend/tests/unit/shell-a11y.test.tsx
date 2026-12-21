@@ -19,7 +19,11 @@ vi.mock("next/navigation", () => ({ usePathname: () => "/projects" }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock("@/components/shell/session-list", () => ({ SessionList: () => null }));
 vi.mock("@/components/shell/command-palette", () => ({ CommandPalette: () => null }));
+let isAdmin = true;
+let workerOnline: boolean | undefined = true;
 vi.mock("@/lib/api/hooks", () => ({
+  useIsAdmin: () => isAdmin,
+  useServiceStatus: () => ({ data: workerOnline === undefined ? undefined : { signup_enabled: true, worker_online: workerOnline } }),
   useMe: () => ({ data: { email: "admin@example.com", auth_mode: "password" } }),
   useLogout: () => ({ mutate: vi.fn() }),
   useProviderKeys: () => ({
@@ -38,6 +42,8 @@ vi.mock("@/lib/api/hooks", () => ({
 let railWidth = false;
 beforeEach(() => {
   railWidth = false;
+  isAdmin = true;
+  workerOnline = true;
   useUi.setState({ sidebarCollapsed: false });
   window.matchMedia = vi.fn().mockImplementation((query: string) => ({
     matches: query === RAIL_QUERY ? railWidth : false,
@@ -113,5 +119,29 @@ describe("Sidebar width (QA finding ux-a11y-09)", () => {
     expect(skip.className).toMatch(/focus:px-3/);
     expect(skip.className).toMatch(/focus:py-2/);
     expect(skip.className).not.toMatch(/(^|\s)px-3(\s|$)/);
+  });
+});
+
+describe("Visitor accounts (ADR 0047)", () => {
+  it("Evals is in the sidebar for the admin only", () => {
+    const { unmount } = withTooltips(<Sidebar />);
+    expect(screen.getByRole("link", { name: "Evals" })).toHaveAttribute("href", "/evals");
+    unmount();
+    isAdmin = false;
+    withTooltips(<Sidebar />);
+    expect(screen.queryByRole("link", { name: "Evals" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Projects" })).toBeInTheDocument();
+  });
+
+  it("says when the agent is offline, and nothing while that is unknown", () => {
+    for (const state of [true, undefined]) {
+      workerOnline = state;
+      const { unmount } = withTooltips(<AppShell>page</AppShell>);
+      expect(screen.queryByText(/agent is offline/)).toBeNull();
+      unmount();
+    }
+    workerOnline = false;
+    withTooltips(<AppShell>page</AppShell>);
+    expect(screen.getByRole("status")).toHaveTextContent("The agent is offline right now");
   });
 });

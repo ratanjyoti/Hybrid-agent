@@ -27,6 +27,15 @@
           "default": null,
           "title": "Api Base Env"
         },
+        "client": {
+          "default": "litellm",
+          "enum": [
+            "litellm",
+            "direct"
+          ],
+          "title": "Client",
+          "type": "string"
+        },
         "data_training": {
           "anyOf": [
             {
@@ -78,6 +87,20 @@
             }
           ],
           "default": null
+        },
+        "max_retries": {
+          "anyOf": [
+            {
+              "maximum": 10,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Retries"
         },
         "no_thinking_params": {
           "anyOf": [
@@ -140,6 +163,13 @@
             }
           ],
           "default": null
+        },
+        "rest_minutes": {
+          "default": 5,
+          "maximum": 60,
+          "minimum": 1,
+          "title": "Rest Minutes",
+          "type": "integer"
         },
         "rpm": {
           "default": 60,

@@ -11,7 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { ApiError, errorMessage } from "@/lib/api/client";
-import { useMe, type Mode, type Policy } from "@/lib/api/hooks";
+import { useIsAdmin, useMe, type Mode, type Policy } from "@/lib/api/hooks";
 import { plural, usd } from "@/lib/format";
 import { useUi } from "@/lib/store/ui";
 import { applyTheme, readThemePreference, type ThemePreference } from "@/lib/theme";
@@ -130,7 +130,7 @@ function AutoApprove({ app }: { app: ReturnType<typeof useAppSettings> }) {
   );
 }
 
-function BudgetFacts({ b }: { b: AppSettings["budgets"] }) {
+function BudgetFacts({ b, admin }: { b: AppSettings["budgets"]; admin: boolean }) {
   const spent = Number(b.month_spent_usd);
   const limit = Number(b.month_usd);
   const share = limit > 0 ? Math.min(spent / limit, 1) : 1;
@@ -160,9 +160,14 @@ function BudgetFacts({ b }: { b: AppSettings["budgets"] }) {
         ]}
       />
       <Hint>
-        When a budget is used up, the agent stops before its next model call and says which one. Set them in <Env>.env</Env> on
-        the server (<Env>MONTHLY_BUDGET_USD</Env>, <Env>SESSION_BUDGET_USD</Env>, <Env>TASK_BUDGET_USD</Env>), then restart
-        it. The{" "}
+        When a budget is used up, the agent stops before its next model call and says which one.{" "}
+        {admin && (
+          <>
+            Set them in <Env>.env</Env> on the server (<Env>MONTHLY_BUDGET_USD</Env>, <Env>SESSION_BUDGET_USD</Env>,{" "}
+            <Env>TASK_BUDGET_USD</Env>), then restart it.{" "}
+          </>
+        )}
+        The{" "}
         <Link href="/usage" className={linkClass}>
           Usage
         </Link>{" "}
@@ -172,7 +177,7 @@ function BudgetFacts({ b }: { b: AppSettings["budgets"] }) {
   );
 }
 
-function SandboxFacts({ s }: { s: AppSettings["sandbox"] }) {
+function SandboxFacts({ s, admin }: { s: AppSettings["sandbox"]; admin: boolean }) {
   return (
     <>
       <Facts
@@ -186,9 +191,14 @@ function SandboxFacts({ s }: { s: AppSettings["sandbox"] }) {
       />
       <Hint>
         Each session runs in its own container with these limits. A sandbox left idle this long is stopped and starts again
-        on the next command. A project can turn the network off on its settings page. Set in <Env>.env</Env> on the server
-        (<Env>SANDBOX_CPUS</Env>, <Env>SANDBOX_MEMORY</Env>, <Env>SANDBOX_NETWORK</Env>, <Env>SANDBOX_IDLE_MINUTES</Env>),
-        then restart it.
+        on the next command. A project can turn the network off on its settings page.
+        {admin && (
+          <>
+            {" "}
+            Set in <Env>.env</Env> on the server (<Env>SANDBOX_CPUS</Env>, <Env>SANDBOX_MEMORY</Env>,{" "}
+            <Env>SANDBOX_NETWORK</Env>, <Env>SANDBOX_IDLE_MINUTES</Env>), then restart it.
+          </>
+        )}
       </Hint>
     </>
   );
@@ -210,6 +220,7 @@ function AboutFacts({ a }: { a: AppSettings["about"] }) {
  * on the server. Sandbox limits and budgets come from .env and are shown read-only. */
 export function SettingsPage() {
   const me = useMe();
+  const isAdmin = useIsAdmin();
   const app = useAppSettings();
   const { mode, policy, setMode, setPolicy } = useUi();
   const [theme, setTheme] = useState<ThemePreference>("system");
@@ -271,50 +282,58 @@ export function SettingsPage() {
               </SelectContent>
             </Select>
           </Row>
-          <AutoApprove app={app} />
+          {isAdmin && <AutoApprove app={app} />}
           <Hint>
-            Theme, mode and policy are kept in this browser. Model routing is set on the{" "}
-            <Link href="/models" className={linkClass}>
-              Models
-            </Link>{" "}
-            page.
+            Theme, mode and policy are kept in this browser.
+            {isAdmin && (
+              <>
+                {" "}
+                Model routing is set on the{" "}
+                <Link href="/models" className={linkClass}>
+                  Models
+                </Link>{" "}
+                page.
+              </>
+            )}
           </Hint>
         </Section>
 
-        <Section id="providers" title="Providers">
-          <p className="flex items-center gap-2 text-body">
-            {me.data?.has_provider_key ? (
-              <>
-                <CheckCircle2 className="size-4 text-success-text" aria-hidden /> At least one model key is configured.
-              </>
-            ) : (
-              <>
-                <CircleDashed className="size-4 text-text-muted" aria-hidden /> No model key is set.
-              </>
-            )}
-          </p>
-          <p className="text-small text-text-muted">
-            Model mode: <strong className="font-medium text-text">{me.data?.llm_mode === "live" ? "Live" : "Demo (scripted, free)"}</strong>
-          </p>
-          <ProviderKeys />
-          <p className="text-small text-text-muted">
-            Keys can also go in <code className="font-mono">.env</code> on the server (then restart it). A key saved here wins over the
-            same key in <code className="font-mono">.env</code>.
-            {me.data?.llm_mode !== "live" && (
-              <>
-                {" "}
-                Keys are used only when <code className="font-mono">LLM_MODE=live</code>.
-              </>
-            )}
-          </p>
-        </Section>
+        {isAdmin && (
+          <Section id="providers" title="Providers">
+            <p className="flex items-center gap-2 text-body">
+              {me.data?.has_provider_key ? (
+                <>
+                  <CheckCircle2 className="size-4 text-success-text" aria-hidden /> At least one model key is configured.
+                </>
+              ) : (
+                <>
+                  <CircleDashed className="size-4 text-text-muted" aria-hidden /> No model key is set.
+                </>
+              )}
+            </p>
+            <p className="text-small text-text-muted">
+              Model mode: <strong className="font-medium text-text">{me.data?.llm_mode === "live" ? "Live" : "Demo (scripted, free)"}</strong>
+            </p>
+            <ProviderKeys />
+            <p className="text-small text-text-muted">
+              Keys can also go in <code className="font-mono">.env</code> on the server (then restart it). A key saved here wins over the
+              same key in <code className="font-mono">.env</code>.
+              {me.data?.llm_mode !== "live" && (
+                <>
+                  {" "}
+                  Keys are used only when <code className="font-mono">LLM_MODE=live</code>.
+                </>
+              )}
+            </p>
+          </Section>
+        )}
 
         <Section id="sandbox" title="Sandbox">
-          <ServerPart app={app}>{(d) => <SandboxFacts s={d.sandbox} />}</ServerPart>
+          <ServerPart app={app}>{(d) => <SandboxFacts s={d.sandbox} admin={isAdmin} />}</ServerPart>
         </Section>
 
         <Section id="budgets" title="Budgets">
-          <ServerPart app={app}>{(d) => <BudgetFacts b={d.budgets} />}</ServerPart>
+          <ServerPart app={app}>{(d) => <BudgetFacts b={d.budgets} admin={isAdmin} />}</ServerPart>
         </Section>
 
         <Section id="about" title="About">
@@ -326,8 +345,14 @@ export function SettingsPage() {
             <a href="/api/v1/docs" target="_blank" rel="noreferrer" className={linkClass}>
               API reference
             </a>{" "}
-            (opens in a new tab). In the project folder: <Env>README.md</Env> (setup and running), <Env>docs/adr/</Env>{" "}
-            (design decisions) and <Env>docs/progress.md</Env> (what is done and what is open).
+            (opens in a new tab).
+            {isAdmin && (
+              <>
+                {" "}
+                In the project folder: <Env>README.md</Env> (setup and running), <Env>docs/adr/</Env> (design decisions) and{" "}
+                <Env>docs/progress.md</Env> (what is done and what is open).
+              </>
+            )}
           </Hint>
         </Section>
       </div>

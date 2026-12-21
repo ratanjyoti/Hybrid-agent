@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from decimal import Decimal
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import LlmCall
+from app.db.models import LlmCall, Project
 from app.llm.client import LlmResult
 
 
@@ -23,6 +24,10 @@ async def record_call(
         run_id=run_id,
         session_id=session_id,
         project_id=project_id,
+        # Whose monthly limit it counts against (ADR 0047), looked up in the same INSERT.
+        user_id=select(Project.owner_id).where(Project.id == project_id).scalar_subquery()
+        if project_id
+        else None,
         role=result.role,
         tier=result.tier,
         model_id=result.model_key,

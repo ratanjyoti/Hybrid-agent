@@ -17,13 +17,13 @@ from sqlalchemy import select
 
 from app.core.settings import get_settings
 from app.db.models import Approval, Escalation, Job, Plan, RoutingDecision, Run, Task, Verification
-from app.sandbox.manager import session_container_name
 from app.sandbox.workspace import worktree_path
 from tests.integration.test_session_flow import (  # noqa: F401 - `stack` is a fixture
     Stack,
     _session_status,
     create_session,
     events_of,
+    project_of,
     stack,
     wait_db,
 )
@@ -48,14 +48,14 @@ async def _task(sid: str) -> Task:
 
 
 async def _calc(stack: Stack, sid: str) -> str:
-    container = await stack.manager.get_container(session_container_name(sid))
+    container = await stack.manager.ensure_session_container(await project_of(sid), sid)
     assert container is not None
     res = await stack.manager.exec(container, ["cat", "calc.py"], workdir=worktree_path(sid))
     return res.stdout
 
 
 async def _git_log(stack: Stack, sid: str) -> list[str]:
-    container = await stack.manager.get_container(session_container_name(sid))
+    container = await stack.manager.ensure_session_container(await project_of(sid), sid)
     assert container is not None
     res = await stack.manager.exec(container, ["git", "log", "--format=%s"], workdir=worktree_path(sid))
     return res.stdout.splitlines()

@@ -56,6 +56,10 @@ class User(Base):
     id: Mapped[str] = _id()
     email: Mapped[str] = mapped_column(String(320), unique=True, nullable=False)
     password_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    # The one account from ADMIN_EMAIL. Everyone else signed up and has limits (ADR 0047).
+    is_admin: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
     created_at: Mapped[datetime] = _created()
 
 
@@ -210,6 +214,8 @@ class LlmCall(Base):
     run_id: Mapped[str | None] = _fk_keep("runs.id")
     session_id: Mapped[str | None] = _fk_keep("sessions.id")
     project_id: Mapped[str | None] = mapped_column(String(26))
+    # Who spent it (ADR 0047). Kept on the call itself, so deleting a session or project does not reset a user's limit.
+    user_id: Mapped[str | None] = _fk_keep("users.id")
     role: Mapped[str] = mapped_column(String(32), nullable=False, default="")
     tier: Mapped[str] = mapped_column(String(16), nullable=False, default="")
     model_id: Mapped[str] = mapped_column(String(100), nullable=False)
@@ -232,6 +238,7 @@ class LlmCall(Base):
         Index("ix_llm_calls_created", "created_at"),
         Index("ix_llm_calls_model_created", "model_id", "created_at"),
         Index("ix_llm_calls_session", "session_id"),
+        Index("ix_llm_calls_user_created", "user_id", "created_at"),
     )
 
 

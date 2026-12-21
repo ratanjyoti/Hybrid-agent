@@ -61,6 +61,17 @@ def decode_token(settings: Settings, token: str) -> dict[str, Any] | None:
         return None
 
 
+def create_upload_token(settings: Settings, project_id: str) -> str:
+    """Lets a worker on another machine fetch one uploaded zip (ADR 0047). It has no `sub`, so it signs nobody in."""
+    exp = int((datetime.now(UTC) + timedelta(minutes=5)).timestamp())
+    return jwt.encode({"upload": project_id, "exp": exp}, settings.APP_SECRET_KEY, algorithm=_ALG)
+
+
+def upload_token_valid(settings: Settings, token: str, project_id: str) -> bool:
+    data = decode_token(settings, token)
+    return data is not None and data.get("upload") == project_id
+
+
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 

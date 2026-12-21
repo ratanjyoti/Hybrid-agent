@@ -15,9 +15,10 @@ from typing import Any
 
 import httpx
 import pytest
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, insert, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.ids import new_id
 from app.db.models import LlmCall, Project, Run, User
 from app.db.models import Session as SessionRow
 from app.llm.budget import budget_statuses
@@ -47,8 +48,10 @@ async def _seed(db: AsyncSession, owner_id: str, name: str = "Spend") -> tuple[s
     db.add(run)
     await db.flush()
     for _ in range(2):
-        db.add(
-            LlmCall(
+        # A plain insert names only these columns, so it also works on the old schema (the migration test below).
+        await db.execute(
+            insert(LlmCall.__table__).values(  # type: ignore[arg-type]
+                id=new_id(),
                 run_id=run.id,
                 session_id=session.id,
                 project_id=project.id,
@@ -154,7 +157,8 @@ async def _delete_rules(db: AsyncSession) -> dict[str, str]:
 async def test_the_migration_keeps_existing_rows(db: AsyncSession, admin: User) -> None:
     """Upgrade on a database that already has calls: the rows stay as they were, and only the delete rule changes."""
     keep_rows = {"fk_llm_calls_run_id_runs": "n", "fk_llm_calls_session_id_sessions": "n"}  # n = SET NULL
-    assert await _delete_rules(db) == keep_rows
+    now = {**keep_rows, "fk_llm_calls_user_id_users": "n"}  # added later (ADR 0047)
+    assert await _delete_rules(db) == now
     try:
         await _alembic("downgrade", PREVIOUS)
         assert await _delete_rules(db) == dict.fromkeys(keep_rows, "c")  # c = CASCADE, as before
@@ -163,9 +167,10 @@ async def test_the_migration_keeps_existing_rows(db: AsyncSession, admin: User) 
     finally:
         await _alembic("upgrade", "head")  # never leave the test database on the old schema
 
-    assert await _delete_rules(db) == keep_rows
+    assert await _delete_rules(db) == now
     assert len((await db.execute(select(LlmCall).where(LlmCall.session_id == session_id))).all()) == 2
     await db.execute(delete(SessionRow).where(SessionRow.id == session_id))
     await db.commit()
     rows = list((await db.execute(select(LlmCall))).scalars())
     assert [(r.run_id, r.session_id, r.cost_usd) for r in rows] == [(None, None, Decimal("0.25"))] * 2
+    assert {r.user_id for r in rows} == {admin.id}  # filled in for the calls that were already there

@@ -140,6 +140,8 @@ def test_redaction() -> None:
     assert "nvapi-" not in redact_text("key nvapi-abcdefghijkl123 here")
     assert REDACTED in redact_text("Authorization: Bearer abcdefghijklmnop")
     assert redact_text("sk-ant-api03-abcdefghijklmnop") == REDACTED
+    assert redact_text("AQ.Ab8RN6abcdefghijklmnopqrst") == REDACTED
+    assert redact_text("e2b_0123456789abcdef0123456789abcdef") == REDACTED
     out = redact_processor(None, "info", {"event": "x", "password": "hunter2", "nested": {"token": "abc"}})
     assert out["password"] == REDACTED
     assert out["nested"]["token"] == REDACTED

@@ -1,0 +1,71 @@
+# The worker for the site on Render (ADR 0047), on this computer:
+#   docker compose -f deploy/docker-compose.render-worker.yml up -d --build
+# It takes jobs from Render's database and queue and runs visitors' code in containers here. Nothing on this computer
+# is opened to the internet: the worker only makes outgoing connections. It is separate from the local app (its own
+# project name, containers, uploads and image tag); both can run at the same time.
+# Settings are in .env.render in the project folder (never committed); docs/deploy.md lists them.
+name: coding-agent-render
+
+services:
+  worker:
+    build:
+      context: ../backend
+    image: coding-agent-backend:render
+    command: ["python", "-m", "app.workers.main"]
+    # The worker controls the Docker engine to run sandboxes (plan section 11). It runs as root to use the socket.
+    user: root
+    env_file:
+      - path: ${RENDER_ENV_FILE:-../.env.render}
+        required: true
+    environment:
+      SIGNUP_ENABLED: "true"
+      SANDBOX_PREFIX: ca-render
+      SANDBOX_NETWORK: bridge
+      # Visitors' code reaches only the package registries and git hosts in deploy/egress/allowed-domains.txt.
+      SANDBOX_EGRESS_NETWORK: ca-render-sandboxes
+      SANDBOX_EGRESS_PROXY: http://egress:3128
+      HOST_DISK_PATH: /host-disk
+      EVAL_CACHE_VOLUME: ca-render-evals-cache
+    volumes:
+      - uploads:/data/uploads
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ../evals:/evals:ro
+      # Any folder of the drive that holds Docker's data: its free space is the drive's.
+      - ./egress:/host-disk:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,sys,time; sys.exit(0 if time.time()-os.path.getmtime('/tmp/ca-worker-alive')<60 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 20s
+    depends_on:
+      egress:
+        condition: service_healthy
+    logging: &logs
+      options:
+        max-size: 10m
+        max-file: "3"
+    restart: unless-stopped
+
+  # The sandboxes' only way out. It is on both networks; they are on `sandboxes` alone.
+  egress:
+    build:
+      context: ./egress
+    image: coding-agent-egress:latest
+    networks: [default, sandboxes]
+    mem_limit: 256m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges"]
+    logging: *logs
+    restart: unless-stopped
+
+networks:
+  # internal: no route out. isolated: no address on this computer either, so its ports cannot be reached from inside.
+  sandboxes:
+    name: ca-render-sandboxes
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+
+volumes:
+  uploads:

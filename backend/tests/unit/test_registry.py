@@ -62,6 +62,26 @@ def test_config_files_are_valid() -> None:
     assert routing.rules[-1].id == "R9-default"
 
 
+def test_the_free_sites_models_cost_nothing_and_fill_every_role() -> None:
+    """models.free.yaml (ADR 0048): one Gemini key without billing must be enough for every role and every policy."""
+    free = load_registry_file(CONFIG / "models.free.yaml")
+    for profile in ("hybrid", "frontier_only", "open_only"):
+        settings = Settings(LLM_MODE="live", DEFAULT_PROFILE=profile, CONFIDENTIAL_MODE=False)
+        reg = Registry(file=free, settings=settings, env={"GEMINI_API_KEY": "x"})
+        for role in ROLES:
+            assert reg.select(role).endpoint.key_env == "GEMINI_API_KEY", (profile, role)
+    for key, model in free.models.items():
+        for e in model.endpoints:
+            if not model.fake:
+                assert (e.price.input, e.price.output, e.price.cache_read, e.price.cache_write) == (
+                    0,
+                    0,
+                    0,
+                    0,
+                ), key
+                assert e.data_training is True, key  # confidential mode must not use them
+
+
 def test_json_schema_files_are_current() -> None:
     for name, schema in json_schemas().items():
         on_disk = json.loads((SCHEMA_DIR / name).read_text(encoding="utf-8"))

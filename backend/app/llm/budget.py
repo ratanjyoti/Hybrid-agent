@@ -10,14 +10,16 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.settings import Settings, get_settings
-from app.db.models import LlmCall, Run
+from app.db.models import LlmCall, Project, Run, User
+from app.db.models import Session as SessionRow
 
 
 @dataclass(frozen=True)
 class BudgetStatus:
-    name: str  # run | task | session | month
+    name: str  # run | task | session | user | month
     limit_usd: Decimal
     spent_usd: Decimal
+    visitor: bool = False  # the session belongs to somebody who cannot raise the limits (ADR 0047)
 
     @property
     def reached(self) -> bool:
@@ -27,16 +29,22 @@ class BudgetStatus:
 class BudgetReached(Exception):
     def __init__(self, status: BudgetStatus) -> None:
         self.status = status
+        reached = f"The {status.name} budget of ${status.limit_usd} is reached (spent ${status.spent_usd})."
+        if status.name == "user":
+            reached = f"Your monthly limit of ${status.limit_usd} is used up (spent ${status.spent_usd})."
+        if status.visitor:
+            renews = status.name in {"user", "month"}
+            super().__init__(
+                f"{reached} {'It starts again next month.' if renews else 'Start a new session.'}"
+            )
+            return
         hint = {
             "run": "the routing budget in backend/config/routing.yaml",
             "task": "TASK_BUDGET_USD in .env",
             "session": "SESSION_BUDGET_USD in .env",
             "month": "MONTHLY_BUDGET_USD in .env",
         }[status.name]
-        super().__init__(
-            f"The {status.name} budget of ${status.limit_usd} is reached (spent ${status.spent_usd}). "
-            f"To continue, raise {hint}."
-        )
+        super().__init__(f"{reached} To continue, raise {hint}.")
 
 
 async def _sum(db: AsyncSession, *conds: object) -> Decimal:
@@ -47,6 +55,14 @@ async def _sum(db: AsyncSession, *conds: object) -> Decimal:
 def month_start(now: datetime | None = None) -> datetime:
     t = now or datetime.now(UTC)
     return t.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+
+async def user_month(
+    db: AsyncSession, user_id: str, settings: Settings, now: datetime | None = None
+) -> BudgetStatus:
+    """What an account that signed up has spent of its monthly limit (ADR 0047)."""
+    spent = await _sum(db, LlmCall.user_id == user_id, LlmCall.created_at >= month_start(now))
+    return BudgetStatus("user", settings.USER_MONTHLY_BUDGET_USD, spent, visitor=True)
 
 
 async def budget_statuses(
@@ -61,24 +77,35 @@ async def budget_statuses(
 ) -> list[BudgetStatus]:
     s = settings or get_settings()
     out: list[BudgetStatus] = []
+    visitor: str | None = None  # the session's owner, unless that is the admin
+    if session_id:
+        visitor = (
+            await db.execute(
+                select(User.id)
+                .join(Project, Project.owner_id == User.id)
+                .join(SessionRow, SessionRow.project_id == Project.id)
+                .where(SessionRow.id == session_id, User.is_admin.is_(False))
+            )
+        ).scalar_one_or_none()
+    v = visitor is not None
     if run_id and run_max_usd is not None:
-        out.append(BudgetStatus("run", run_max_usd, await _sum(db, LlmCall.run_id == run_id)))
+        out.append(BudgetStatus("run", run_max_usd, await _sum(db, LlmCall.run_id == run_id), v))
     if task_id:
         spent = await _sum(db, LlmCall.run_id.in_(select(Run.id).where(Run.task_id == task_id)))
-        out.append(BudgetStatus("task", s.TASK_BUDGET_USD, spent))
+        out.append(BudgetStatus("task", s.TASK_BUDGET_USD, spent, v))
     if session_id:
-        out.append(
-            BudgetStatus("session", s.SESSION_BUDGET_USD, await _sum(db, LlmCall.session_id == session_id))
-        )
+        spent = await _sum(db, LlmCall.session_id == session_id)
+        out.append(BudgetStatus("session", s.SESSION_BUDGET_USD, spent, v))
+    if visitor:
+        out.append(await user_month(db, visitor, s, now))
     # llm_calls rows outlive their session and project (ADR 0042), so deleting them does not lower the month's spend.
-    out.append(
-        BudgetStatus("month", s.MONTHLY_BUDGET_USD, await _sum(db, LlmCall.created_at >= month_start(now)))
-    )
+    spent = await _sum(db, LlmCall.created_at >= month_start(now))
+    out.append(BudgetStatus("month", s.MONTHLY_BUDGET_USD, spent, v))
     return out
 
 
 async def check_budgets(db: AsyncSession, **kwargs: object) -> None:
-    """Raise BudgetReached for the first budget that is used up (run, task, session, month)."""
+    """Raise BudgetReached for the first budget that is used up (run, task, session, user, month)."""
     for status in await budget_statuses(db, **kwargs):  # type: ignore[arg-type]
         if status.reached:
             raise BudgetReached(status)

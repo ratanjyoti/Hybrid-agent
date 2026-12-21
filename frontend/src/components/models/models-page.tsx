@@ -28,7 +28,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { errorMessage } from "@/lib/api/client";
-import { useModels, useRefreshModels, useSetEndpointEnabled, useTestModel, type ModelsList } from "@/lib/api/hooks";
+import { useIsAdmin, useModels, useRefreshModels, useSetEndpointEnabled, useTestModel, type ModelsList } from "@/lib/api/hooks";
 import { contextTokens, usd } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
@@ -63,6 +63,7 @@ const price = (v: string) => `$${Number(v).toFixed(Number(v) < 1 && Number(v) > 
 
 function EndpointActions({ m, ep, onTest }: { m: Model; ep: Endpoint; onTest: (m: Model, ep: Endpoint) => void }) {
   const toggle = useSetEndpointEnabled();
+  if (!useIsAdmin()) return null;
   return (
     <div className="flex justify-end gap-1">
       <Button size="xs" variant="outline" onClick={() => onTest(m, ep)} disabled={ep.status === "no_key"}>
@@ -163,6 +164,7 @@ function ModelRow({ m, onTest }: { m: Model; onTest: (m: Model, ep: Endpoint) =>
 /** Models `/models` (plan 7.4): registry with status, connection test, enable/disable; routing settings. */
 export function ModelsPage() {
   const models = useModels();
+  const isAdmin = useIsAdmin();
   const refresh = useRefreshModels();
   const test = useTestModel();
   const [confirm, setConfirm] = useState<{ m: Model; ep: Endpoint } | null>(null);
@@ -191,31 +193,39 @@ export function ModelsPage() {
               {d.llm_mode === "fake" ? "Demo mode: scripted models" : `Live · profile ${d.profile.replace(/_/g, " ")}`}
             </span>
           )}
-          <Button
-            size="sm"
-            variant="outline"
-            className="ml-auto"
-            disabled={refresh.isPending}
-            onClick={() =>
-              refresh.mutate(undefined, {
-                onSuccess: (r) => {
-                  const missing = Object.values(r.checked).filter((v) => v === "missing").length;
-                  const errs = Object.keys(r.errors);
-                  if (errs.length) toast.error(`Could not reach ${errs.join(", ")}`);
-                  else toast.success(`Checked ${Object.keys(r.checked).length} endpoints${missing ? `, ${missing} missing` : ""}`);
-                },
-                onError: (err) => toast.error(errorMessage(err)),
-              })
-            }
-          >
-            {refresh.isPending ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <RefreshCw className="size-4" aria-hidden />}
-            Check model lists
-          </Button>
+          {isAdmin && (
+            <Button
+              size="sm"
+              variant="outline"
+              className="ml-auto"
+              disabled={refresh.isPending}
+              onClick={() =>
+                refresh.mutate(undefined, {
+                  onSuccess: (r) => {
+                    const missing = Object.values(r.checked).filter((v) => v === "missing").length;
+                    const errs = Object.keys(r.errors);
+                    if (errs.length) toast.error(`Could not reach ${errs.join(", ")}`);
+                    else toast.success(`Checked ${Object.keys(r.checked).length} endpoints${missing ? `, ${missing} missing` : ""}`);
+                  },
+                  onError: (err) => toast.error(errorMessage(err)),
+                })
+              }
+            >
+              {refresh.isPending ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <RefreshCw className="size-4" aria-hidden />}
+              Check model lists
+            </Button>
+          )}
         </div>
         <p className="text-small text-text-muted">
-          Status is checked without calling a model: the keys saved on the Settings page or in{" "}
-          <code className="font-mono">.env</code>, recent errors, and each provider&apos;s model list. Only{" "}
-          <strong className="font-medium">Test connection</strong> sends a request, after you confirm its cost.
+          {isAdmin ? (
+            <>
+              Status is checked without calling a model: the keys saved on the Settings page or in{" "}
+              <code className="font-mono">.env</code>, recent errors, and each provider&apos;s model list. Only{" "}
+              <strong className="font-medium">Test connection</strong> sends a request, after you confirm its cost.
+            </>
+          ) : (
+            "The models this site can use, what they cost and which work they do. The agent picks one for each piece of work."
+          )}
           {d?.verified_at && ` Prices and IDs verified ${d.verified_at}.`}
         </p>
 
@@ -255,7 +265,7 @@ export function ModelsPage() {
           </section>
         ) : null}
 
-        <RoutingCard demo={d?.llm_mode === "fake"} />
+        {isAdmin && <RoutingCard demo={d?.llm_mode === "fake"} />}
       </div>
 
       <AlertDialog open={confirm !== null} onOpenChange={(o) => !o && setConfirm(null)}>

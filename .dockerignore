@@ -1,0 +1,22 @@
+# For images built from the project root (deploy/render/Dockerfile). Everything stays out unless it is listed here, so
+# .env files, notes and exports never enter an image.
+*
+!backend
+!frontend
+!evals
+!deploy/render
+**/.env*
+**/.venv
+**/__pycache__
+**/*.pyc
+**/.coverage
+**/.mypy_cache
+**/.ruff_cache
+**/.pytest_cache
+**/node_modules
+**/.next
+**/test-results
+**/playwright-report
+backend/tests
+frontend/tests
+frontend/cache

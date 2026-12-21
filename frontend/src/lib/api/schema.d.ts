@@ -21,6 +21,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Status
+         * @description What the web app shows before sign-in and in its "agent is offline" note (ADR 0047). No sign-in needed.
+         */
+        get: operations["status_api_v1_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/readyz": {
         parameters: {
             query?: never;
@@ -49,6 +69,26 @@ export interface paths {
         put?: never;
         /** Login */
         post: operations["login_api_v1_auth_login_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/signup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Signup
+         * @description Make an account and sign it in (ADR 0047). Off unless SIGNUP_ENABLED.
+         */
+        post: operations["signup_api_v1_auth_signup_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2034,6 +2074,11 @@ export interface components {
              * @default 8
              */
             write_note_steps: number;
+            /**
+             * Slim Context After Change
+             * @default true
+             */
+            slim_context_after_change: boolean;
             logic_check?: components["schemas"]["LogicCheckSettings"];
         };
         /** RoutingDefaults */
@@ -2105,6 +2150,11 @@ export interface components {
              * @default 8
              */
             write_note_steps: number;
+            /**
+             * Slim Context After Change
+             * @default true
+             */
+            slim_context_after_change: boolean;
             logic_check?: components["schemas"]["LogicCheckSettings"];
         };
         /** RoutingIn */
@@ -2300,6 +2350,27 @@ export interface components {
              * Format: date-time
              */
             last_at: string;
+        };
+        /** SignupIn */
+        SignupIn: {
+            /** Email */
+            email: string;
+            /** Password */
+            password: string;
+            /**
+             * Confirmed
+             * @default false
+             */
+            confirmed: boolean;
+        };
+        /** StatusOut */
+        StatusOut: {
+            /** Signup Enabled */
+            signup_enabled: boolean;
+            /** Worker Online */
+            worker_online: boolean;
+            /** Gemini Free Tier */
+            gemini_free_tier: boolean;
         };
         /** StopOut */
         StopOut: {
@@ -2510,6 +2581,11 @@ export interface components {
             id: string;
             /** Email */
             email: string;
+            /**
+             * Is Admin
+             * @default false
+             */
+            is_admin: boolean;
             /** Auth Mode */
             auth_mode: string;
             /**
@@ -2613,6 +2689,26 @@ export interface operations {
             };
         };
     };
+    status_api_v1_status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StatusOut"];
+                };
+            };
+        };
+    };
     readyz_api_v1_readyz_get: {
         parameters: {
             query?: never;
@@ -2648,6 +2744,39 @@ export interface operations {
         responses: {
             /** @description Successful Response */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    signup_api_v1_auth_signup_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SignupIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
                 headers: {
                     [name: string]: unknown;
                 };

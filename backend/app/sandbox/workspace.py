@@ -327,6 +327,7 @@ class Workspace:
         """Remove a deleted session's worktree and branch, from a short-lived maintenance container."""
         c = await self._import_container(network="none")
         try:
+            await self.m.end_session(c, session_id)
             await self.remove_worktree(c, session_id)
         finally:
             await self.close_import_container(c)
@@ -527,6 +528,7 @@ class Workspace:
                 workdir=WORKSPACE,
                 env=env,
                 timeout_s=PUSH_TIMEOUT_S,
+                secret=True,
             )
             if res.exit_code != 0:
                 raw = redact_text(f"{res.stdout}\n{res.stderr}".strip()[-1500:])

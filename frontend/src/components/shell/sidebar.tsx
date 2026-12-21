@@ -28,7 +28,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { useLogout, useMe } from "@/lib/api/hooks";
+import { useIsAdmin, useLogout, useMe } from "@/lib/api/hooks";
 import { useUi } from "@/lib/store/ui";
 import { cn } from "@/lib/utils";
 
@@ -40,7 +40,7 @@ const NAV = [
   { href: "/projects", label: "Projects", icon: FolderGit2 },
   { href: "/usage", label: "Usage", icon: BarChart3 },
   { href: "/models", label: "Models", icon: Boxes },
-  { href: "/evals", label: "Evals", icon: FlaskConical },
+  { href: "/evals", label: "Evals", icon: FlaskConical, admin: true },
   { href: "/settings", label: "Settings", icon: Settings },
 ];
 
@@ -110,6 +110,7 @@ export function Sidebar({
   const toggle = onToggle ?? toggleSaved;
   const pathname = usePathname();
   const [query, setQuery] = useState("");
+  const isAdmin = useIsAdmin();
 
   const navLink = (item: (typeof NAV)[number]) => {
     const active = pathname === item.href || pathname.startsWith(item.href + "/");
@@ -196,7 +197,7 @@ export function Sidebar({
       {collapsed && <div className="flex-1" />}
 
       <div className={cn("space-y-0.5 border-t pt-2", collapsed && "flex flex-col items-center")}>
-        {NAV.map(navLink)}
+        {NAV.filter((item) => isAdmin || !item.admin).map(navLink)}
         <div className={cn("flex items-center gap-1 pt-1", collapsed && "flex-col")}>
           <div className="min-w-0 flex-1">
             <UserMenu compact={collapsed} />

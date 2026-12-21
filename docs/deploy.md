@@ -1,4 +1,76 @@
-# Deploy: frontend on Vercel, backend on a server (ADR 0018)
+# Deploy
+Four ways to put the app on the internet:
+- **A free public site** that anyone can sign up for and that does not need your computer (ADR 0048): the next section.
+- **The same site with the worker on your own computer** (ADR 0047), for your own model keys and Docker sandboxes.
+- **Frontend on Vercel, backend on a Linux server** (ADR 0018), for you alone.
+- **Temporary:** Vercel with the backend on this PC (ADR 0019).
+
+# A free public site (ADR 0048)
+```
+visitors ──https──> Render: website, API, worker, Redis (one free web service)
+                       ├──> Neon: the database
+                       ├──> E2B: one sandbox per project, runs the agent's commands
+                       └──> Google Gemini, free tier: the models
+```
+
+## 1. Accounts and keys
+All four have a free plan. Put the values in `.env.deploy` in the project folder (git ignores it):
+
+| Value | Where |
+|---|---|
+| `NEON_DATABASE_URL` | https://neon.com > new project, region **AWS US West 2 (Oregon)**, next to Render > Connect > connection string |
+| `E2B_API_KEY` | https://e2b.dev/dashboard > API keys. Some accounts must first confirm a card for a one-time USD 5 |
+| `GEMINI_API_KEY` | https://aistudio.google.com/apikey, in a project without billing |
+| `SITE_ADMIN_EMAIL`, `SITE_ADMIN_PASSWORD` | your own account on the site. Use a new, strong password |
+
+## 2. Build the sandbox image at E2B
+Once, and again after a change in `sandbox/`:
+```bash
+docker compose run --rm --no-deps -e E2B_API_KEY=<key> -v "$PWD/sandbox:/sandbox:ro" worker python -m app.sandbox.hosted_template /sandbox
+```
+
+## 3. Create the site
+1. Push the branch `render-deploy` to GitHub.
+2. In the Render dashboard: New > Blueprint, and choose the repository. `render.yaml` holds every setting; Render asks for
+   the keys of step 1 (`DATABASE_URL` is Neon's address, `ADMIN_EMAIL` and `ADMIN_PASSWORD` are your account).
+3. After the deploy, `https://<your-site>/api/v1/status` says `"worker_online": true`.
+
+## 4. Limits of the free plans (checked 2026-12-21)
+| | Limit | What happens then |
+|---|---|---|
+| Render | sleeps after 15 minutes without visitors; 750 hours a month for all your free services | about a minute to wake up |
+| Gemini | per model: 15 requests a minute and a daily limit on Flash-Lite, 5 a minute and 20 a day on the bigger ones. See https://aistudio.google.com/rate-limit | "Every model is busy", until midnight Pacific time at the latest |
+| E2B | USD 100 once, about 750 hours; 10 sandboxes at once | commands stop working; nothing is charged |
+| Neon | see https://neon.com/pricing | the database pauses |
+
+Google's free tier may not serve people in the EEA, Switzerland or the UK, or under 18, and Google may use what visitors
+send. The sign-up page says so. Keep `GEMINI_FREE_TIER=true` while the key has no billing.
+
+## 5. Look after it
+- **Close sign-up:** set `SIGNUP_ENABLED=false` on Render. People who have an account keep it.
+- **Stop the agent:** delete `E2B_API_KEY` at E2B, or suspend the service on Render.
+- **Fewer or more messages per visitor:** `USER_MAX_TURNS_PER_DAY`.
+- **Update:** push to `render-deploy`, then Manual Deploy on Render.
+
+# The same site with the worker on your computer (ADR 0047)
+For your own model keys and Docker sandboxes. **The agent works only while your computer is on and awake**, and visitors'
+code runs on it, in locked-down containers. On Render set `WORKER_IN_API=false`, `SANDBOX_BACKEND=docker`,
+`MODELS_CONFIG=/app/config/models.yaml`, `GEMINI_FREE_TIER=false`, `ALLOW_TRIAL_ENDPOINTS=false` and `UPLOAD_DIR_MAX_MB=300`,
+and a `REDIS_URL` that both machines can reach (a Render Key Value, with your address allowed).
+
+1. Copy `deploy/render/worker.env.example` to `.env.render` in the project folder and fill in the first four values.
+   The file says where each one is. Never commit it.
+2. Start it (the sandbox image must exist: `docker compose --profile build build sandbox`):
+   ```bash
+   docker compose -f deploy/docker-compose.render-worker.yml up -d --build
+   ```
+3. Sign in with the admin account and save a paid model key under Settings > Providers.
+4. Keep the PC awake: Windows Settings > System > Power > never sleep when plugged in.
+- **Stop visitors' code at once:** `docker compose -f deploy/docker-compose.render-worker.yml down`. The site stays up
+  and says that the agent is offline.
+- **See what sandboxes connect to:** `docker compose -f deploy/docker-compose.render-worker.yml logs egress`.
+
+# Frontend on Vercel, backend on a server (ADR 0018)
 
 The web app runs on Vercel. Everything else runs on one Linux server with Docker: the API, worker, Postgres, Redis and
 the sandboxes. Vercel cannot host these parts: they are long-running processes, and the sandboxes need a Docker engine.

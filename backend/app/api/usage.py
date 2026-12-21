@@ -15,7 +15,7 @@ from sqlalchemy.sql.elements import ColumnElement
 from app.api.deps import DB, CurrentUser
 from app.core.errors import bad_request
 from app.core.settings import get_settings
-from app.db.models import Escalation, LlmCall, Run, Task
+from app.db.models import Escalation, LlmCall, Project, Run, Task
 from app.db.models import Session as SessionRow
 from app.registry.registry import get_registry
 
@@ -129,10 +129,18 @@ async def usage(
     session_id: str | None = None,
 ) -> UsageOut:
     """Aggregates for the Usage page and the session cost popover (`session_id`). Days are UTC."""
-    del user
     start, end, lo, hi = _window(start, end)
     call_where: list[ColumnElement[bool]] = [LlmCall.created_at >= lo, LlmCall.created_at < hi]
     task_where: list[ColumnElement[bool]] = [Task.created_at >= lo, Task.created_at < hi]
+    if not user.is_admin:  # visitors see their own spending only (ADR 0047)
+        call_where.append(LlmCall.user_id == user.id)
+        task_where.append(
+            Task.session_id.in_(
+                select(SessionRow.id)
+                .join(Project, Project.id == SessionRow.project_id)
+                .where(Project.owner_id == user.id)
+            )
+        )
     if project_id:
         call_where.append(LlmCall.project_id == project_id)
         task_where.append(

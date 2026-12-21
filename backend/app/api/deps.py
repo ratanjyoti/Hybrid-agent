@@ -36,3 +36,13 @@ async def current_user(request: Request, db: DB, settings: SettingsDep) -> User:
 
 
 CurrentUser = Annotated[User, Depends(current_user)]
+
+
+async def admin_user(user: CurrentUser) -> User:
+    """For everything that belongs to the installation and not to one user: keys, routing, evaluations (ADR 0047)."""
+    if not user.is_admin:
+        raise AppError(403, "admin_only", "Only the admin can do this")
+    return user
+
+
+AdminUser = Annotated[User, Depends(admin_user)]

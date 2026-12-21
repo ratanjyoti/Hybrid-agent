@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import ipaddress
+import re
 from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -41,6 +43,22 @@ def env_value(value: str | None) -> str:
     return "" if v.strip().startswith("#") else v
 
 
+def async_database_url(url: str) -> str:
+    """The URL in the form SQLAlchemy's asyncpg driver takes. Hosts such as Render hand out `postgresql://...`, with
+    `sslmode=` for TLS, which asyncpg calls `ssl=` (ADR 0047)."""
+    parts = urlsplit(url.strip())
+    if parts.scheme not in {"postgres", "postgresql", "postgresql+asyncpg"}:
+        return url
+    query = re.sub(r"(^|&)sslmode=", r"\1ssl=", parts.query)
+    netloc = parts.netloc
+    if (parts.hostname or "").endswith(".neon.tech"):
+        # Neon's page gives the address of its pooler, which breaks prepared statements and the lock that migrations
+        # take, and an option that asyncpg does not know. The same address without "-pooler" is the database itself.
+        netloc = netloc.replace("-pooler.", ".")
+        query = "&".join(p for p in query.split("&") if not p.startswith("channel_binding="))
+    return urlunsplit(parts._replace(scheme="postgresql+asyncpg", netloc=netloc, query=query))
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=None, extra="ignore", case_sensitive=True)
 
@@ -59,6 +77,19 @@ class Settings(BaseSettings):
     # each events response then ends soon after it has sent events, or after this many idle seconds, and the
     # browser asks again from the last seq. 0 keeps one open stream.
     SSE_LONG_POLL_S: float = Field(default=0.0, ge=0, le=90)
+
+    # Visitors (ADR 0047). Off: the admin is the only account. The limits hold for every account but the admin.
+    SIGNUP_ENABLED: bool = False
+    MAX_USERS: int = Field(default=200, ge=1)
+    USER_MONTHLY_BUDGET_USD: Decimal = Decimal("1.00")
+    USER_MAX_PROJECTS: int = Field(default=5, ge=1)
+    USER_MAX_ACTIVE_TURNS: int = Field(default=1, ge=1)
+    USER_MAX_TURNS_PER_DAY: int = Field(
+        default=0, ge=0
+    )  # 0: no limit. For free models, which cost no budget.
+    # The Gemini key has no billing (ADR 0048). Google's terms then ask for two things: people know that Google may use
+    # what they send, and nobody in the EEA, Switzerland or the UK uses it. Sign-up says and checks both.
+    GEMINI_FREE_TIER: bool = False
 
     # Data
     DATABASE_URL: str = "postgresql+asyncpg://coding_agent:coding_agent@db:5432/coding_agent"
@@ -88,10 +119,20 @@ class Settings(BaseSettings):
     LIVE_TEST_MAX_USD: Decimal = Decimal("0.50")
 
     # Worker and sandbox
+    # Run the worker's job slots inside the API process: one small server without room for a second one (ADR 0048).
+    WORKER_IN_API: bool = False
+    # Where the agent's commands run: containers of the local Docker engine, or hosted sandboxes on E2B (ADR 0048).
+    SANDBOX_BACKEND: Literal["docker", "e2b"] = "docker"
+    E2B_API_KEY: str = ""
+    E2B_TEMPLATE: str = "coding-agent-sandbox"
+    E2B_IDLE_S: int = Field(
+        default=300, ge=60, le=3000
+    )  # E2B pauses a sandbox this long after its last command
     WORKER_CONCURRENCY: int = Field(default=2, ge=1, le=16)
     # Extra slots that run only short jobs (imports, deletes, terminal commands), so they never wait behind a turn
     # (ADR 0041). 0 turns the lane off; the main slots still take short jobs first.
     WORKER_SHORT_CONCURRENCY: int = Field(default=1, ge=0, le=8)
+    WORKER_POLL_S: float = Field(default=0.5, ge=0.1, le=10)  # how often a free job slot looks for work
     SANDBOX_IMAGE: str = "coding-agent-sandbox:latest"
     SANDBOX_CPUS: float = 2
     SANDBOX_MEMORY: str = "4g"
@@ -101,6 +142,23 @@ class Settings(BaseSettings):
     EVAL_CACHE_VOLUME: str = "coding-agent-evals-cache"
     MAX_UPLOAD_MB: int = 200
     UPLOAD_DIR: Path = Path("/data/uploads")
+    # A worker on another machine than the API (ADR 0047) has no shared upload folder: it fetches zips from here.
+    UPLOAD_SOURCE_URL: str = ""
+    # The API then keeps zips until the folder holds this much, and drops the oldest. 0: the worker deletes them.
+    UPLOAD_DIR_MAX_MB: int = Field(default=0, ge=0)
+    # Names and labels of this worker's containers. Two workers on one Docker engine need different ones, or each
+    # removes the other's containers as leftovers.
+    SANDBOX_PREFIX: str = Field(default="ca", pattern=r"^[a-z][a-z0-9-]{0,20}$")
+    # The network and proxy that sandboxes use instead of the default bridge. Required for visitors' code: the default
+    # bridge reaches the host and its home network.
+    SANDBOX_EGRESS_NETWORK: str = ""
+    SANDBOX_EGRESS_PROXY: str = ""
+    SANDBOX_MAX_PROJECT_MB: int = Field(default=0, ge=0)  # 0: no limit
+    # Session containers that may run at once; the one unused longest makes room for a new one. 0: no limit.
+    SANDBOX_MAX_RUNNING: int = Field(default=0, ge=0)
+    # Stop every sandbox while the drive that holds HOST_DISK_PATH has less than this free. 0: off.
+    HOST_MIN_FREE_GB: float = Field(default=0, ge=0)
+    HOST_DISK_PATH: Path = Path("/host-disk")
 
     @model_validator(mode="before")
     @classmethod
@@ -108,6 +166,11 @@ class Settings(BaseSettings):
         if isinstance(data, dict):
             return {k: env_value(v) if isinstance(v, str) else v for k, v in data.items()}
         return data
+
+    @field_validator("DATABASE_URL")
+    @classmethod
+    def _asyncpg_url(cls, v: str) -> str:
+        return async_database_url(v)
 
     @field_validator("LOG_LEVEL")
     @classmethod
@@ -142,11 +205,29 @@ class Settings(BaseSettings):
         """Refuse unsafe configurations (plan section 12)."""
         if self.AUTH_MODE == "none" and not self.bind_is_loopback():
             raise RuntimeError("AUTH_MODE=none is only allowed when APP_BIND is a loopback address")
+        if self.AUTH_MODE == "none" and self.SIGNUP_ENABLED:
+            raise RuntimeError("SIGNUP_ENABLED needs AUTH_MODE=password")
         if self.AUTH_MODE == "password" and not self.ADMIN_PASSWORD:
             raise RuntimeError("ADMIN_PASSWORD is required when AUTH_MODE=password")
         if len(self.APP_SECRET_KEY) < 32:
             raise RuntimeError(
                 "APP_SECRET_KEY must be at least 32 characters (scripts/dev.* can generate one)"
+            )
+        if self.WORKER_IN_API:
+            self.validate_worker()
+
+    def validate_worker(self) -> None:
+        """The worker runs the code. Refuse to run visitors' code where it could reach the host's network."""
+        if bool(self.SANDBOX_EGRESS_NETWORK) != bool(self.SANDBOX_EGRESS_PROXY):
+            raise RuntimeError("Set SANDBOX_EGRESS_NETWORK and SANDBOX_EGRESS_PROXY together")
+        if self.SANDBOX_BACKEND == "e2b":  # each sandbox is a machine of its own, away from ours
+            if not self.E2B_API_KEY:
+                raise RuntimeError("SANDBOX_BACKEND=e2b needs E2B_API_KEY")
+            return
+        if self.SIGNUP_ENABLED and not self.SANDBOX_EGRESS_NETWORK:
+            raise RuntimeError(
+                "SIGNUP_ENABLED needs SANDBOX_EGRESS_NETWORK and SANDBOX_EGRESS_PROXY: without them visitors' code "
+                "can reach this machine and its network (deploy/docker-compose.render-worker.yml sets both)"
             )
 
 

@@ -14,6 +14,7 @@ from app.db.session import get_sessionmaker
 from app.jobs.queue import ClaimedJob
 from app.sandbox.manager import SandboxError, get_manager
 from app.sandbox.workspace import ImportResult, Workspace
+from app.workers.uploads import local_zip
 
 log = get_logger(__name__)
 
@@ -84,9 +85,8 @@ async def import_project(job: ClaimedJob) -> None:
                 raise SandboxError("no_url", "The project has no repository URL")
             result = await ws.import_git(repo_url, token=token)
         elif source == "zip":
-            if not zip_path or not await asyncio.to_thread(Path(str(zip_path)).exists):
-                raise SandboxError("upload_missing", "The uploaded zip is gone; upload it again")
-            result = await ws.import_zip(str(zip_path))
+            zip_path = await local_zip(pid, str(zip_path) if zip_path else None)
+            result = await ws.import_zip(zip_path)
         else:
             result = await ws.import_template(template)
     except SandboxError as exc:

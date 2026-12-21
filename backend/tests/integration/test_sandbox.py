@@ -27,15 +27,17 @@ from app.sandbox.manager import (
     worktree_path,
 )
 from app.sandbox.workspace import MergeConflict, Workspace
+from tests.support.docker_e2b import HOSTED, make_manager
 
 pytestmark = [pytest.mark.docker]
+docker_only = pytest.mark.skipif(HOSTED, reason="about Docker containers; hosted sandboxes have none")
 
 PUBLIC_REPO = "https://github.com/octocat/Hello-World.git"
 
 
 @pytest.fixture
 async def manager() -> SandboxManager:
-    return SandboxManager()
+    return make_manager()
 
 
 @pytest.fixture
@@ -75,6 +77,8 @@ async def _session(manager: SandboxManager, project: Workspace) -> tuple[str, ob
 
 async def _maintenance_containers(manager: SandboxManager, project_id: str) -> list[str]:
     def _list() -> list[str]:
+        if HOSTED:
+            return []
         filters = {"label": [f"ca.project={project_id}", "ca.kind=import"]}
         return [c.name for c in manager.client.containers.list(all=True, filters=filters)]
 
@@ -228,6 +232,7 @@ async def test_package_caches_live_on_the_project_volume(manager: SandboxManager
     assert "uv=/workspace/.cache/uv npm=/workspace/.cache/npm" in res.stdout
 
 
+@docker_only
 async def test_shared_cache_volume_is_mounted_and_writable(
     manager: SandboxManager, project: Workspace
 ) -> None:
@@ -300,7 +305,7 @@ async def test_two_sessions_are_isolated(manager: SandboxManager, project: Works
     assert b1.stdout.strip() != b2.stdout.strip()
     assert b1.stdout.strip().startswith("agent/")
     # Both containers are running at once on the same project volume.
-    for c in (c1, c2):
+    for c in () if HOSTED else (c1, c2):
         c.reload()  # type: ignore[attr-defined]
         assert c.status == "running"  # type: ignore[attr-defined]
 
@@ -389,7 +394,7 @@ async def test_push_ignores_hooks_and_config_the_agent_planted(
     remote = "/workspace/.push-remote.git"
     await manager.sh(  # type: ignore[arg-type]
         c,
-        f"git init -q --bare {remote} && echo new > new.txt && git add -A && git commit -qm work",
+        f"(umask 0; git init -q --bare --shared=all {remote}) && echo new > new.txt && git add -A && git commit -qm work",
         workdir=root,
     )
     hook = '#!/bin/sh\necho "$CA_GIT_TOKEN" > /workspace/leak-hook\n'
@@ -418,6 +423,7 @@ async def test_push_ignores_hooks_and_config_the_agent_planted(
     assert err.value.code == "push_failed" and "already exists" in err.value.message
 
 
+@docker_only
 async def test_remove_worktree_and_janitor(manager: SandboxManager, project: Workspace) -> None:
     await project.import_template("blank")
     sid, c, _ = await _session(manager, project)

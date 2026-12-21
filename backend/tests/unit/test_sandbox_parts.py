@@ -50,6 +50,7 @@ class FakeManager:
         self.reply = reply
         self.created: dict[str, str | None] = {}  # container name -> network
         self.removed: list[str] = []
+        self.ended: list[str] = []
         self.calls: list[tuple[str, list[str], str | None, dict[str, str] | None]] = []
 
     async def ensure_volume(self, project_id: str) -> str:
@@ -62,6 +63,9 @@ class FakeManager:
 
     async def remove_container(self, name: str) -> None:
         self.removed.append(name)
+
+    async def end_session(self, container: FakeContainer, session_id: str) -> None:
+        self.ended.append(session_id)
 
     async def exec(
         self,
@@ -296,6 +300,7 @@ async def test_maintenance_operations_get_their_own_container() -> None:
     assert len(m.created) == 3
     assert sorted(m.created.values(), key=str) == ["bridge", "none", "none"]
     assert sorted(m.removed) == sorted(m.created)  # each operation removed its own, and only its own
+    assert sorted(m.ended) == sorted([SID, "01SESSION0000000000000000C"])  # a push does not end the session
     for name in m.created:  # every command of an operation ran in that operation's container
         assert m.scripts(name)
     # Without a container, close_import_container() removes what this object started and still holds.
@@ -354,7 +359,7 @@ async def test_exec_starts_a_container_that_was_stopped_for_idleness() -> None:
     """A run waited for an approval longer than SANDBOX_IDLE_MINUTES; stop_idle() stopped its container meanwhile."""
     api = FakeApi(stopped=True)
     m = _manager(api)
-    c = SimpleNamespace(id="cid", name="ca-sbx-x")
+    c = SimpleNamespace(id="cid", name="ca-sbx-x", labels={"ca.kind": "session"})
     res = await m.exec(c, ["true"])  # type: ignore[arg-type]
     assert res.exit_code == 0 and res.stdout == "ok\n" and api.started == ["cid"]
 

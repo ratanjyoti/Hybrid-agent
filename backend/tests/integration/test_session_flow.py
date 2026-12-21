@@ -16,6 +16,7 @@ import asyncio
 import contextlib
 import io
 import json
+import os
 import socket
 import time
 import zipfile
@@ -50,6 +51,7 @@ from app.sandbox.manager import SandboxManager, session_container_name
 from app.sandbox.session_ops import OPS
 from app.sandbox.workspace import Workspace
 from app.workers.main import announce_interrupted, run_job
+from tests.support.docker_e2b import make_manager, session_volumes
 
 pytestmark = [pytest.mark.integration, pytest.mark.docker]
 
@@ -88,7 +90,7 @@ def fake_deps() -> TurnDeps:
     return TurnDeps(
         client=ModelClient(registry, fake=FakeModel(SCRIPTS)),
         router=quiet_router(),
-        manager=SandboxManager(),
+        manager=make_manager(),
         sessionmaker=get_sessionmaker(),
         redis=get_redis(),
         store=DbRunStore(),
@@ -135,14 +137,15 @@ async def stack(admin: User, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     while not server.started:
         await asyncio.sleep(0.02)
 
-    manager = SandboxManager()
+    manager = make_manager()
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         for name, text in FILES.items():
             zf.writestr(name, text)
     zip_path = tmp_path / "calc.zip"
     zip_path.write_bytes(buf.getvalue())
-    project_id = "01PROJECTSESSIONFLOW000001"
+    # Its own workspace volume per run, so parts of the suite can run side by side (with their own SANDBOX_PREFIX).
+    project_id = os.environ.get("TEST_STACK_PROJECT", "01PROJECTSESSIONFLOW000001")
     ws = Workspace(manager, project_id)
     result = await ws.import_zip(str(zip_path))
     await ws.close_import_container()
@@ -636,7 +639,7 @@ async def test_server_commands_test_review_compact(stack: Stack) -> None:
 
     # /review: nothing changed yet; then a change is reviewed by the open reviewer.
     assert (await command("/review"))["text"] == "There are no changes in this session to review."
-    container = await stack.manager.get_container(session_container_name(sid))
+    container = await stack.manager.ensure_session_container(await project_of(sid), sid)
     assert container is not None
     await stack.manager.exec(
         container, ["sh", "-c", "echo '# note' >> calc.py"], workdir=f"/workspace/.worktrees/{sid}"
@@ -659,6 +662,11 @@ async def test_server_commands_test_review_compact(stack: Stack) -> None:
     async with get_sessionmaker()() as db:
         session = await db.get(SessionRow, sid)
         assert session is not None and session.history_summary and session.history_summary_until is not None
+
+
+async def project_of(sid: str) -> str:
+    async with get_sessionmaker()() as db:
+        return str(await db.scalar(select(SessionRow.project_id).where(SessionRow.id == sid)))
 
 
 # ---------------------------------------------------------------------- endpoints without a worker run
@@ -752,7 +760,7 @@ async def test_session_endpoints(stack: Stack) -> None:
     assert r.status_code == 204
     assert (await http.get(f"/api/v1/sessions/{sid}")).status_code == 404
     await wait_db(lambda: _job_done("cleanup_session"), timeout=60)
-    assert await stack.manager.get_container(session_container_name(sid)) is None
+    assert await session_volumes(stack.manager, sid) == []
 
 
 async def _job_done(kind: str) -> bool:

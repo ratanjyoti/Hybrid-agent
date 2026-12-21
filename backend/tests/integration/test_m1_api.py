@@ -26,7 +26,8 @@ async def test_changing_admin_email_renames_the_admin_and_locks_other_accounts(d
     db.add(
         Project(owner_id=first.id, name="Mine", source_type="empty", volume_name="ca_ws_m", status="ready")
     )
-    db.add(User(email="leftover@example.com", password_hash=hash_password("old password")))
+    db.add(User(email="leftover@example.com", password_hash=hash_password("old password"), is_admin=True))
+    db.add(User(email="visitor@example.com", password_hash=hash_password("their password")))
     await db.commit()
 
     rotated = get_settings().model_copy(
@@ -38,6 +39,10 @@ async def test_changing_admin_email_renames_the_admin_and_locks_other_accounts(d
     users = {u.email: u for u in (await db.execute(select(User))).scalars()}
     assert "admin@example.com" not in users  # the old email no longer signs in
     assert not verify_password(users["leftover@example.com"].password_hash, "old password")
+    assert not users["leftover@example.com"].is_admin and admin.is_admin
+    # Somebody who signed up (ADR 0047) is left alone.
+    assert verify_password(users["visitor@example.com"].password_hash, "their password")
+    assert not users["visitor@example.com"].is_admin
     owners = (await db.execute(select(Project.owner_id))).scalars().all()
     assert owners == [admin.id]
 

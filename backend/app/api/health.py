@@ -8,9 +8,12 @@ from typing import Any
 
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 from redis.asyncio import Redis
 from sqlalchemy import text
 
+from app.core.presence import worker_online
+from app.core.redis import get_redis
 from app.core.settings import get_settings
 from app.db.session import get_engine
 
@@ -20,6 +23,29 @@ router = APIRouter(tags=["health"])
 @router.get("/healthz")
 async def healthz() -> dict[str, str]:
     return {"status": "ok"}
+
+
+class StatusOut(BaseModel):
+    signup_enabled: bool
+    # False: messages wait in the queue until the worker is back.
+    worker_online: bool
+    # Messages go to Google's free Gemini service: the sign-up page explains what that means (ADR 0048).
+    gemini_free_tier: bool
+
+
+@router.get("/status", response_model=StatusOut)
+async def status() -> StatusOut:
+    """What the web app shows before sign-in and in its "agent is offline" note (ADR 0047). No sign-in needed."""
+    try:
+        online = await worker_online(get_redis())
+    except Exception:
+        online = False
+    settings = get_settings()
+    return StatusOut(
+        signup_enabled=settings.SIGNUP_ENABLED,
+        worker_online=online,
+        gemini_free_tier=settings.GEMINI_FREE_TIER,
+    )
 
 
 async def _check_db() -> tuple[bool, str]:
