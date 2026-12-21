@@ -1,5 +1,5 @@
 # The whole public site in one free Render web service (ADR 0048): Caddy on $PORT, and behind it the Next.js server, the
-# API with the worker inside, and a small Redis. The agent's commands run at E2B, the database is outside.
+# API with the worker inside, and a small Redis. The agent's commands run at Vercel, the database is outside.
 # Build from the project root: docker build -f deploy/render/Dockerfile .
 FROM node:26-slim AS web
 ENV NEXT_TELEMETRY_DISABLED=1

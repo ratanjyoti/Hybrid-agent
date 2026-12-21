@@ -31,6 +31,8 @@ class StatusOut(BaseModel):
     worker_online: bool
     # Messages go to Google's free Gemini service: the sign-up page explains what that means (ADR 0048).
     gemini_free_tier: bool
+    # Projects that nobody uses for this many days can lose their files (ADR 0049). 0: files are kept.
+    files_kept_days: int
 
 
 @router.get("/status", response_model=StatusOut)
@@ -45,6 +47,7 @@ async def status() -> StatusOut:
         signup_enabled=settings.SIGNUP_ENABLED,
         worker_online=online,
         gemini_free_tier=settings.GEMINI_FREE_TIER,
+        files_kept_days=settings.SANDBOX_KEEP_DAYS if settings.SANDBOX_BACKEND == "vercel" else 0,
     )
 
 

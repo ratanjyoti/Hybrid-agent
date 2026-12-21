@@ -493,6 +493,8 @@ const ERROR_HELP: Record<string, string> = {
   project_too_large: "Delete the project, or start a new one with less data.",
   no_room: "Try again later.",
   all_busy: "Send the message again in a few minutes.",
+  compute_limit: "Your earlier sessions stay readable.",
+  sandbox_gone: "Earlier sessions stay readable. Import the project again to go on.",
 };
 /** For people who signed up (ADR 0047): they cannot change .env or see the server. */
 const VISITOR_ERROR_HELP: Record<string, string> = {

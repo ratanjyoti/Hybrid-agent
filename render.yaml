@@ -1,6 +1,6 @@
 # Render Blueprint for the free public site (ADR 0048, docs/deploy.md): https://render.com/docs/blueprint-spec
-# One free web service holds everything we run. The database is at Neon and the agent's sandboxes are at E2B: Render asks
-# for their keys (sync: false) when the service is made.
+# One free web service holds everything we run. The database is at Neon and the agent's sandboxes are at Vercel (ADR
+# 0049): Render asks for their keys (sync: false) when the service is made.
 services:
   - type: web
     name: coding-agent
@@ -15,7 +15,11 @@ services:
     envVars:
       - key: DATABASE_URL # the connection string from Neon
         sync: false
-      - key: E2B_API_KEY
+      - key: VERCEL_TOKEN
+        sync: false
+      - key: VERCEL_TEAM_ID
+        sync: false
+      - key: VERCEL_PROJECT_ID
         sync: false
       - key: GEMINI_API_KEY
         sync: false
@@ -45,9 +49,11 @@ services:
       - key: USER_MAX_PROJECTS
         value: "3"
       - key: SANDBOX_BACKEND
-        value: e2b
-      - key: SANDBOX_MAX_RUNNING # E2B's free plan allows 10
-        value: "8"
+        value: vercel
+      - key: SANDBOX_PREFIX # names the site's sandboxes and drives at Vercel
+        value: site
+      - key: SANDBOX_MAX_RUNNING # Vercel's free plan allows 10
+        value: "5"
       - key: WORKER_IN_API
         value: "true"
       - key: WORKER_POLL_S

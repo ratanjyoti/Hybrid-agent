@@ -131,7 +131,12 @@ async def _spend(db: AsyncSession, email: str, project_id: str, session_id: str,
 async def test_sign_up_is_off_by_default(client: httpx.AsyncClient) -> None:
     r = await client.post("/api/v1/auth/signup", json=ANN)
     assert r.status_code == 403 and r.json()["error"]["code"] == "signup_disabled"
-    status = {"signup_enabled": False, "worker_online": False, "gemini_free_tier": False}
+    status = {
+        "signup_enabled": False,
+        "worker_online": False,
+        "gemini_free_tier": False,
+        "files_kept_days": 0,
+    }
     assert (await client.get("/api/v1/status")).json() == status
 
 
@@ -402,7 +407,7 @@ async def test_the_worker_fetches_uploads_with_its_token(ann: httpx.AsyncClient)
 
 async def test_status_shows_whether_the_worker_is_there(ann: httpx.AsyncClient) -> None:
     ann.cookies.clear()
-    status = {"signup_enabled": True, "worker_online": False, "gemini_free_tier": False}
+    status = {"signup_enabled": True, "worker_online": False, "gemini_free_tier": False, "files_kept_days": 0}
     assert (await ann.get("/api/v1/status")).json() == status
     await presence.beat(get_redis())
     assert (await ann.get("/api/v1/status")).json()["worker_online"] is True

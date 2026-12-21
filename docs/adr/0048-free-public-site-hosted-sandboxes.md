@@ -1,6 +1,6 @@
 # ADR 0048: A free public site that does not need the owner's PC
 
-- Status: accepted
+- Status: accepted; the sandboxes moved from E2B to Vercel in ADR 0049
 - Date: 2026-12-21
 - Replaces from ADR 0047: the worker on the owner's PC, Render Postgres and Key Value, and paid models. Accounts, limits
   and the Render image stay. The PC worker still works as a variant (`docs/deploy.md`).

@@ -1,15 +1,16 @@
 # Deploy
 Four ways to put the app on the internet:
-- **A free public site** that anyone can sign up for and that does not need your computer (ADR 0048): the next section.
+- **A free public site** that anyone can sign up for and that does not need your computer (ADR 0048, ADR 0049): the next
+  section.
 - **The same site with the worker on your own computer** (ADR 0047), for your own model keys and Docker sandboxes.
 - **Frontend on Vercel, backend on a Linux server** (ADR 0018), for you alone.
 - **Temporary:** Vercel with the backend on this PC (ADR 0019).
 
-# A free public site (ADR 0048)
+# A free public site (ADR 0048, ADR 0049)
 ```
 visitors ──https──> Render: website, API, worker, Redis (one free web service)
                        ├──> Neon: the database
-                       ├──> E2B: one sandbox per project, runs the agent's commands
+                       ├──> Vercel Sandbox: runs the agent's commands and keeps the projects' files
                        └──> Google Gemini, free tier: the models
 ```
 
@@ -19,7 +20,9 @@ All four have a free plan. Put the values in `.env.deploy` in the project folder
 | Value | Where |
 |---|---|
 | `NEON_DATABASE_URL` | https://neon.com > new project, region **AWS US West 2 (Oregon)**, next to Render > Connect > connection string |
-| `E2B_API_KEY` | https://e2b.dev/dashboard > API keys. Some accounts must first confirm a card for a one-time USD 5 |
+| `VERCEL_TOKEN` | https://vercel.com/account/settings/tokens > Create, with your team as its scope. It can change every project of that team, so give it an end date and keep it secret |
+| `VERCEL_TEAM_ID` | https://vercel.com > your team > Settings > General > Team ID |
+| `VERCEL_PROJECT_ID` | a project of that team > Settings > General > Project ID. The sandboxes belong to it; its website is not touched |
 | `GEMINI_API_KEY` | https://aistudio.google.com/apikey, in a project without billing |
 | `SITE_ADMIN_EMAIL`, `SITE_ADMIN_PASSWORD` | your own account on the site. Use a new, strong password |
 
@@ -32,16 +35,20 @@ Keep `--no-env-pull` on `neon link` and `neon checkout`: without it they write t
 which every local container reads. For a test, use a branch (`neon branches create --name <name> --expires-at <time>`), not
 `production`.
 
-## 2. Build the sandbox image at E2B
-Once, and again after a change in `sandbox/`:
+## 2. Make the sandbox template at Vercel
+Once, and again after a change in `sandbox/`. It takes about half a minute:
 ```bash
-docker compose run --rm --no-deps -e E2B_API_KEY=<key> -v "$PWD/sandbox:/sandbox:ro" worker python -m app.sandbox.hosted_template /sandbox
+docker compose build worker
+docker compose run --rm --no-deps --env-from-file .env.deploy -v "$PWD/sandbox:/sandbox:ro" worker python -m app.sandbox.hosted_template /sandbox
 ```
 
 ## 3. Create the site
 1. Push the branch `render-deploy` to GitHub.
 2. In the Render dashboard: New > Blueprint, and choose the repository. `render.yaml` holds every setting; Render asks for
    the keys of step 1 (`DATABASE_URL` is Neon's address, `ADMIN_EMAIL` and `ADMIN_PASSWORD` are your account).
+   For a web service that exists already: Settings > Branch `render-deploy`, Dockerfile Path
+   `./deploy/render/Dockerfile`, Health Check Path `/api/v1/healthz`; then Environment > Add from .env, with every variable
+   of `render.yaml`, and Manual Deploy.
 3. After the deploy, `https://<your-site>/api/v1/status` says `"worker_online": true`.
 
 ## 4. Limits of the free plans (checked 2026-12-21)
@@ -49,16 +56,19 @@ docker compose run --rm --no-deps -e E2B_API_KEY=<key> -v "$PWD/sandbox:/sandbox
 |---|---|---|
 | Render | sleeps after 15 minutes without visitors; 750 hours a month for all your free services | about a minute to wake up |
 | Gemini | per model: 15 requests a minute and a daily limit on Flash-Lite, 5 a minute and 20 a day on the bigger ones. See https://aistudio.google.com/rate-limit | "Every model is busy", until midnight Pacific time at the latest |
-| E2B | USD 100 once, about 750 hours; 10 sandboxes at once | commands stop working; nothing is charged |
+| Vercel Sandbox | a month: 5 hours of computing, 420 GB-hours of memory, 5,000 starts, 20 GB of traffic out. 15 people with files at once, 1 GB each | the site stops running code a little earlier (`SANDBOX_MONTH_*`) and says so; every day some of it comes back. When a 16th person comes, files unused for 7 days are deleted, else that person has to wait. Nothing is charged |
 | Neon | a month: 100 CU-hours (400 hours awake at the smallest size, fewer when it grows; an awake site keeps it awake) and 5 GB of traffic out (an idle site takes about 1 GB in 400 hours, measured from far away, so expect more next to Render); 1 GB of data | the site cannot reach its database until the next month; no data is lost |
 
 Google's free tier may not serve people in the EEA, Switzerland or the UK, or under 18, and Google may use what visitors
 send. The sign-up page says so. Keep `GEMINI_FREE_TIER=true` while the key has no billing.
 
+Vercel's free plan is for personal, non-commercial use. A site that earns money needs its Pro plan.
+
 ## 5. Look after it
 - **Close sign-up:** set `SIGNUP_ENABLED=false` on Render. People who have an account keep it.
-- **Stop the agent:** delete `E2B_API_KEY` at E2B, or suspend the service on Render.
-- **Fewer or more messages per visitor:** `USER_MAX_TURNS_PER_DAY`.
+- **Stop the agent:** delete the token at Vercel, or suspend the service on Render.
+- **Fewer or more messages per visitor:** `USER_MAX_TURNS_PER_DAY`. **Computing time:** `USER_DAY_CPU_MINUTES`.
+- **See what the sandboxes use:** Vercel > your team > Usage. The site's own record is the table `sandbox_runs`.
 - **Update:** push to `render-deploy`, then Manual Deploy on Render.
 
 # The same site with the worker on your computer (ADR 0047)

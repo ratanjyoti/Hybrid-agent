@@ -18,7 +18,7 @@ from app.db.models import Session as SessionRow
 from app.db.session import get_sessionmaker
 from app.sandbox.manager import session_container_name, volume_name
 from tests.integration.test_session_flow import Stack, _session_status, events_of, wait_db
-from tests.support.docker_e2b import session_volumes
+from tests.support.docker_vercel import session_volumes
 
 pytestmark = [pytest.mark.integration, pytest.mark.docker]
 

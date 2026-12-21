@@ -180,9 +180,9 @@ async def auth_client(client: object) -> object:
 
 @pytest.fixture(autouse=True, scope="session")
 def _sandbox_backend() -> None:
-    """TEST_SANDBOX=e2b: get_manager() gives the hosted backend on local Docker (tests/support/docker_e2b.py)."""
-    if os.environ.get("TEST_SANDBOX") == "e2b":
+    """TEST_SANDBOX=vercel: get_manager() gives the hosted backend on local Docker (tests/support/docker_vercel.py)."""
+    if os.environ.get("TEST_SANDBOX") == "vercel":
         from app.sandbox import manager
-        from tests.support.docker_e2b import make_manager
+        from tests.support.docker_vercel import make_manager
 
         manager._manager = make_manager()

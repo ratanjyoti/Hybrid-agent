@@ -40,7 +40,7 @@ from app.registry.schema import Budget, load_registry_file, load_routing_file
 from app.sandbox.detect import VerifyConfig
 from app.sandbox.manager import SandboxManager, session_container_name
 from app.sandbox.workspace import Workspace
-from tests.support.docker_e2b import make_manager
+from tests.support.docker_vercel import make_manager
 
 pytestmark = [pytest.mark.integration, pytest.mark.docker]
 

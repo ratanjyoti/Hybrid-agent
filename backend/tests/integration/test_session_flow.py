@@ -51,7 +51,7 @@ from app.sandbox.manager import SandboxManager, session_container_name
 from app.sandbox.session_ops import OPS
 from app.sandbox.workspace import Workspace
 from app.workers.main import announce_interrupted, run_job
-from tests.support.docker_e2b import make_manager, session_volumes
+from tests.support.docker_vercel import make_manager, session_volumes
 
 pytestmark = [pytest.mark.integration, pytest.mark.docker]
 

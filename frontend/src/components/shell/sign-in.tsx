@@ -41,6 +41,7 @@ export function SignIn({ signUp = false }: { signUp?: boolean }) {
   const closed = signUp && status.isSuccess && !canSignUp;
   // Google's terms for its free Gemini service: people must know how it uses their data, and where it is not offered.
   const freeGemini = signUp && (status.data?.gemini_free_tier ?? false);
+  const keptDays = status.data?.files_kept_days ?? 0;
 
   // Already signed in (another tab, or AUTH_MODE=none): go where the link pointed instead of asking again.
   useEffect(() => {
@@ -80,6 +81,7 @@ export function SignIn({ signUp = false }: { signUp?: boolean }) {
           {signUp && !closed && (
             <p className="text-small text-text-muted">
               Your projects and sessions are private to your account. The owner of this site can see them on the server.
+              {keptDays > 0 && ` Files that you do not use for ${keptDays} days can be deleted, so keep a copy of your work.`}
             </p>
           )}
         </div>

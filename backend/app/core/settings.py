@@ -121,13 +121,27 @@ class Settings(BaseSettings):
     # Worker and sandbox
     # Run the worker's job slots inside the API process: one small server without room for a second one (ADR 0048).
     WORKER_IN_API: bool = False
-    # Where the agent's commands run: containers of the local Docker engine, or hosted sandboxes on E2B (ADR 0048).
-    SANDBOX_BACKEND: Literal["docker", "e2b"] = "docker"
-    E2B_API_KEY: str = ""
-    E2B_TEMPLATE: str = "coding-agent-sandbox"
-    E2B_IDLE_S: int = Field(
-        default=300, ge=60, le=3000
-    )  # E2B pauses a sandbox this long after its last command
+    # Where the agent's commands run: containers of the local Docker engine, or sandboxes at Vercel (ADR 0049).
+    SANDBOX_BACKEND: Literal["docker", "vercel"] = "docker"
+    VERCEL_TOKEN: str = ""
+    VERCEL_TEAM_ID: str = ""
+    VERCEL_PROJECT_ID: str = ""
+    VERCEL_TEMPLATE: str = "coding-agent-template"  # made by `python -m app.sandbox.hosted_template`
+    VERCEL_REGION: str = "pdx1"
+    VERCEL_VCPUS: int = Field(default=1, ge=1, le=4)  # each with 2 GB of memory
+    # A sandbox ends at most this long after its last command.
+    VERCEL_IDLE_S: int = Field(default=300, ge=60, le=1500)
+    # One per person with files; the free plan has room for 15. When they are all taken and another person comes, the
+    # drive unused longest is deleted, if nobody used it for SANDBOX_KEEP_DAYS.
+    VERCEL_MAX_DRIVES: int = Field(default=15, ge=1)
+    SANDBOX_KEEP_DAYS: int = Field(default=7, ge=1)
+    # What all sandboxes together may use in any 31 days, and one visitor in 24 hours. 0: no limit. The free plan has
+    # 5 CPU hours, 420 GB-hours of memory, 20 GB of outgoing data and 5,000 starts a month.
+    SANDBOX_MONTH_CPU_HOURS: float = Field(default=4, ge=0)
+    SANDBOX_MONTH_GB_HOURS: float = Field(default=340, ge=0)
+    SANDBOX_MONTH_EGRESS_GB: float = Field(default=16, ge=0)
+    SANDBOX_MONTH_STARTS: int = Field(default=4000, ge=0)
+    USER_DAY_CPU_MINUTES: float = Field(default=6, ge=0)
     WORKER_CONCURRENCY: int = Field(default=2, ge=1, le=16)
     # Extra slots that run only short jobs (imports, deletes, terminal commands), so they never wait behind a turn
     # (ADR 0041). 0 turns the lane off; the main slots still take short jobs first.
@@ -220,9 +234,11 @@ class Settings(BaseSettings):
         """The worker runs the code. Refuse to run visitors' code where it could reach the host's network."""
         if bool(self.SANDBOX_EGRESS_NETWORK) != bool(self.SANDBOX_EGRESS_PROXY):
             raise RuntimeError("Set SANDBOX_EGRESS_NETWORK and SANDBOX_EGRESS_PROXY together")
-        if self.SANDBOX_BACKEND == "e2b":  # each sandbox is a machine of its own, away from ours
-            if not self.E2B_API_KEY:
-                raise RuntimeError("SANDBOX_BACKEND=e2b needs E2B_API_KEY")
+        if self.SANDBOX_BACKEND == "vercel":  # each sandbox is a machine of its own, away from ours
+            if not (self.VERCEL_TOKEN and self.VERCEL_TEAM_ID and self.VERCEL_PROJECT_ID):
+                raise RuntimeError(
+                    "SANDBOX_BACKEND=vercel needs VERCEL_TOKEN, VERCEL_TEAM_ID and VERCEL_PROJECT_ID"
+                )
             return
         if self.SIGNUP_ENABLED and not self.SANDBOX_EGRESS_NETWORK:
             raise RuntimeError(

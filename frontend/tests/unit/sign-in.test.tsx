@@ -9,6 +9,7 @@ const { replace, login, signUp } = vi.hoisted(() => ({ replace: vi.fn(), login: 
 let next: string | null = null;
 let open: boolean | undefined = true;
 let freeGemini = false;
+let keptDays = 0;
 
 vi.mock("next/link", () => ({
   default: ({ href, children, ...rest }: { href: string; children: ReactNode }) => (
@@ -28,7 +29,10 @@ vi.mock("@/lib/api/hooks", () => ({
   useSignUp: () => ({ mutateAsync: signUp, isPending: false }),
   useServiceStatus: () => ({
     isSuccess: open !== undefined,
-    data: open === undefined ? undefined : { signup_enabled: open, worker_online: true, gemini_free_tier: freeGemini },
+    data:
+      open === undefined
+        ? undefined
+        : { signup_enabled: open, worker_online: true, gemini_free_tier: freeGemini, files_kept_days: keptDays },
   }),
 }));
 
@@ -45,9 +49,18 @@ describe("Sign up (ADR 0047)", () => {
     next = null;
     open = true;
     freeGemini = false;
+    keptDays = 0;
     for (const fn of [replace, login, signUp]) fn.mockReset();
   });
   afterEach(cleanup);
+
+  it("says when unused files can be deleted", () => {
+    const { rerender } = render(<SignIn signUp />);
+    expect(screen.queryByText(/can be deleted/)).toBeNull();
+    keptDays = 7;
+    rerender(<SignIn signUp />);
+    expect(screen.getByText(/do not use for 7 days can be deleted/)).toBeInTheDocument();
+  });
 
   it("the sign-in page links to it only when it is on, and keeps where the person was going", () => {
     next = "/s/abc";

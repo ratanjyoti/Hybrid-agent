@@ -27,7 +27,7 @@ from app.sandbox.manager import (
     worktree_path,
 )
 from app.sandbox.workspace import MergeConflict, Workspace
-from tests.support.docker_e2b import HOSTED, make_manager
+from tests.support.docker_vercel import HOSTED, make_manager
 
 pytestmark = [pytest.mark.docker]
 docker_only = pytest.mark.skipif(HOSTED, reason="about Docker containers; hosted sandboxes have none")
@@ -218,7 +218,22 @@ async def test_bash_streams_output(manager: SandboxManager, project: Workspace) 
     assert stdout_chunks[-1][0] - stdout_chunks[0][0] > 0.4
 
 
-async def test_package_caches_live_on_the_project_volume(manager: SandboxManager, project: Workspace) -> None:
+async def test_a_command_ends_although_it_left_a_server_running(
+    manager: SandboxManager, project: Workspace
+) -> None:
+    await project.import_template("blank")
+    _, c, _ = await _session(manager, project)
+    res = await manager.exec_stream(c, "sleep 71 & echo out; echo err >&2; exit 3", timeout_s=20)
+    assert (res.exit_code, res.stdout.strip(), res.stderr.strip()) == (3, "out", "err")
+    assert not res.timed_out and res.duration_ms < 10_000
+    assert (await manager.sh(c, "pgrep -cfx 'sleep 71'", workdir="/workspace")).stdout.strip() == "1"
+    big = await manager.exec_stream(c, "sleep 72 & seq 1 200000", timeout_s=30)
+    assert big.stdout.endswith("\n200000\n") and big.exit_code == 0
+
+
+async def test_package_caches_live_on_the_project_volume_or_in_tmp_when_hosted(
+    manager: SandboxManager, project: Workspace
+) -> None:
     await project.import_template("blank")
     sid, c, _ = await _session(manager, project)
     res = await manager.exec_stream(
@@ -228,8 +243,9 @@ async def test_package_caches_live_on_the_project_volume(manager: SandboxManager
         timeout_s=30,
     )
     assert res.exit_code == 0, res.stderr  # the image disables pip's cache; the session turns it back on
-    assert "/workspace/.cache/pip" in res.stdout
-    assert "uv=/workspace/.cache/uv npm=/workspace/.cache/npm" in res.stdout
+    cache = "/tmp/.cache" if HOSTED else "/workspace/.cache"
+    assert f"{cache}/pip" in res.stdout
+    assert f"uv={cache}/uv npm={cache}/npm" in res.stdout
 
 
 @docker_only

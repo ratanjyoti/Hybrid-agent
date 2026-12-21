@@ -242,6 +242,24 @@ class LlmCall(Base):
     )
 
 
+class SandboxRun(Base):
+    """What one start of a hosted sandbox used (ADR 0049). It outlives the sandbox, the project and the user: the sum is
+    what the site has left of its free computing time."""
+
+    __tablename__ = "sandbox_runs"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)  # Vercel's id
+    user_id: Mapped[str | None] = _fk_keep("users.id")
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    cpu_ms: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    duration_ms: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    memory_mb: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    egress_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    __table_args__ = (
+        Index("ix_sandbox_runs_started", "started_at"),
+        Index("ix_sandbox_runs_user_started", "user_id", "started_at"),
+    )
+
+
 class ToolCall(Base):
     __tablename__ = "tool_calls"
     id: Mapped[str] = _id()

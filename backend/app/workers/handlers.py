@@ -132,7 +132,10 @@ async def delete_project_volume(job: ClaimedJob) -> None:
     if not volume.startswith("ca_ws_"):
         log.warning("project.volume_delete_refused", volume=volume)
         return
-    removed = await get_manager().remove_volume(volume)
+    manager = get_manager()
+    if owner := job.payload.get("owner_id"):
+        manager.set_owner(str(job.payload.get("project_id")), str(owner))
+    removed = await manager.remove_volume(volume)
     log.info("project.volume_deleted", volume=volume, removed=removed)
 
 

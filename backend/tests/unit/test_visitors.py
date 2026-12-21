@@ -56,9 +56,12 @@ def test_a_worker_refuses_visitors_without_an_isolated_network() -> None:
 
 
 def test_hosted_sandboxes_need_a_key_and_no_network_of_ours() -> None:
-    with pytest.raises(RuntimeError, match="needs E2B_API_KEY"):
-        Settings(SIGNUP_ENABLED=True, SANDBOX_BACKEND="e2b").validate_worker()
-    Settings(SIGNUP_ENABLED=True, SANDBOX_BACKEND="e2b", E2B_API_KEY="k").validate_worker()
+    keys = {"VERCEL_TOKEN": "t", "VERCEL_TEAM_ID": "team", "VERCEL_PROJECT_ID": "prj"}
+    for missing in keys:
+        some = {k: v for k, v in keys.items() if k != missing}
+        with pytest.raises(RuntimeError, match="needs VERCEL_TOKEN, VERCEL_TEAM_ID and VERCEL_PROJECT_ID"):
+            Settings(SIGNUP_ENABLED=True, SANDBOX_BACKEND="vercel", **some).validate_worker()
+    Settings(SIGNUP_ENABLED=True, SANDBOX_BACKEND="vercel", **keys).validate_worker()
 
 
 def test_the_api_checks_the_workers_settings_when_it_runs_the_worker() -> None:

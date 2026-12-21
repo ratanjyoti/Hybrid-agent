@@ -1369,6 +1369,7 @@ class SessionTurn:
         manager = self.deps.manager
         old_project = self.project_id
         pid = new_id()
+        manager.set_owner(pid, self.owner_id)
         ws = Workspace(manager, pid)
         try:
             result = await ws.import_template(NEW_PROJECT_TEMPLATE)

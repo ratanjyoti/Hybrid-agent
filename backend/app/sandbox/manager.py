@@ -169,6 +169,10 @@ class SandboxManager:
             return False
 
     # ------------------------------------------------------------------ volumes
+    def set_owner(self, project_id: str, owner_id: str) -> None:
+        """Whose project it is, where the database does not say so: before its row is written, and after it is deleted.
+        Only HostedManager needs it."""
+
     async def ensure_volume(self, project_id: str) -> str:
         name = volume_name(project_id)
 
@@ -803,7 +807,7 @@ _manager: SandboxManager | None = None
 def get_manager() -> SandboxManager:
     global _manager
     if _manager is None:
-        if get_settings().SANDBOX_BACKEND == "e2b":
+        if get_settings().SANDBOX_BACKEND == "vercel":
             from app.sandbox.hosted import HostedManager
 
             _manager = HostedManager()

@@ -1770,20 +1770,41 @@ The owner asked for a stronger check that generated code does what the request s
     Render, which is in the same region. The branch is deleted.
   - Integration tests on a local Postgres 18 (hosted backend, stand-in): 87 passed, 2 skipped.
   - The Neon plugin of Claude Code (skills and MCP server) is installed for the owner's user.
-- **Paused by the owner (2026-12-21, 23:40):** they want the Vercel link of the local app to work now
-  (https://hybrid-agent-sigma.vercel.app, checked: it does while this PC is on). Nothing is pushed or deployed on Render.
-- **If it continues: Vercel Sandbox instead of E2B** (owner said yes on 12-21; no card, renews monthly). No code is changed
-  for it yet. Measured on the real service (region `pdx1`, Python library `vercel-sandbox` 1.5.0):
-  - Design: one 1 GB drive per visitor for the files of all their projects (free plan: 15 GB, so 15 visitors with files at
-    once), and throwaway sandboxes (`persistent=False`) started from a template sandbox with our tools.
-  - Create 1.3 to 2 s, stop 2.7 s. Files on a drive survive a stop, the time limit and deleting the running sandbox, also
-    without `sync`. A second writer gets 409 `drive_attached`. Processes and other files are lost.
-  - Commands run as root (`sudo=True`); `PATH` and `HOME` are then reset, so `enter.sh` must set them. Other variables get
-    through and are not in the process list. `Command.kill()` leaves the children running: use a cgroup and `cgroup.kill`.
-  - `GET /api/v2/sandboxes/sessions` gives CPU time, duration and traffic per finished run, also of deleted sandboxes. While
-    one runs the sandbox's own total shows 0, so read `/proc/stat` inside. Each start costs about 1.5 CPU seconds.
-  - Free per month: 5 CPU hours, 420 GB-hours, 5,000 starts, 20 GB out, 30 GB drive reads and writes. 45 minutes per run.
-  - Open: large uploads (20 MB through standard input took over 55 s from this PC), memory use of the library.
-- **Waiting on the owner to continue:** a Vercel access token, `SITE_ADMIN_EMAIL` and `SITE_ADMIN_PASSWORD` in
-  `.env.deploy`.
-- **Then:** build and test this part, push `render-deploy`, configure `Hybrid-agent`, deploy, check live.
+- **Paused by the owner for an hour (2026-12-21, 23:40)** to look at the Vercel link of the local app
+  (https://hybrid-agent-sigma.vercel.app: it works only while this PC is on).
+
+### 2026-12-22: The public site's sandboxes at Vercel instead of E2B (ADR 0049)
+- **Owner asks:** Vercel Sandbox instead of E2B ("yes vercel", 12-21), then "continue" with a Vercel token (12-22).
+- **Built:** `app/sandbox/hosted.py` rewritten (one drive per visitor, throwaway sandboxes, sessions as slots),
+  `hosted_usage.py` with the table `sandbox_runs` (migration `0005_sandbox_runs`) and the limits per site and visitor,
+  `hosted_template.py`, `sandbox/hosted-setup.sh`, `agent-tools/{enter.sh,slot.sh,run.py}`, new settings, a notice on
+  the sign-up page that unused files can be deleted. E2B's code is gone.
+- **Measured on the real service** (region `pdx1`, Python library `vercel-sandbox` 1.5.0):
+  - Create 1.3 to 2 s, stop 2.7 to 3.9 s. Files on a drive survive a stop, the time limit and deleting the running sandbox,
+    also without `sync`. A second writer gets 409 `drive_attached`. Processes and other files are lost.
+  - Commands run as root (`sudo=True`); `PATH` and `HOME` are then reset, so `enter.sh` sets them. Other variables get
+    through and are not in the process list.
+  - `Command.kill()` leaves the children running, so every command has a control group (`cgroup.kill`).
+  - `wait()` ends only when nobody holds the output any more. A server started with `&` kept its command "running" until
+    the time limit; `run.py` solves it.
+  - `GET /api/v2/sandboxes/sessions` (`limit` at most 50) gives CPU time, duration and traffic per run. The figures
+    disappear some time after a sandbox is deleted: stop, save the figures, then delete. While one runs they show 0, so
+    `/proc/stat` is read inside.
+  - One command takes 1.1 to 1.5 s from this PC, a 3 MB upload 17 s.
+- **Checked on the real service** (43 checks, all passed): no way to root, to the drive or to other sessions; 6 allowed and
+  7 blocked addresses; no mail port; the push token unreadable; pip, npm and git; time limit, Stop, background servers,
+  live output, 3 MB in and out, a full drive, a sandbox stopped behind our back, a restart of the site, a second project,
+  the limit message, and that nothing is left behind.
+- **Tests:** unit 673 passed, 1 skipped (it needs root); ruff, format and mypy clean. Integration on Docker: 165 passed. The same scenarios on
+  `HostedManager` with a stand-in for Vercel on local Docker (`TEST_SANDBOX=vercel`): 88 passed, 2 skipped (one new test
+  failed at first because it counted a process of the stand-in; corrected and passed). Frontend: ESLint clean, 142
+  Vitest tests, only the two known `LayoutProps` errors in `tsc`.
+- **Rehearsal** in the Render image with Render's limits, real Vercel sandboxes and real free Gemini models: start 34 s,
+  sign-up, 3 MB upload, import 36 s, a bug fixed in 165 s (45 s with local Docker on 12-21), files, terminal, changes.
+  At most 258 of 512 MB. The visitor's sandbox used 2.6 s of CPU. Nothing was left at Vercel after the project was
+  deleted.
+- **Render:** the API key in `.env.deploy` may read and change the service, but Render answers 403 to everything about its
+  environment variables. So the owner pastes them: `.env.render-site` (git ignores it) holds all 24, with a new random
+  admin password that is also in `.env.deploy`.
+- **Next:** push `render-deploy`, point `Hybrid-agent` at it, deploy, check live (sign-up, country header, live events,
+  upload speed, a whole session).

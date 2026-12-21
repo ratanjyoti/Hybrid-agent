@@ -398,5 +398,6 @@ async def delete_project(
         raise bad_request("confirm_required", "Pass ?confirm=<project name> to delete this project")
     volume = project.volume_name
     await db.delete(project)
-    await enqueue(db, "delete_project_volume", {"project_id": project_id, "volume": volume}, commit=False)
+    payload = {"project_id": project_id, "volume": volume, "owner_id": user.id}
+    await enqueue(db, "delete_project_volume", payload, commit=False)
     await db.commit()
