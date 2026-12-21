@@ -73,3 +73,17 @@
     ends a waiting response; the default stays open.
   - `test_m1_api.py::test_cookie_secure_when_the_browser_used_https`.
   - `test_core.py::test_origin_check_several_origins` and `test_origin_check_pattern_for_one_vercel_project`.
+
+## Correction (2026-12-14, ADR 0040)
+- **The sign-in limit was not shared by all callers.** Consequences above says every request behind the tunnel
+  comes from the tunnel container's address, so all callers share one bucket of 10 attempts a minute. That was
+  wrong.
+  - Uvicorn runs with `--forwarded-allow-ips='*'`, so the limit counted per LEFTMOST `X-Forwarded-For` entry.
+  - The browser chooses that entry. Through the tunnel the forged value always won; through Vercel it sometimes
+    did (QA finding AUTH-SECURITY-01).
+  - So each caller had a bucket of their own choosing. A caller could get unlimited guesses, or fill the owner's
+    bucket.
+- **Now (ADR 0040):** a limit per account (10 failures in 15 minutes), plus a limit of 30 a minute per address. The
+  address is the RIGHTMOST `X-Forwarded-For` entry, which the proxy next to the API writes.
+- **The `*` in `APP_ORIGIN`** now matches letters and digits only: no hyphen and no dot. It still covers each
+  deployment's own URL. A git-branch alias (`<project>-git-<branch>-<team>.vercel.app`) has to be listed in full.

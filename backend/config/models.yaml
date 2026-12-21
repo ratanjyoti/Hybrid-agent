@@ -303,6 +303,7 @@ models:
         terms: trial
         data_training: unknown
         prompt_includes_cache: true
+        prompt_cache: none  # measured 2026-12-15: 118 executor calls, 1.34M input tokens, 0 cached (ADR 0045)
       - id: deepinfra-nemotron-3-ultra
         litellm_model: deepinfra/nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B
         key_env: DEEPINFRA_API_KEY

@@ -233,6 +233,7 @@ class CaseResult:
     command: str
     status: str  # passed | failed | error
     output: str = ""
+    passed_tests: int = 0  # tests in this file that passed (ADR 0045: a failed file can still hold evidence)
 
 
 def confirm_message(request: str, contract: Contract, failed: list[CaseResult]) -> str:
@@ -273,10 +274,14 @@ def violation_feedback(contract: Contract | None, cases: list[CaseResult]) -> st
     return "\n".join(lines)
 
 
-def summary_note(contract: Contract | None, passed: int, questions: list[str]) -> str:
+def summary_note(contract: Contract | None, passed: int, questions: list[str], partly: int = 0) -> str:
     parts = []
     if passed:
         parts.append(f"Logic check: {passed} independent test{'s' if passed != 1 else ''} passed.")
+    if partly:
+        parts.append(
+            f"Logic check: {partly} independent test file{'s' if partly != 1 else ''} passed in part."
+        )
     if contract is not None and contract.assumptions:
         parts.append("Assumed: " + "; ".join(contract.assumptions[:5]))
     if questions:
@@ -463,7 +468,11 @@ class LogicChecker:
             if verdicts.get(c.n, "unclear") == "unclear"
         ]
         passed = [c for c in cases if c.status == "passed"]
-        if not passed:
+        # ADR 0045: a file whose failure is no violation (a wrong test, an unclear requirement) still ran tests that
+        # passed. They are evidence; without them a file covering every requirement left the check inconclusive,
+        # and an inconclusive check asks for a review.
+        partly = [c for c in failed if c.passed_tests > 0]
+        if not passed and not partly:
             return await self._insufficient(
                 task_id,
                 run_id,
@@ -482,7 +491,7 @@ class LogicChecker:
             duration_ms=int((time.monotonic() - started) * 1000),
         )
         await self.verifier.record(task_id, run_id, stage)
-        return LogicResult("passed", stage, note=summary_note(contract, len(passed), questions))
+        return LogicResult("passed", stage, note=summary_note(contract, len(passed), questions, len(partly)))
 
     # -------------------------------------------------------------- steps
     @staticmethod
@@ -568,6 +577,7 @@ class LogicChecker:
                 res, parsed = await self.verifier.run_tests(c.command, float(self.settings.test_timeout_s))
                 c.status = classify_run(res.exit_code, res.timed_out, parsed, res.output)
                 c.output = res.output
+                c.passed_tests = int(parsed.get("passed") or 0)
         finally:
             paths = " ".join(shlex.quote(c.path) for c in cases)
             try:
@@ -610,13 +620,21 @@ class LogicChecker:
             return {}
         assert isinstance(parsed, LogicReview)
         numbers = {c.n for c in failed}
-        return {j.test: j.verdict for j in parsed.judgements if j.test in numbers}
+        # A file with several failing tests can get one judgement per test under the file's number: a violation in
+        # any of them is the file's verdict, so a test_wrong for another test cannot hide it (ADR 0045).
+        verdicts: dict[int, str] = {}
+        for j in parsed.judgements:
+            if j.test in numbers and verdicts.get(j.test) != "violation":
+                verdicts[j.test] = j.verdict
+        return verdicts
 
     # -------------------------------------------------------------- results
     def _excerpt(self, contract: Contract | None, cases: list[CaseResult], verdicts: dict[int, str]) -> str:
         lines = ["Requirements:", contract_text(contract) if contract else "(none)", "", "Tests:"]
         for c in cases:
             status = c.status if c.status != "failed" else f"failed ({verdicts.get(c.n, 'unclear')})"
+            if c.status == "failed" and c.passed_tests:
+                status = status[:-1] + f"; {c.passed_tests} of its tests passed)"
             lines.append(f"- {case_name(c.n, c.test)}: {status}")
         return "\n".join(lines)
 

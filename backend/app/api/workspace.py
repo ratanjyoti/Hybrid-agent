@@ -6,6 +6,7 @@ their output as events.
 
 from __future__ import annotations
 
+import posixpath
 import re
 from typing import Annotated, Any, Literal
 from urllib.parse import quote, urlsplit
@@ -16,6 +17,7 @@ from sqlalchemy import select
 
 from app import rpc
 from app.api.deps import DB, CurrentUser
+from app.api.projects import get_owned_project
 from app.api.sessions import get_owned_session
 from app.core.errors import bad_request, conflict
 from app.core.ids import new_id
@@ -34,11 +36,18 @@ PUSH_TOKEN_TTL_S = 120
 
 
 def _rel(path: str) -> str:
+    """A worktree-relative path, normalised. Refused: absolute paths, any '..', and anything in a .git directory.
+
+    The path is normalised before the check, so './.git', './/.git' and 'sub/.git/config' are caught too
+    (AUTH-SECURITY-02: only the first segment was checked). The sandbox's fileops.py refuses .git paths as well.
+    """
     p = path.strip().replace("\\", "/")
-    if p in {"", "."}:
+    if len(p) > 1000 or "\x00" in p or p.startswith("/") or ".." in p.split("/"):
+        raise bad_request("path_outside", "The path must stay inside the project")
+    p = posixpath.normpath(p) if p else "."
+    if p == ".":
         return "."
-    parts = p.lstrip("/").split("/")
-    if p.startswith("/") or ".." in parts or parts[0] == ".git" or len(p) > 1000:
+    if ".git" in p.split("/"):
         raise bad_request("path_outside", "The path must stay inside the project")
     return p
 
@@ -314,6 +323,20 @@ async def list_files(session_id: str, db: DB, user: CurrentUser) -> Any:
     s = await get_owned_session(db, user.id, session_id)
     await db.close()
     return await _call("files", {"session_id": s.id})
+
+
+@router.get("/projects/{project_id}/files", response_model=FilesOut)
+async def list_project_files(project_id: str, db: DB, user: CurrentUser) -> Any:
+    """Every file at the project's default-branch HEAD, for the @ picker on Home, where there is no session yet.
+
+    The worker answers with the same shape as the session list (op `project_files`: `git ls-tree` in the project's
+    repository, no worktree needed)."""
+    project = await get_owned_project(db, user.id, project_id)
+    if project.status != "ready":
+        raise conflict("project_not_ready", "The project is not ready yet (import still running or failed)")
+    pid, branch = project.id, project.default_branch
+    await db.close()
+    return await _call("project_files", {"project_id": pid, "branch": branch})
 
 
 @router.get("/sessions/{session_id}/file", response_model=FileOut)

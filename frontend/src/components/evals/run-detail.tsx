@@ -21,6 +21,7 @@ interface Metrics {
   tasks: number;
   resolved: number;
   resolve_rate: number;
+  resolve_rate_ci?: [number, number] | null; // missing in runs summarised before 2026-12-14
   cost_usd: number;
   cost_per_task: number;
   cost_per_resolved: number | null;
@@ -61,6 +62,11 @@ const points = (v: number) => `${v > 0 ? "+" : v < 0 ? "−" : "±"}${Math.abs(v
 
 const ROWS: { label: string; value: (m: Metrics) => string; hint?: string }[] = [
   { label: "Resolved", value: (m) => `${m.resolved} of ${m.tasks} (${pct(m.resolve_rate)})`, hint: "Hidden tests pass" },
+  {
+    label: "Resolve rate, 95 % CI",
+    value: (m) => (m.resolve_rate_ci ? `${pct(m.resolve_rate_ci[0])} to ${pct(m.resolve_rate_ci[1])}` : "-"),
+    hint: "Wilson interval: with few tasks it is wide",
+  },
   { label: "Cost", value: (m) => usd(m.cost_usd, 4) },
   { label: "Cost per task", value: (m) => usd(m.cost_per_task, 4) },
   { label: "Cost per resolved task", value: (m) => (m.cost_per_resolved == null ? "-" : usd(m.cost_per_resolved, 4)) },
@@ -195,7 +201,15 @@ function ComparisonCard({ c }: { c: Comparison }) {
   );
 }
 
-function Cell({ r }: { r: EvalResult | undefined }) {
+function Cell({ r, finished }: { r: EvalResult | undefined; finished: boolean }) {
+  if (!r && finished) {
+    // The run ended (failed, stopped) before this item started: it will not run.
+    return (
+      <span className="inline-flex items-center gap-1 text-text-muted" data-testid="eval-cell" data-result="not_run">
+        <CircleDashed className="size-3.5" aria-hidden /> Not run
+      </span>
+    );
+  }
   if (!r) return <span className="text-text-muted">waiting</span>;
   const kind = r.status === "skipped" ? "skipped" : r.status === "error" ? "error" : r.resolved ? "pass" : "fail";
   const view = {
@@ -236,6 +250,7 @@ function TaskMatrix({ run }: { run: EvalRunDetail }) {
   const ids = run.tasks.length ? run.tasks.map((t) => t.id) : [...new Set(run.results.map((r) => r.task_ref))].sort();
   const info = Object.fromEntries(run.tasks.map((t) => [t.id, t]));
   const reps = Array.from({ length: run.repeats }, (_, i) => i);
+  const finished = !isEvalActive(run.status);
   return (
     <section aria-labelledby="tasks-h" className="space-y-2 rounded-xl border bg-surface p-4">
       <h2 id="tasks-h" className="text-body font-medium">
@@ -267,7 +282,10 @@ function TaskMatrix({ run }: { run: EvalRunDetail }) {
                   </td>
                   {run.profiles.map((p) => (
                     <td key={p} className="py-2 pr-3">
-                      <Cell r={run.results.find((r) => r.task_ref === id && r.profile === p && r.repeat === rep)} />
+                      <Cell
+                        r={run.results.find((r) => r.task_ref === id && r.profile === p && r.repeat === rep)}
+                        finished={finished}
+                      />
                     </td>
                   ))}
                 </tr>

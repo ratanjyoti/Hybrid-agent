@@ -303,6 +303,9 @@ class RoutingDefaults(_Strict):
     # ADR 0034: an executor run that has changed no file after this many steps gets one note to make the change now.
     # In every finished live run the first change came by step 6. 0 turns it off.
     write_note_steps: int = Field(default=8, ge=0)
+    # ADR 0045: on an endpoint that caches nothing, an executor run stops re-sending the README and the repo map
+    # after its first file change (they are about a third of each step's input on a real project).
+    slim_context_after_change: bool = True
     logic_check: LogicCheckSettings = Field(default_factory=LogicCheckSettings)  # ADR 0016
 
 

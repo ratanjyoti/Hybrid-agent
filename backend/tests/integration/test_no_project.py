@@ -157,3 +157,26 @@ async def test_a_follow_up_build_request_moves_a_chat_into_a_new_project(stack: 
     assert row.worktree_path and row.base_commit
     events = await events_of(sid)
     assert len(payloads(events, "session.project")) == 1 and payloads(events, "plan.proposed")
+
+
+async def test_a_new_projects_plan_has_no_public_api_risk(stack: Stack, chat: str) -> None:
+    """ADR 0045: nothing in a new project is published, so its plan drops public_api and keeps the other tags. A
+    revised plan drops it too, although the intake does not label the revise message new_project."""
+    sid = await start(stack, chat, "[fake:m45_new_project] code a scheduler", "build")
+    await wait_db(lambda: _session_status(sid, "waiting_approval"), timeout=120)
+    plan = (await stack.http.get(f"/api/v1/sessions/{sid}/plan")).json()
+    assert [t["risk_tags"] for t in plan["tasks"]] == [["security"]]
+
+    feedback = "[fake:m45_new_project_revise] keep it small"
+    r = await stack.http.post(f"/api/v1/plans/{plan['id']}/reject", json={"feedback": feedback})
+    assert r.status_code == 200, r.text
+
+    async def revised() -> bool:
+        p = (await stack.http.get(f"/api/v1/sessions/{sid}/plan")).json()
+        return bool(p) and p["id"] != plan["id"] and p["status"] == "draft"
+
+    await wait_db(revised, timeout=120)
+    again = (await stack.http.get(f"/api/v1/sessions/{sid}/plan")).json()
+    assert [t["risk_tags"] for t in again["tasks"]] == [["security"]]
+    events = await events_of(sid)
+    assert len(payloads(events, "plan.proposed")) == 2 and not payloads(events, "error")

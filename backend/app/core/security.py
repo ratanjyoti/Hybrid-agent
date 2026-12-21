@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import re
+import secrets
 from datetime import UTC, datetime, timedelta
+from functools import cache
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -30,6 +32,21 @@ def verify_password(password_hash: str, password: str) -> bool:
         return False
 
 
+@cache
+def _dummy_hash() -> str:
+    """A hash of a random password nobody knows, made once per process with the same parameters as real hashes."""
+    return _hasher.hash(secrets.token_urlsafe(24))
+
+
+def verify_login(password_hash: str | None, password: str) -> bool:
+    """Check a sign-in. An unknown email (`password_hash` None) still costs one Argon2 verify, so the answer time does
+    not show whether an account exists (QA AUTH-SECURITY-06, ADR 0040)."""
+    if password_hash is None:
+        verify_password(_dummy_hash(), password)
+        return False
+    return verify_password(password_hash, password)
+
+
 def create_token(settings: Settings, user_id: str, now: datetime | None = None) -> str:
     issued = now or datetime.now(UTC)
     payload = {"sub": user_id, "iat": int(issued.timestamp()), "exp": int((issued + TOKEN_TTL).timestamp())}
@@ -48,9 +65,9 @@ SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 
 def origin_matches(origin: str, allowed: set[str]) -> bool:
-    """Exact match, or an entry with one `*` that stands for letters, digits and hyphens inside one host label, e.g.
-    `https://my-app-*-my-team.vercel.app` for every Vercel address of one project (ADR 0019). A `*` never matches a
-    dot, so it cannot reach into another domain."""
+    """Exact match, or an entry with one `*` that stands for one run of letters and digits, e.g.
+    `https://my-app-*-my-team.vercel.app` for each deployment's own Vercel address (ADR 0019). A `*` matches no dot,
+    so it cannot reach into another domain, and no hyphen, so `my-app-evil-x-my-team` does not pass (ADR 0040)."""
     origin = origin.rstrip("/").lower()
     for a in allowed:
         a = a.lower()
@@ -59,7 +76,7 @@ def origin_matches(origin: str, allowed: set[str]) -> bool:
                 return True
         elif a.count("*") == 1:
             head, tail = a.split("*")
-            if re.fullmatch(re.escape(head) + r"[a-z0-9-]+" + re.escape(tail), origin):
+            if re.fullmatch(re.escape(head) + r"[a-z0-9]+" + re.escape(tail), origin):
                 return True
     return False
 

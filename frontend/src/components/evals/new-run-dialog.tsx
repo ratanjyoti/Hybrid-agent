@@ -12,8 +12,23 @@ import { Label } from "@/components/ui/label";
 import { errorMessage } from "@/lib/api/client";
 import { useEvalEstimate, useEvalTasks, useStartEval, type EvalEstimateIn } from "@/lib/api/hooks";
 import { usd } from "@/lib/format";
+import { cn } from "@/lib/utils";
 
 type Profile = EvalEstimateIn["profiles"][number];
+
+export const DEFAULT_DATASET = "evals/tasks";
+const MAX_REPEATS = 10;
+
+/** The whole number in lo..hi that a typed value stands for (blank or not a number: lo). */
+function clampInt(text: string, lo: number, hi: number): number {
+  const v = Math.trunc(Number(text));
+  return Number.isFinite(v) && v >= lo ? Math.min(v, hi) : lo;
+}
+
+function inRange(text: string, lo: number, hi: number): boolean {
+  const v = Number(text);
+  return text.trim() !== "" && Number.isInteger(v) && v >= lo && v <= hi;
+}
 
 export const PROFILE_TEXT: Record<string, string> = {
   hybrid: "Hybrid",
@@ -27,34 +42,60 @@ const PROFILES: { value: Profile; help: string }[] = [
 ];
 
 /**
- * New evaluation run (plan 15): profiles, tasks, repeats, a required cost cap and the estimate. Against real models
- * the owner has to tick the approval of the estimate before Start is enabled.
+ * New evaluation run (plan 7.4, 15): dataset, profiles, tasks, repeats, a required cost cap and the estimate. Against
+ * real models the owner has to tick the approval of the estimate before Start is enabled.
  */
 export function NewRunDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
   const router = useRouter();
   const ids = useId();
-  const tasks = useEvalTasks();
+  const [dataset, setDataset] = useState(DEFAULT_DATASET);
+  const [datasetDraft, setDatasetDraft] = useState(DEFAULT_DATASET);
+  const tasks = useEvalTasks(dataset);
   const start = useStartEval();
   const [profiles, setProfiles] = useState<Profile[]>(["hybrid", "frontier_only"]);
-  const [limit, setLimit] = useState("10");
+  const [limit, setLimit] = useState<string | null>(null); // null: every task of the dataset
   const [repeats, setRepeats] = useState("1");
   const [cap, setCap] = useState("");
   const [approved, setApproved] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const max = tasks.data?.tasks.length ?? 10;
-  const n = Math.min(Math.max(1, Number(limit) || 1), max);
-  const r = Math.min(Math.max(1, Number(repeats) || 1), 10);
-  const q: EvalEstimateIn = { dataset: "evals/tasks", profiles, limit: n, repeats: r };
+  const taskCount = tasks.data?.tasks.length;
+  const max = taskCount || 10;
+  const limitText = limit ?? String(max);
+  // The request uses the nearest allowed value; the field is flagged until it shows that value (QA pages-config-11).
+  const n = clampInt(limitText, 1, max);
+  const r = clampInt(repeats, 1, MAX_REPEATS);
+  const limitOk = inRange(limitText, 1, max);
+  const repeatsOk = inRange(repeats, 1, MAX_REPEATS);
+  const q: EvalEstimateIn = { dataset, profiles, limit: n, repeats: r };
   const est = useEvalEstimate(q, open);
   const live = est.data ? est.data.llm_mode !== "fake" : false;
   const capNum = Number(cap);
   const capOk = cap.trim() !== "" && Number.isFinite(capNum) && capNum > 0;
-  const canStart = profiles.length > 0 && capOk && est.isSuccess && (!live || approved) && !start.isPending;
+  const canStart =
+    profiles.length > 0 &&
+    limitOk &&
+    repeatsOk &&
+    capOk &&
+    !tasks.isError &&
+    taskCount !== 0 &&
+    est.isSuccess &&
+    (!live || approved) &&
+    !start.isPending;
 
   const toggle = (p: Profile, on: boolean) => {
     setApproved(false);
     setProfiles((cur) => (on ? PROFILES.map((x) => x.value).filter((x) => x === p || cur.includes(x)) : cur.filter((x) => x !== p)));
+  };
+
+  // The dataset is applied when the field is left, not on every key: a half-typed folder is not worth an error.
+  const applyDataset = () => {
+    const next = datasetDraft.trim() || DEFAULT_DATASET;
+    setDatasetDraft(next);
+    if (next === dataset) return;
+    setDataset(next);
+    setLimit(null);
+    setApproved(false);
   };
 
   const submit = () => {
@@ -81,6 +122,38 @@ export function NewRunDialog({ open, onOpenChange }: { open: boolean; onOpenChan
             resolved.
           </DialogDescription>
         </DialogHeader>
+
+        <div className="space-y-1">
+          <Label htmlFor={`${ids}-dataset`} className="text-small">
+            Dataset
+          </Label>
+          <Input
+            id={`${ids}-dataset`}
+            value={datasetDraft}
+            spellCheck={false}
+            autoComplete="off"
+            aria-invalid={tasks.isError || taskCount === 0}
+            aria-describedby={`${ids}-dataset-help`}
+            onChange={(e) => setDatasetDraft(e.target.value)}
+            onBlur={applyDataset}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") applyDataset();
+            }}
+          />
+          <p
+            id={`${ids}-dataset-help`}
+            className={cn("text-caption", tasks.isError || taskCount === 0 ? "text-danger-text" : "text-text-muted")}
+            data-testid="eval-dataset-help"
+          >
+            {tasks.isError
+              ? errorMessage(tasks.error)
+              : taskCount === 0
+                ? "No task files in this folder."
+                : taskCount !== undefined
+                  ? `A folder under evals/ with task files: ${taskCount} ${taskCount === 1 ? "task" : "tasks"}.`
+                  : "A folder under evals/ with task files."}
+          </p>
+        </div>
 
         <fieldset className="space-y-2">
           <legend className="text-small font-medium">Profiles to compare</legend>
@@ -111,12 +184,21 @@ export function NewRunDialog({ open, onOpenChange }: { open: boolean; onOpenChan
               type="number"
               min={1}
               max={max}
-              value={limit}
+              step={1}
+              value={limitText}
+              aria-invalid={!limitOk}
+              aria-describedby={limitOk ? undefined : `${ids}-limit-help`}
               onChange={(e) => {
                 setLimit(e.target.value);
                 setApproved(false);
               }}
+              onBlur={() => setLimit((cur) => (cur === null ? null : String(n)))}
             />
+            {!limitOk && (
+              <p id={`${ids}-limit-help`} className="text-caption text-danger-text">
+                Use 1 to {max}.
+              </p>
+            )}
           </div>
           <div className="space-y-1">
             <Label htmlFor={`${ids}-repeats`} className="text-small">
@@ -126,13 +208,22 @@ export function NewRunDialog({ open, onOpenChange }: { open: boolean; onOpenChan
               id={`${ids}-repeats`}
               type="number"
               min={1}
-              max={10}
+              max={MAX_REPEATS}
+              step={1}
               value={repeats}
+              aria-invalid={!repeatsOk}
+              aria-describedby={repeatsOk ? undefined : `${ids}-repeats-help`}
               onChange={(e) => {
                 setRepeats(e.target.value);
                 setApproved(false);
               }}
+              onBlur={() => setRepeats(String(r))}
             />
+            {!repeatsOk && (
+              <p id={`${ids}-repeats-help`} className="text-caption text-danger-text">
+                Use 1 to {MAX_REPEATS}.
+              </p>
+            )}
           </div>
           <div className="space-y-1">
             <Label htmlFor={`${ids}-cap`} className="text-small">
@@ -156,7 +247,10 @@ export function NewRunDialog({ open, onOpenChange }: { open: boolean; onOpenChan
         </div>
 
         <div className="space-y-2 rounded-lg border bg-surface-2/60 p-3 text-small" aria-live="polite" data-testid="eval-estimate">
-          {est.isPending ? (
+          {profiles.length === 0 ? (
+            // The estimate query does not run without a profile, so it would stay "pending" for good.
+            <p className="text-text-muted">Pick at least one profile to see the estimate.</p>
+          ) : est.isPending ? (
             <p className="text-text-muted">Estimating...</p>
           ) : est.isError ? (
             <p className="text-danger-text">{errorMessage(est.error)}</p>

@@ -21,7 +21,7 @@ from app.core.logging import get_logger
 from app.events.writer import EventSink
 from app.llm.client import ModelClient
 from app.registry.registry import NoModelAvailable
-from app.registry.schema import Budget, RoutingDefaults, cache_mode
+from app.registry.schema import Budget, Endpoint, ModelSpec, RoutingDefaults, cache_mode
 from app.sandbox.detect import VerifyConfig
 from app.sandbox.manager import SandboxManager
 
@@ -172,6 +172,12 @@ def run_budget(job_budget: Budget, kind: str, tier: str, defaults: RoutingDefaul
     return job_budget.model_copy(update={"max_input_tokens": open_tokens})
 
 
+def wants_slim_context(kind: str, work_role: str, model: ModelSpec, endpoint: Endpoint) -> bool:
+    """ADR 0045: an executor run on an endpoint that caches nothing drops the README and repo map after its first
+    change. Planner, ask and check runs, and endpoints that cache, keep the whole context."""
+    return kind == "executor" and work_role in EXECUTOR_ROLES and cache_mode(model, endpoint) == "none"
+
+
 async def start_run(
     job: ExecutorJob,
     sandbox: SandboxHandle,
@@ -252,6 +258,7 @@ async def start_run(
         # budget it is asked for the plan instead of being stopped with none.
         mask_keep=PLANNER_KEEP_RESULTS if job.kind == "planner" else None,
         wrap_up=job.kind == "planner",
+        slim_context=wants_slim_context(job.kind, work_role, selection.model, selection.endpoint),
     )
     active = ActiveRun(job, run.id, state, None, store, events, selection.model.display_name)
     try:

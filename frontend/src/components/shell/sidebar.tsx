@@ -60,7 +60,13 @@ function UserMenu({ compact }: { compact: boolean }) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size={compact ? "icon" : "sm"} className={cn(!compact && "w-full justify-start gap-2")} aria-label="Account menu">
+        <Button
+          variant="ghost"
+          size={compact ? "icon" : "sm"}
+          className={cn(!compact && "w-full justify-start gap-2")}
+          // The name starts with the visible text (the email), so voice control finds it (WCAG 2.5.3).
+          aria-label={compact ? "Account menu" : `${email || "Account"}, account menu`}
+        >
           <UserRound className="size-4" aria-hidden />
           {!compact && <span className="truncate">{email || "Account"}</span>}
         </Button>
@@ -83,10 +89,25 @@ function UserMenu({ compact }: { compact: boolean }) {
   );
 }
 
-/** Left sidebar (plan 7.4): 264 px, collapses to a 56 px rail (Ctrl/Cmd+B). */
-export function Sidebar({ mobile = false, onNavigate }: { mobile?: boolean; onNavigate?: () => void }) {
-  const collapsed = useUi((s) => s.sidebarCollapsed) && !mobile;
-  const toggle = useUi((s) => s.toggleSidebar);
+/**
+ * Left sidebar (plan 7.4): 264 px, collapses to a 56 px rail (Ctrl/Cmd+B). The shell passes `collapsed` and
+ * `onToggle` when the width decides (the rail between 900 and 1279 px, plan 7.9); otherwise the saved choice applies.
+ */
+export function Sidebar({
+  mobile = false,
+  onNavigate,
+  collapsed: collapsedProp,
+  onToggle,
+}: {
+  mobile?: boolean;
+  onNavigate?: () => void;
+  collapsed?: boolean;
+  onToggle?: () => void;
+}) {
+  const saved = useUi((s) => s.sidebarCollapsed);
+  const toggleSaved = useUi((s) => s.toggleSidebar);
+  const collapsed = !mobile && (collapsedProp ?? saved);
+  const toggle = onToggle ?? toggleSaved;
   const pathname = usePathname();
   const [query, setQuery] = useState("");
 
@@ -100,7 +121,7 @@ export function Sidebar({ mobile = false, onNavigate }: { mobile?: boolean; onNa
         aria-current={active ? "page" : undefined}
         aria-label={collapsed ? item.label : undefined}
         className={cn(
-          "flex h-8 items-center gap-2.5 rounded-md px-2 text-small text-text-muted transition-colors hover:bg-surface-3 hover:text-text",
+          "flex h-8 items-center gap-2.5 rounded-md px-2 text-small text-text-muted transition-colors hover:bg-surface-3 hover:text-text max-[899px]:h-10",
           active && "bg-brand-soft text-text",
           collapsed && "justify-center px-0",
         )}
@@ -163,7 +184,7 @@ export function Sidebar({ mobile = false, onNavigate }: { mobile?: boolean; onNa
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search sessions"
-              className="h-8 w-full rounded-lg border bg-surface pr-2 pl-8 text-small placeholder:text-text-muted focus-visible:border-brand-border"
+              className="h-8 w-full rounded-lg border bg-surface pr-2 pl-8 text-small placeholder:text-text-muted focus-visible:border-brand-border max-[899px]:h-10"
             />
           </label>
           <div className="-mx-1 min-h-0 flex-1 overflow-y-auto px-1">

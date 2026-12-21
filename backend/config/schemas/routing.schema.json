@@ -212,6 +212,11 @@
           "title": "Skip Plan Small Tasks",
           "type": "boolean"
         },
+        "slim_context_after_change": {
+          "default": true,
+          "title": "Slim Context After Change",
+          "type": "boolean"
+        },
         "small_budget": {
           "$ref": "#/$defs/Budget"
         },

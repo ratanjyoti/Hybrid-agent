@@ -9,7 +9,10 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.schemas import PlanResult, PlanTask
+from app.core.logging import get_logger
 from app.db.models import Plan, Task
+
+log = get_logger(__name__)
 
 MAX_TASKS = 30
 SKIPPED_SUMMARY = "Skipped by you"  # a plan task the user skipped after it failed (status cancelled)
@@ -29,6 +32,18 @@ def clean_tasks(tasks: list[PlanTask]) -> list[PlanTask]:
         deps = [d for d in dict.fromkeys(t.depends_on) if d in seen]
         out.append(t.model_copy(update={"id": key, "depends_on": deps}))
         seen.add(key)
+    return out
+
+
+def new_project_risks(tasks: list[PlanTask]) -> list[PlanTask]:
+    """ADR 0045: nothing in a new project is published yet, so no task can break existing callers: `public_api`
+    is dropped. Every risk tag sends a task to the frontier executor (routing rule R2), so a wrong one costs money."""
+    out: list[PlanTask] = []
+    for t in tasks:
+        if "public_api" in t.risk_tags:
+            log.info("plan.risk_dropped", task=t.id, tag="public_api", why="new project")
+            t = t.model_copy(update={"risk_tags": [r for r in t.risk_tags if r != "public_api"]})
+        out.append(t)
     return out
 
 
@@ -83,12 +98,16 @@ def proposed_payload(plan: Plan) -> dict[str, Any]:
     }
 
 
-async def store_plan(db: AsyncSession, session_id: str, result: PlanResult, model_id: str | None) -> Plan:
+async def store_plan(
+    db: AsyncSession, session_id: str, result: PlanResult, model_id: str | None, *, new_project: bool = False
+) -> Plan:
     """Supersede older draft plans of the session and store this one as the draft to decide on."""
     await db.execute(
         update(Plan).where(Plan.session_id == session_id, Plan.status == "draft").values(status="superseded")
     )
     tasks = clean_tasks(result.tasks)
+    if new_project:
+        tasks = new_project_risks(tasks)
     plan = Plan(
         session_id=session_id,
         status="draft",

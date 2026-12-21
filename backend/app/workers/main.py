@@ -1,8 +1,10 @@
 """Worker process: `python -m app.workers.main`.
 
-Runs WORKER_CONCURRENCY job slots as asyncio tasks. Each slot claims a job (FOR UPDATE SKIP LOCKED), runs its handler
-with a heartbeat every 20 s, and records the outcome. A janitor marks stale running jobs as interrupted (never one
-this process is running); a job whose heartbeat finds it no longer running is dropped (ADR 0033).
+Runs WORKER_CONCURRENCY main job slots and WORKER_SHORT_CONCURRENCY short-job slots as asyncio tasks. Each slot claims
+a job (FOR UPDATE SKIP LOCKED), runs its handler with a heartbeat every 20 s, and records the outcome. Main slots take
+any kind, short kinds first; short slots take only short kinds, so an import or a terminal command never waits behind
+agent turns (ADR 0041). A janitor marks stale running jobs as interrupted (never one this process is running); a job
+whose heartbeat finds it no longer running is dropped (ADR 0033).
 """
 
 from __future__ import annotations
@@ -108,19 +110,21 @@ async def run_job(job: ClaimedJob, handlers: dict[str, Handler] | None = None) -
     return "done"
 
 
-async def _slot(worker_id: str, stop: asyncio.Event) -> None:
+async def _slot(worker_id: str, stop: asyncio.Event, *, short: bool = False) -> None:
+    """One job slot. A short slot claims only queue.SHORT_KINDS (ADR 0041)."""
+    lane = "short" if short else "main"
     while not stop.is_set():
         try:
             async with get_sessionmaker()() as db:
-                job = await queue.claim(db, worker_id)
+                job = await (queue.claim_short(db, worker_id) if short else queue.claim(db, worker_id))
         except Exception as exc:
-            log.warning("worker.claim_error", error_type=type(exc).__name__)
+            log.warning("worker.claim_error", lane=lane, error_type=type(exc).__name__)
             job = None
         if job is None:
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(stop.wait(), timeout=POLL_S)
             continue
-        log.info("job.start", job_id=job.id, kind=job.kind, attempt=job.attempts)
+        log.info("job.start", job_id=job.id, kind=job.kind, attempt=job.attempts, lane=lane)
         try:
             status = await run_job(job)
         except Exception as exc:
@@ -130,7 +134,14 @@ async def _slot(worker_id: str, stop: asyncio.Event) -> None:
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(stop.wait(), timeout=POLL_S)
             continue
-        log.info("job.end", job_id=job.id, kind=job.kind, status=status)
+        log.info("job.end", job_id=job.id, kind=job.kind, status=status, lane=lane)
+
+
+def start_slots(worker_id: str, stop: asyncio.Event, main: int, short: int) -> list[asyncio.Task[None]]:
+    """`main` slots for any job and `short` slots for short jobs only (ADR 0041)."""
+    return [asyncio.create_task(_slot(worker_id, stop)) for _ in range(main)] + [
+        asyncio.create_task(_slot(worker_id, stop, short=True)) for _ in range(short)
+    ]
 
 
 HEARTBEAT_FILE = "/tmp/ca-worker-alive"  # noqa: S108  (container-local liveness marker for the compose healthcheck)
@@ -220,9 +231,14 @@ async def main() -> None:
     if leftover:
         log.warning("worker.interrupted_leftover_jobs", job_ids=[j for j, _ in leftover])
         await announce_interrupted(leftover)
-    log.info("worker.start", worker_id=worker_id, concurrency=settings.WORKER_CONCURRENCY)
+    log.info(
+        "worker.start",
+        worker_id=worker_id,
+        concurrency=settings.WORKER_CONCURRENCY,
+        short_concurrency=settings.WORKER_SHORT_CONCURRENCY,
+    )
     tasks: list[asyncio.Task[Any]] = [
-        asyncio.create_task(_slot(worker_id, stop)) for _ in range(settings.WORKER_CONCURRENCY)
+        *start_slots(worker_id, stop, settings.WORKER_CONCURRENCY, settings.WORKER_SHORT_CONCURRENCY)
     ]
     tasks.append(asyncio.create_task(_janitor(stop)))
     tasks.append(asyncio.create_task(_liveness(stop)))

@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.agent.context import ProjectContextCache, TaskBrief
 from app.agent.control import ApprovalGate, CancelWatcher, set_session_status
-from app.agent.intake import finalize, repository_intake
+from app.agent.intake import NEW_PROJECT_FILES, finalize, repository_intake, scan_repo
 from app.agent.loop import EMPTY_ANSWER_REASONED, Outcome, OutcomeKind, RunCancelled, RunState, cancellable
 from app.agent.orchestrator import TaskOutcome, TaskRunner
 from app.agent.plans import (
@@ -774,6 +774,14 @@ class SessionTurn:
         return await self._single(sandbox, task, decision=decision, handoff=handoff, trigger="STOP")
 
     # ------------------------------------------------------------------ plans
+    async def _repo_is_new(self, sandbox: SandboxHandle) -> bool:
+        """Made here from a template (so never published) and still with fewer than NEW_PROJECT_FILES source files,
+        the threshold the intake uses for "almost empty" (ADR 0045). False when the scan fails."""
+        if not self.settings.get("template"):
+            return False
+        scan = await scan_repo(sandbox, [], [], self.cancel)
+        return scan is not None and scan.source_files < NEW_PROJECT_FILES
+
     async def _propose_plan(
         self, sandbox: SandboxHandle, *, deep: bool = False, files: list[str] | None = None
     ) -> TurnResult:
@@ -788,8 +796,12 @@ class SessionTurn:
             brief, PlanResult, task_id=None, with_model=True, role="planner_deep" if deep else "planner"
         )
         assert isinstance(parsed, PlanResult)
+        # ADR 0045: a project that is still new has published nothing, so no task can be public_api. This asks the
+        # repository, not the intake's label for this message, which is not new_project when a plan is revised.
+        public_api = any("public_api" in t.risk_tags for t in parsed.tasks)
+        new_project = public_api and await self._repo_is_new(sandbox)
         async with self.deps.sessionmaker() as db:
-            plan = await store_plan(db, self.session_id, parsed, model_id)
+            plan = await store_plan(db, self.session_id, parsed, model_id, new_project=new_project)
             await db.commit()
             payload = proposed_payload(plan)
             plan_id = plan.id

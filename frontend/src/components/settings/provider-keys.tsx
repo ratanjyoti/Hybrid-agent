@@ -109,7 +109,7 @@ function KeyRow({ k }: { k: ProviderKey }) {
                 Remove
               </Button>
             )}
-            <Button variant="outline" size="sm" onClick={() => setEditing(true)} aria-label={`${k.source ? "Replace" : "Add"} ${k.label} key`}>
+            <Button variant="outline" size="sm" onClick={() => setEditing(true)} aria-label={k.source ? `Replace ${k.label} key` : `Add key for ${k.label}`}>
               {k.source ? "Replace" : "Add key"}
             </Button>
           </div>

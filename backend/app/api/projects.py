@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
-from pydantic import BaseModel, Field, field_validator
+from pydantic import AfterValidator, BaseModel, Field, StringConstraints, field_validator
 from sqlalchemy import and_, or_, select
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -26,6 +26,21 @@ TEMPLATES = ("blank", "nextjs", "fastapi", "pylib")
 
 
 _GIT_URL = re.compile(r"^https://[A-Za-z0-9._~\-]+(:\d+)?/[A-Za-z0-9._~\-/]+?(\.git)?/?$")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+_BRANCH = re.compile(r"[A-Za-z0-9._/\-]+")
+
+
+def _one_line(v: str) -> str:
+    # PostgreSQL text cannot hold NUL (a 500 before), and a name is one line of plain text.
+    if _CONTROL.search(v):
+        raise ValueError("Must not contain control characters")
+    return v
+
+
+# Stripped before the length check, so a name of only spaces is a 422 instead of an empty name.
+ProjectName = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200), AfterValidator(_one_line)
+]
 
 
 class GitSource(BaseModel):
@@ -48,17 +63,40 @@ class EmptySource(BaseModel):
 
 
 class ProjectCreate(BaseModel):
-    name: str = Field(min_length=1, max_length=200)
+    name: ProjectName
     source: GitSource | EmptySource = Field(discriminator="type")
 
 
 class VerifyCommands(BaseModel):
-    setup: list[str] = Field(default_factory=list, max_length=20)
-    build: list[str] = Field(default_factory=list, max_length=20)
-    lint: list[str] = Field(default_factory=list, max_length=20)
-    typecheck: list[str] = Field(default_factory=list, max_length=20)
-    test: list[str] = Field(default_factory=list, max_length=20)
+    """Verification commands set in project settings. A stage left out, null or empty uses what the agent detects
+    (ADR 0043)."""
+
+    setup: list[str] | None = Field(default=None, max_length=20)
+    build: list[str] | None = Field(default=None, max_length=20)
+    lint: list[str] | None = Field(default=None, max_length=20)
+    typecheck: list[str] | None = Field(default=None, max_length=20)
+    test: list[str] | None = Field(default=None, max_length=20)
     test_narrow: str | None = Field(default=None, max_length=500)
+
+    @field_validator("setup", "build", "lint", "typecheck", "test")
+    @classmethod
+    def _commands(cls, v: list[str] | None) -> list[str] | None:
+        if v is None:
+            return None
+        if any("\x00" in c for c in v):
+            raise ValueError("Commands must not contain NUL characters")
+        return [c.strip() for c in v if c.strip()]
+
+    @field_validator("test_narrow")
+    @classmethod
+    def _narrow(cls, v: str | None) -> str | None:
+        if v is not None and "\x00" in v:
+            raise ValueError("Commands must not contain NUL characters")
+        return v
+
+    def override(self) -> dict[str, Any]:
+        """Only the stages that have commands: what project settings store."""
+        return {k: v for k, v in self.model_dump().items() if v}
 
 
 class ProjectSettings(BaseModel):
@@ -69,12 +107,18 @@ class ProjectSettings(BaseModel):
 
 
 class ProjectPatch(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=200)
-    default_branch: str | None = Field(
-        default=None, min_length=1, max_length=200, pattern=r"^[A-Za-z0-9._/\-]+$"
-    )
+    name: ProjectName | None = None
+    default_branch: str | None = Field(default=None, min_length=1, max_length=200)
     verify: VerifyCommands | None = None
     network: Literal["bridge", "none"] | None = None
+
+    @field_validator("default_branch")
+    @classmethod
+    def _branch(cls, v: str | None) -> str | None:
+        # A validator instead of a pattern, so the 422 says what to fix.
+        if v is not None and not _BRANCH.fullmatch(v):
+            raise ValueError("Use only letters, digits and . _ / -")
+        return v
 
 
 class ProjectOut(BaseModel):
@@ -204,7 +248,7 @@ async def create_project(body: ProjectCreate, db: DB, user: CurrentUser) -> Proj
     project = Project(
         id=pid,
         owner_id=user.id,
-        name=body.name.strip(),
+        name=body.name,
         source_type=body.source.type,
         repo_url=body.source.url if isinstance(body.source, GitSource) else None,
         volume_name=f"ca_ws_{pid.lower()}",
@@ -231,7 +275,7 @@ async def upload_project(
     db: DB,
     user: CurrentUser,
     settings: SettingsDep,
-    name: Annotated[str, Form(min_length=1, max_length=200)],
+    name: Annotated[ProjectName, Form()],
     file: Annotated[UploadFile, File()],
 ) -> ProjectOut:
     if not (file.filename or "").lower().endswith(".zip"):
@@ -252,7 +296,7 @@ async def upload_project(
     project = Project(
         id=pid,
         owner_id=user.id,
-        name=name.strip(),
+        name=name,
         source_type="zip",
         volume_name=f"ca_ws_{pid.lower()}",
         status="importing",
@@ -281,12 +325,17 @@ async def get_project(project_id: str, db: DB, user: CurrentUser) -> ProjectOut:
 async def patch_project(project_id: str, body: ProjectPatch, db: DB, user: CurrentUser) -> ProjectOut:
     project = await get_owned_project(db, user.id, project_id)
     if body.name is not None:
-        project.name = body.name.strip()
+        project.name = body.name
     if body.default_branch is not None:
         project.default_branch = body.default_branch
     new_settings = dict(project.settings or {})
     if body.verify is not None:
-        new_settings["verify"] = body.verify.model_dump()
+        # The whole override is replaced; with no stage set, the project goes back to the detected commands.
+        override = body.verify.override()
+        if override:
+            new_settings["verify"] = override
+        else:
+            new_settings.pop("verify", None)
     if body.network is not None:
         new_settings["network"] = body.network
     project.settings = new_settings

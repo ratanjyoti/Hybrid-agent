@@ -129,13 +129,34 @@ def test_agent_yaml_wins_over_detection() -> None:
 
 def test_settings_override_and_roundtrip() -> None:
     detected = detect(RepoSnapshot({"requirements.txt"}, has_tests_dir=True))
-    merged = merge_settings(detected, {"test": ["pytest -x"], "lint": []})
+    merged = merge_settings(detected, {"test": ["pytest -x"], "setup": [], "build": None})
     assert merged.source == "settings"
     assert merged.test == ["pytest -x"]
-    assert merged.lint == []
-    assert merged.setup == detected.setup
+    # An empty or null stage keeps the detected commands (ADR 0043).
+    assert merged.setup == detected.setup == ["pip install -r requirements.txt"]
     again = config_from_dict(merged.to_dict())
     assert again.test == ["pytest -x"] and again.source == "settings"
+
+
+def test_settings_with_only_empty_stages_change_nothing() -> None:
+    """What the settings page saved before ADR 0043 (every box empty) is no override at all."""
+    pyproject = '[project]\nname = "x"\n[project.optional-dependencies]\ndev = ["pytest", "ruff"]\n'
+    detected = detect(RepoSnapshot({"pyproject.toml"}, has_tests_dir=True, pyproject=pyproject))
+    saved = {"setup": [], "build": [], "lint": [], "typecheck": [], "test": [], "test_narrow": None}
+    for override in (saved, {}, None):
+        merged = merge_settings(detected, override)
+        assert merged.source == "detected"
+        assert merged.setup == ['pip install -e ".[dev]"']
+        assert merged.lint == ["ruff check --no-fix ."]
+        assert merged.test and not merged.is_empty()
+
+
+def test_settings_test_narrow_alone_is_an_override() -> None:
+    detected = detect(RepoSnapshot({"requirements.txt"}, has_tests_dir=True))
+    merged = merge_settings(detected, {"test_narrow": "pytest -q {target}"})
+    assert merged.source == "settings"
+    assert merged.test_narrow == "pytest -q {target}"
+    assert merged.test == detected.test
 
 
 def test_empty_repo_has_no_commands() -> None:

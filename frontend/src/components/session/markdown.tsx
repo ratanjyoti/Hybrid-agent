@@ -35,6 +35,12 @@ export function CopyButton({ text, label = "Copy", className }: { text: string; 
 
 const cache = new Map<string, string>();
 
+/**
+ * Shiki themes for code blocks. Every token colour of these reaches 4.5:1 on the code block's background
+ * (surface-2: mauve2 light, mauve3 dark), comments included; github-light and github-dark did not (ask-chat-05).
+ */
+export const CODE_THEMES = { light: "github-light-high-contrast", dark: "github-dark-default" } as const;
+
 /** Highlighted code with Shiki (both themes as CSS variables), loaded on first use. Plain text until it is ready. */
 function Highlighted({ code, lang }: { code: string; lang: string }) {
   const key = `${lang}\0${code}`;
@@ -50,7 +56,7 @@ function Highlighted({ code, lang }: { code: string; lang: string }) {
         const language = lang in bundledLanguages ? lang : "text";
         const out = await codeToHtml(code, {
           lang: language,
-          themes: { light: "github-light", dark: "github-dark" },
+          themes: CODE_THEMES,
           defaultColor: false,
         });
         cache.set(key, out);

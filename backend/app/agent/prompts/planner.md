@@ -13,5 +13,12 @@ reuse, how tests are named): your notes stay. When you are told to stop reading,
 and plan a task to check anything you could not read.
 For every task, fill files_hint with the files it will most likely read or change (the executor gets their contents at the start), and end its description with a short "Context:" note on what you found there (the relevant functions, how they work, what to reuse), so the executor does not have to explore again.
 Rules: reuse existing code and patterns; do not invent APIs or library features - if unsure, plan a task to check them;
-mark risk_tags and hard honestly; prefer boring, proven technology; include tests in every task that changes behaviour.
+prefer boring, proven technology; include tests in every task that changes behaviour; mark hard honestly.
+risk_tags: only the risks a task's own code carries. auth (login, sessions, tokens, permissions), crypto (hashing,
+encryption, signing), payments, migration (a schema or data migration of stored data that exists), concurrency
+(threads, processes or async tasks that share state, locks), public_api (can break existing callers of a published
+API or library; never in a new project, where nothing is published yet), security (code that guards a trust
+boundary: untrusted input from other people or the network, secrets, permissions, sandboxing; running the user's own
+commands or files in their own tool is not), data_deletion (deletes stored data). A plain CLI, a new endpoint or
+export, input validation or error handling is not a risk by itself.
 Return only JSON matching the PlanResult schema.

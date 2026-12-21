@@ -20,7 +20,7 @@ from app.api.deps import DB, CurrentUser
 from app.core.errors import bad_request, conflict, not_found
 from app.core.settings import get_settings
 from app.db.models import EvalResult, EvalRun, Job
-from app.evals.estimate import run_estimate, task_estimate
+from app.evals.estimate import profile_estimate, run_estimate
 from app.evals.report import render
 from app.evals.runner import summarise_run
 from app.evals.tasks import EvalTask, load_tasks
@@ -135,10 +135,7 @@ def _task_out(t: EvalTask) -> EvalTaskOut:
 def _estimate(body: EstimateIn) -> EstimateOut:
     tasks = _tasks(body.dataset, body.limit)
     reg = get_registry()
-    per = {
-        p: sum((task_estimate(reg.with_profile(p), t, p) for t in tasks), Decimal(0)) * body.repeats
-        for p in body.profiles
-    }
+    per = {p: profile_estimate(reg, tasks, p, body.repeats) for p in body.profiles}
     return EstimateOut(
         llm_mode=get_settings().LLM_MODE,
         tasks=len(tasks),
@@ -148,10 +145,40 @@ def _estimate(body: EstimateIn) -> EstimateOut:
     )
 
 
-async def _job_dead(db: DB, run: EvalRun) -> bool:
+DEAD_JOB = {"failed", "interrupted", "cancelled"}
+# Job.last_error of a job the worker lost (jobs/queue.py), in words for the run page.
+JOB_REASONS = {
+    "worker restarted": "the worker restarted while it was going",
+    "no heartbeat": "the worker stopped answering",
+}
+
+
+async def _job(db: DB, run: EvalRun) -> Job | None:
     job_id = (run.summary or {}).get("job_id")
-    job = await db.get(Job, job_id) if job_id else None
-    return job is not None and job.status in {"failed", "interrupted", "cancelled"}
+    return await db.get(Job, job_id) if job_id else None
+
+
+async def _job_dead(db: DB, run: EvalRun) -> bool:
+    job = await _job(db, run)
+    return job is not None and job.status in DEAD_JOB
+
+
+def failure_text(last_error: str | None) -> str:
+    """Why a run failed, for a run whose runner had no chance to say so (its job died with the worker)."""
+    reason = (last_error or "").strip()
+    if not reason:
+        return "The run stopped before it finished, and no reason was recorded. Start a new run to try again."
+    reason = JOB_REASONS.get(reason, reason)
+    return f"The run stopped before it finished: {reason}. Start a new run to try again."[:2000]
+
+
+def ran_tasks(status: str, limit: int, results: list[EvalResult]) -> int:
+    """Tasks the run really had. Every item of a finished run left a row (done, error or skipped), so its rows say how
+    many tasks there were. Runs started from the CLI before 2026-12-14 stored the requested --limit even when the
+    dataset had fewer tasks, and showed "3 / 10" when done (QA pages-config-08)."""
+    if status in {"done", "cancelled"} and results:
+        return min(limit, len({r.task_ref for r in results}))
+    return limit
 
 
 async def _run_out(db: DB, run: EvalRun, results: list[EvalResult] | None = None) -> EvalRunOut:
@@ -159,16 +186,23 @@ async def _run_out(db: DB, run: EvalRun, results: list[EvalResult] | None = None
         results = list(
             (await db.execute(select(EvalResult).where(EvalResult.eval_run_id == run.id))).scalars()
         )
+    summary = {k: v for k, v in (run.summary or {}).items() if k not in {"owner_id", "job_id"}}
     status = run.status
-    if status in ACTIVE and await _job_dead(db, run):
+    needs_job = status in ACTIVE or (status == "failed" and not summary.get("error"))
+    job = await _job(db, run) if needs_job else None
+    if status in ACTIVE and job is not None and job.status in DEAD_JOB:
         status = "failed"  # the job died with the worker (restart, crash): not running forever
-    total = len(run.profiles) * run.limit * run.repeats
+    if status == "failed" and not summary.get("error"):
+        # The runner writes its own error; a job lost with the worker leaves the reason only on the job.
+        summary["error"] = failure_text(job.last_error if job else None)
+    limit = ran_tasks(status, run.limit, results)
+    total = len(run.profiles) * limit * run.repeats
     return EvalRunOut(
         id=run.id,
         name=run.name,
         dataset=run.dataset,
         profiles=list(run.profiles),
-        limit=run.limit,
+        limit=limit,
         repeats=run.repeats,
         status=status,
         max_usd=run.max_usd,
@@ -178,7 +212,7 @@ async def _run_out(db: DB, run: EvalRun, results: list[EvalResult] | None = None
         done=len(results),
         total=max(total, len(results)),
         created_at=run.created_at,
-        summary={k: v for k, v in (run.summary or {}).items() if k not in {"owner_id", "job_id"}},
+        summary=summary,
     )
 
 
@@ -258,7 +292,7 @@ async def get_run(run_id: str, db: DB, user: CurrentUser) -> EvalRunDetail:
         partial = await summarise_run(get_sessionmaker(), run.id)
         out.summary = {**out.summary, **partial, "partial": True}
     try:
-        tasks = [_task_out(t) for t in load_tasks(run.dataset, run.limit)]
+        tasks = [_task_out(t) for t in load_tasks(run.dataset, out.limit)]
     except (FileNotFoundError, ValueError):
         tasks = []
     return EvalRunDetail(

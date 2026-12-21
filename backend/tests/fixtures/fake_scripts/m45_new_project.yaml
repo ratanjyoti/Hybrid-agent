@@ -1,0 +1,22 @@
+# ADR 0045: a new project's plan tags its command line public_api, as Kimi did live ("code a scheduler",
+# 2026-12-15). Nothing in a new project is published yet, so the tag is dropped and security stays.
+name: m45_new_project
+roles:
+  small:
+    - say: "Job Scheduler"
+  intake:
+    - json: { type: new_project, needs_plan: true, risk_tags: [], est_files: 2, hard: false, summary: "Build a job scheduler" }
+  planner:
+    - json:
+        title: "Job scheduler"
+        spec_md: "A small job scheduler with a command line."
+        plan_md: "1. Write the command line."
+        adrs: []
+        tasks:
+          - id: t1
+            title: "Write the command line"
+            description: "scheduler.py with add, list and run commands that run the user's own commands."
+            type: feature
+            files_hint: [ "scheduler.py" ]
+            acceptance: [ { kind: command, value: "test -s scheduler.py" } ]
+            risk_tags: [ public_api, security ]

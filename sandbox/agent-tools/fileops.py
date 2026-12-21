@@ -3,6 +3,7 @@
 
 One implementation of path checks, line endings and encodings for every caller (agent tools and the UI):
 - paths are relative to `root` and must resolve inside it; symlinks that leave it are rejected
+- nothing inside a .git directory is read, listed or written (protected_path)
 - CRLF files stay CRLF after edits; a UTF-8 BOM is kept
 - write/str_replace on an existing file require the sha256 the caller read (read-before-edit, unchanged-since-read)
 - secret files (.env*, *.pem, id_rsa*, *.key) are refused unless allow_secrets is true
@@ -65,6 +66,12 @@ def is_secret(path: str) -> bool:
 def in_git_dir(root: str, full: str) -> bool:
     parts = relpath(root, full).split("/")
     return ".git" in parts
+
+
+def check_not_git(root: str, full: str) -> None:
+    """Reads and listings stay out of .git too, not only writes: it holds the repository's internals."""
+    if in_git_dir(root, full):
+        raise OpError("protected_path", "Files inside .git are not shown")
 
 
 # ---------- encoding and line endings ----------
@@ -142,6 +149,7 @@ def small_diff(path: str, before: str, after: str, max_lines: int = 60) -> tuple
 def op_read(req: dict[str, Any]) -> dict[str, Any]:
     root = req["root"]
     full = resolve(root, req["path"], must_exist=True)
+    check_not_git(root, full)
     if os.path.isdir(full):
         raise OpError("is_directory", f"{req['path']} is a directory; use list_dir")
     if is_secret(full) and not req.get("allow_secrets"):
@@ -168,6 +176,7 @@ def op_read(req: dict[str, Any]) -> dict[str, Any]:
 def op_read_raw(req: dict[str, Any]) -> dict[str, Any]:
     root = req["root"]
     full = resolve(root, req["path"], must_exist=True)
+    check_not_git(root, full)
     if os.path.isdir(full):
         raise OpError("is_directory", "Path is a directory")
     size = os.path.getsize(full)
@@ -269,6 +278,8 @@ def _walk_files(root: str) -> list[str]:
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
         for name in filenames:
+            if name == ".git":
+                continue  # a worktree's or submodule's pointer file
             result.append(os.path.relpath(os.path.join(dirpath, name), root).replace(os.sep, "/"))
     return result
 
@@ -277,6 +288,7 @@ def op_list_dir(req: dict[str, Any]) -> dict[str, Any]:
     """Entries under `path` (ignored files excluded), as a flat sorted list with type, up to `depth` levels."""
     root = os.path.realpath(req["root"])
     base_full = resolve(root, req.get("path") or ".", must_exist=True)
+    check_not_git(root, base_full)  # also covers `children` (the UI's file tree)
     base = relpath(root, base_full)
     base = "" if base == "." else base
     depth = max(1, min(int(req.get("depth", 2)), 10))

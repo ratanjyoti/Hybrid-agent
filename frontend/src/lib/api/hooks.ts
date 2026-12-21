@@ -220,9 +220,18 @@ export function useDeleteProject() {
           params: { path: { project_id: p.id }, query: { confirm: p.name } },
         }),
       ),
-    onSuccess: () => {
+    onSuccess: (_, p) => {
+      // Take the project out of the cached list first, so its sidebar group unmounts, then drop its own queries:
+      // nothing refetches a project that is gone (a 404 before).
+      qc.setQueryData<Schemas["ProjectPage"]>(keys.projects, (old) =>
+        old ? { ...old, items: old.items.filter((x) => x.id !== p.id) } : old,
+      );
+      qc.removeQueries({ queryKey: keys.projectSessions(p.id) });
+      qc.removeQueries({ queryKey: keys.project(p.id) });
       qc.invalidateQueries({ queryKey: keys.projects });
-      qc.invalidateQueries({ queryKey: ["sessions"] });
+      // Its sessions may be in the recent list or a search; other projects' session lists did not change.
+      qc.invalidateQueries({ queryKey: keys.recentSessions });
+      qc.invalidateQueries({ queryKey: ["sessions", "search"] });
     },
   });
 }
@@ -588,6 +597,17 @@ export function useFileList(id: string, enabled = true) {
   });
 }
 
+/** Every file at a project's default-branch HEAD, for the @ picker on Home (no session yet). */
+export function useProjectFileList(projectId: string, enabled = true) {
+  return useQuery({
+    queryKey: ["files", "project", projectId] as const,
+    queryFn: () =>
+      unwrap(api.GET("/api/v1/projects/{project_id}/files", { params: { path: { project_id: projectId } } })),
+    enabled: Boolean(projectId) && enabled,
+    staleTime: 60_000,
+  });
+}
+
 // ------------------------------------------------------------------ usage, models, routing (M8)
 /** How often the Usage page refreshes while it is visible (ADR 0036). A hidden tab does not poll. */
 export const LIVE_USAGE_MS = 10_000;
@@ -672,8 +692,12 @@ export function useResetRouting() {
 }
 
 // ---------------------------------------------------------------- evals (M9)
-export function useEvalTasks() {
-  return useQuery({ queryKey: keys.evalTasks, queryFn: () => unwrap(api.GET("/api/v1/evals/tasks")) });
+/** Tasks of a dataset (a folder under evals/); the API's default dataset when none is given. */
+export function useEvalTasks(dataset?: string) {
+  return useQuery({
+    queryKey: [...keys.evalTasks, dataset ?? ""],
+    queryFn: () => unwrap(api.GET("/api/v1/evals/tasks", { params: { query: dataset ? { dataset } : {} } })),
+  });
 }
 
 export function useEvalEstimate(q: EvalEstimateIn, enabled = true) {

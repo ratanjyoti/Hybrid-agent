@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from app.agent.context import build_messages
+from app.agent.context import build_messages, render_project_context, slim_project_context
 from app.agent.loop import (
     DONE_NOTE,
     EMPTY_NOTE,
@@ -30,7 +30,8 @@ from app.llm.budget import BudgetReached, BudgetStatus
 from app.llm.client import LlmResult, ModelClient, ToolCall
 from app.llm.fake import FakeModel
 from app.registry.registry import Registry
-from app.registry.schema import Budget, load_registry_file, load_routing_file
+from app.registry.schema import Budget, RegistryFile, load_registry_file, load_routing_file
+from app.sandbox.detect import VerifyConfig
 
 BACKEND = Path(__file__).resolve().parents[2]
 FILE = load_registry_file(BACKEND / "config" / "models.yaml")
@@ -107,8 +108,9 @@ def make(
     store: MemoryStore | None = None,
     window: int = 100_000,
     env_mode: str = "fake",
+    registry_file: RegistryFile = FILE,
 ) -> tuple[RunState, LoopDeps, MemoryEventSink, StubRuntime, MemoryStore]:
-    reg = Registry(file=FILE, settings=Settings(LLM_MODE=env_mode), env={})  # type: ignore[arg-type]
+    reg = Registry(file=registry_file, settings=Settings(LLM_MODE=env_mode), env={})  # type: ignore[arg-type]
     client = ModelClient(reg, fake=fake)
     state = RunState(
         run_id="run1",
@@ -450,3 +452,81 @@ async def test_an_executor_that_reasoned_out_gets_room_to_think(tmp_path: Path) 
     assert out.kind == OutcomeKind.FINISHED and out.summary == "Ok."
     assert state.steps == 2 and state.max_tokens == EMPTY_RETRY_MAX_TOKENS
     assert next(m["content"] for m in state.messages if m["role"] == "assistant") == EMPTY_TURN
+
+
+# ---------------------------------------------------------------- ADR 0045: slim project context
+CONTEXT = render_project_context(
+    "# Demo\n\n## Install\n" + "People read this part. " * 60,
+    "README.md",
+    "".join(f"pkg/m{i}.py:\n  def f{i}(x)\n" for i in range(60)),
+    VerifyConfig(test=["pytest -q"], test_narrow="pytest -q {target}"),
+)
+FINISH = "    - tools: [{name: finish, args: {status: done, summary: Done.}}]\n"
+
+
+def _uncached() -> RegistryFile:
+    """models.yaml with the fake open endpoint measured as caching nothing, as NIM MiniMax and Nemotron 3 Ultra are."""
+    model = FILE.models["fake-open"]
+    endpoints = [ep.model_copy(update={"prompt_cache": "none"}) for ep in model.endpoints]
+    models = {**FILE.models, "fake-open": model.model_copy(update={"endpoints": endpoints})}
+    return FILE.model_copy(update={"models": models})
+
+
+UNCACHED = _uncached()
+
+
+def _with_context(state: RunState, *, slim: bool) -> None:
+    state.messages[1] = {**state.messages[1], "content": CONTEXT}
+    state.slim_context = slim
+
+
+def _spy(fake: FakeModel) -> list[str]:
+    """The project context part of every call the fake model answers."""
+    sent: list[str] = []
+    respond = fake.respond
+
+    def wrapped(**kw: Any) -> Any:
+        content = kw["messages"][1]["content"]
+        if isinstance(content, list):
+            content = "".join(str(b.get("text", "")) for b in content)
+        sent.append(str(content))
+        return respond(**kw)
+
+    fake.respond = wrapped  # type: ignore[method-assign]
+    return sent
+
+
+async def test_the_readme_and_repo_map_leave_after_the_first_change(tmp_path: Path) -> None:
+    fake = write_script(tmp_path, "slim", reads(2) + EDIT + reads(1, 2) + FINISH)
+    state, deps, *_ = make(fake, "slim", registry_file=UNCACHED)
+    _with_context(state, slim=True)
+    sent = _spy(fake)
+    out = await executor_loop(state, deps)
+    assert out.kind == OutcomeKind.FINISHED and state.context_slimmed
+    slim = state.messages[1]["content"]
+    assert slim == slim_project_context(CONTEXT) and len(slim) < len(CONTEXT) / 3
+    assert "People read this part" not in slim and "def f1" not in slim
+    assert "README.md was shown at the start" in slim and "call repo_map or search" in slim
+    assert slim.endswith("## Verification commands\n- test: pytest -q\n- one test: pytest -q {target}\n")
+    # The calls before the change sent the whole context, the ones after it the slim one.
+    assert sent[:3] == [CONTEXT] * 3 and sent[3:] == [slim] * (len(sent) - 3)
+
+
+async def test_a_cached_endpoint_or_the_setting_keeps_the_whole_context(tmp_path: Path) -> None:
+    # Not asked for at the start; turned off; and asked for, but the endpoint that answered caches (fake-open is
+    # `auto`), as when a run moves from NIM to a caching endpoint of the same model.
+    for slim, setting, file in ((False, True, UNCACHED), (True, False, UNCACHED), (True, True, FILE)):
+        fake = write_script(tmp_path, "keep", EDIT + reads(1) + FINISH)
+        state, deps, *_ = make(fake, "keep", registry_file=file)
+        _with_context(state, slim=slim)
+        deps.defaults = DEFAULTS.model_copy(update={"slim_context_after_change": setting})
+        await executor_loop(state, deps)
+        assert state.messages[1]["content"] == CONTEXT
+
+
+async def test_no_change_keeps_the_whole_context(tmp_path: Path) -> None:
+    fake = write_script(tmp_path, "nochange", reads(3) + FINISH)
+    state, deps, *_ = make(fake, "nochange", registry_file=UNCACHED)
+    _with_context(state, slim=True)
+    await executor_loop(state, deps)
+    assert state.messages[1]["content"] == CONTEXT and not state.context_slimmed

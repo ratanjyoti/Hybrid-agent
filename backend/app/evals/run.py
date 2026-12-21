@@ -86,7 +86,8 @@ async def main(argv: list[str] | None = None) -> int:
             name=args.name or f"{'+'.join(args.profile_list)} x{len(tasks)}",
             dataset=args.dataset,
             profiles=args.profile_list,
-            limit=args.limit,
+            # What runs, as the API stores it: a smaller dataset has fewer tasks than --limit.
+            limit=len(tasks),
             repeats=args.repeats,
             max_usd=args.max_usd,
             estimate_usd=estimate,

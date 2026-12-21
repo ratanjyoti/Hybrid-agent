@@ -19,8 +19,10 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Segmented, SegmentedItem } from "@/components/ui/segmented";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { errorMessage } from "@/lib/api/client";
 import { useResetRouting, useRouting, useSaveRouting, type Routing, type RoutingSave } from "@/lib/api/hooks";
 import { cn } from "@/lib/utils";
@@ -123,7 +125,9 @@ function BindingList({
           >
             <GripVertical className="size-3.5 shrink-0 cursor-grab text-text-muted" aria-hidden />
             <span className="w-4 shrink-0 text-caption text-text-muted tabular-nums">{i + 1}</span>
-            <span className="min-w-0 flex-1 truncate">{name(k)}</span>
+            <span className="min-w-0 flex-1 truncate" title={name(k)}>
+              {name(k)}
+            </span>
             <Button size="icon-xs" variant="ghost" aria-label={`Move ${name(k)} up`} disabled={i === 0} onClick={() => move(i, i - 1)}>
               <ArrowUp className="size-3.5" />
             </Button>
@@ -161,6 +165,9 @@ export function RoutingCard({ demo }: { demo?: boolean }) {
   const save = useSaveRouting();
   const reset = useResetRouting();
   const [draft, setDraft] = useState<Draft | null>(null);
+  // The profile whose role lists are shown. Separate from the default profile, so looking at (or editing) another
+  // profile's lists does not change which profile Auto sessions use.
+  const [view, setView] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
 
   if (routing.isPending) return <ListSkeleton rows={3} />;
@@ -169,6 +176,7 @@ export function RoutingCard({ demo }: { demo?: boolean }) {
   const d = draft ?? draftOf(r); // edits start from the saved settings
   const dirty = JSON.stringify(d) !== JSON.stringify(draftOf(r));
   const setDefaults = (patch: Partial<Defaults>) => setDraft({ ...d, defaults: { ...d.defaults, ...patch } });
+  const shown = view ?? d.profile;
 
   const onSave = () =>
     save.mutate({ ...d, profile: d.profile as RoutingSave["profile"], disabled_endpoints: r.disabled_endpoints }, {
@@ -191,41 +199,60 @@ export function RoutingCard({ demo }: { demo?: boolean }) {
 
       <div className="space-y-2">
         <p className="text-small font-medium" id="profile-label">
-          Profile
+          Default profile
         </p>
-        <div className="inline-flex flex-wrap rounded-lg border bg-background p-0.5" role="radiogroup" aria-labelledby="profile-label">
+        <Segmented
+          aria-labelledby="profile-label"
+          aria-describedby="profile-help"
+          value={d.profile}
+          onValueChange={(p) => {
+            setDraft({ ...d, profile: p as Draft["profile"] });
+            setView(p); // show the lists the new default uses; the tabs below never change the default
+          }}
+        >
           {r.profiles.map((p) => (
-            <button
-              key={p}
-              type="button"
-              role="radio"
-              aria-checked={d.profile === p}
-              onClick={() => setDraft({ ...d, profile: p as Draft["profile"] })}
-              className={cn("h-8 rounded-md px-3 text-small text-text-muted hover:text-text", d.profile === p && "bg-surface-3 font-medium text-text")}
-            >
+            <SegmentedItem key={p} value={p}>
               {PROFILE_TEXT[p] ?? p}
-            </button>
+            </SegmentedItem>
           ))}
-        </div>
-        <p className="text-small text-text-muted">{PROFILE_HELP[d.profile]}</p>
+        </Segmented>
+        <p className="text-small text-text-muted" id="profile-help">
+          {PROFILE_HELP[d.profile]} Sessions with the Auto model policy use this profile.
+        </p>
       </div>
 
       <div className="space-y-2">
-        <p className="text-small font-medium">Models per role ({PROFILE_TEXT[d.profile]})</p>
-        <p className="text-caption text-text-muted">The first usable model wins; drag or use the arrows to change the order.</p>
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          {r.roles.map((role) => (
-            <BindingList
-              key={role}
-              role={role}
-              models={d.bindings[d.profile]?.[role] ?? []}
-              all={r.models}
-              onChange={(next) =>
-                setDraft({ ...d, bindings: { ...d.bindings, [d.profile]: { ...d.bindings[d.profile], [role]: next } } })
-              }
-            />
+        <p className="text-small font-medium" id="bindings-label">
+          Models per role
+        </p>
+        <p className="text-caption text-text-muted">
+          Each profile has its own lists. The first usable model wins; drag or use the arrows to change the order.
+        </p>
+        <Tabs value={shown} onValueChange={setView}>
+          <TabsList aria-labelledby="bindings-label">
+            {r.profiles.map((p) => (
+              <TabsTrigger key={p} value={p}>
+                {PROFILE_TEXT[p] ?? p}
+                {p === d.profile && <span className="text-caption font-normal text-text-muted">(default)</span>}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+          {r.profiles.map((p) => (
+            <TabsContent key={p} value={p} className="pt-1">
+              <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                {r.roles.map((role) => (
+                  <BindingList
+                    key={role}
+                    role={role}
+                    models={d.bindings[p]?.[role] ?? []}
+                    all={r.models}
+                    onChange={(next) => setDraft({ ...d, bindings: { ...d.bindings, [p]: { ...d.bindings[p], [role]: next } } })}
+                  />
+                ))}
+              </div>
+            </TabsContent>
           ))}
-        </div>
+        </Tabs>
       </div>
 
       <div className="space-y-2">

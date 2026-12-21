@@ -24,12 +24,18 @@ async def close_redis() -> None:
 
 
 async def rate_limit_hit(key: str, limit: int, window_s: int) -> bool:
-    """Fixed-window counter. Returns True when the limit is exceeded."""
-    r = get_redis()
-    count = await r.incr(key)
-    if count == 1:
-        await r.expire(key, window_s)
+    """Fixed-window counter. Returns True when the limit is exceeded. The count and its expiry are set in one
+    transaction: a crash between them left a key that never expired, so a sign-in lock would have lasted forever."""
+    async with get_redis().pipeline(transaction=True) as pipe:
+        pipe.incr(key)
+        pipe.expire(key, window_s, nx=True)
+        count, _ = await pipe.execute()
     return int(count) > limit
+
+
+async def rate_limit_clear(key: str) -> None:
+    """Forget a counter, e.g. the failed sign-ins of an account after a good one."""
+    await get_redis().delete(key)
 
 
 def push_token_key(session_id: str) -> str:

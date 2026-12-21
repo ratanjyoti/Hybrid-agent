@@ -40,8 +40,12 @@ def task_estimate(registry: Registry, task: EvalTask, profile: str) -> Decimal:
     return (total * MARGIN).quantize(Decimal("0.0001"), rounding=ROUND_UP)
 
 
+def profile_estimate(registry: Registry, tasks: list[EvalTask], profile: str, repeats: int = 1) -> Decimal:
+    """One profile's share, rounded up to cents: the dialog shows it next to the total, so the parts must add up."""
+    total = sum((task_estimate(registry.with_profile(profile), t, profile) for t in tasks), Decimal(0))
+    return (total * repeats).quantize(Decimal("0.01"), rounding=ROUND_UP)
+
+
 def run_estimate(registry: Registry, tasks: list[EvalTask], profiles: list[str], repeats: int = 1) -> Decimal:
-    per_profile = {
-        p: sum((task_estimate(registry.with_profile(p), t, p) for t in tasks), Decimal(0)) for p in profiles
-    }
-    return (sum(per_profile.values(), Decimal(0)) * repeats).quantize(Decimal("0.01"), rounding=ROUND_UP)
+    """The sum of the per-profile figures (QA 2026-12-14: "$0.97 (Hybrid $0.96)" did not add up)."""
+    return sum((profile_estimate(registry, tasks, p, repeats) for p in profiles), Decimal("0.00"))

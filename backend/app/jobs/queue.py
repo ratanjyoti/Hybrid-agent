@@ -1,4 +1,5 @@
-"""Postgres job queue (plan section 4.7): enqueue, claim with FOR UPDATE SKIP LOCKED, heartbeat, retry, janitor."""
+"""Postgres job queue (plan section 4.7, ADR 0041): enqueue, claim with FOR UPDATE SKIP LOCKED, heartbeat, retry,
+janitor."""
 
 from __future__ import annotations
 
@@ -8,7 +9,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select, text, update
+from sqlalchemy import TextClause, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,6 +21,13 @@ HEARTBEAT_EVERY_S = 20
 
 # Kinds that are retried automatically (agent turns are not; the user resumes).
 RETRYABLE_KINDS = frozenset({"import_project", "health_check", "eval_task", "delete_project_volume"})
+
+# Kinds that finish in seconds. The worker's short lane claims only these, and the main slots take them before agent
+# turns and evaluations, so a short job never waits minutes behind a turn (ADR 0041). A terminal command may run up to
+# TERMINAL_TIMEOUT_S, but the user is watching it, so it belongs here too.
+SHORT_KINDS = frozenset(
+    {"import_project", "delete_project_volume", "cleanup_session", "terminal_command", "health_check"}
+)
 
 
 @dataclass(frozen=True)
@@ -68,18 +76,41 @@ async def enqueue(
     return str(job_id)
 
 
+# Main slots: any kind, short kinds first, then the oldest. Plan 4.7 took the oldest of any kind, so an import queued
+# behind two running turns waited until one of them ended (ADR 0041). `id` (a ULID) orders jobs of one transaction.
 _CLAIM_SQL = text(
     """
     UPDATE jobs SET status='running', locked_by=:w, locked_at=now(), heartbeat_at=now(), attempts=attempts+1
     WHERE id = (SELECT id FROM jobs WHERE status='queued' AND run_after<=now()
-                ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1)
+                ORDER BY CASE WHEN kind = ANY(:short) THEN 0 ELSE 1 END, created_at, id
+                FOR UPDATE SKIP LOCKED LIMIT 1)
+    RETURNING id, kind, payload, attempts, max_attempts, session_id
+    """
+)
+
+# Short lane: short kinds only, the oldest first. It never takes a turn, so it is free whenever a short job arrives.
+_CLAIM_SHORT_SQL = text(
+    """
+    UPDATE jobs SET status='running', locked_by=:w, locked_at=now(), heartbeat_at=now(), attempts=attempts+1
+    WHERE id = (SELECT id FROM jobs WHERE status='queued' AND run_after<=now() AND kind = ANY(:short)
+                ORDER BY created_at, id FOR UPDATE SKIP LOCKED LIMIT 1)
     RETURNING id, kind, payload, attempts, max_attempts, session_id
     """
 )
 
 
 async def claim(db: AsyncSession, worker_id: str) -> ClaimedJob | None:
-    row = (await db.execute(_CLAIM_SQL, {"w": worker_id})).first()
+    """Claim the next job of any kind for a main slot: short kinds first, then the oldest."""
+    return await _claim(db, _CLAIM_SQL, worker_id)
+
+
+async def claim_short(db: AsyncSession, worker_id: str) -> ClaimedJob | None:
+    """Claim the oldest short job (SHORT_KINDS) for the worker's short lane, or None."""
+    return await _claim(db, _CLAIM_SHORT_SQL, worker_id)
+
+
+async def _claim(db: AsyncSession, sql: TextClause, worker_id: str) -> ClaimedJob | None:
+    row = (await db.execute(sql, {"w": worker_id, "short": sorted(SHORT_KINDS)})).first()
     await db.commit()
     if row is None:
         return None

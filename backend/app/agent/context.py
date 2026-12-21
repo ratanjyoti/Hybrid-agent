@@ -4,7 +4,8 @@
 2. user: project context: AGENTS.md / CLAUDE.md or the README head (max ~4k tokens), the repo map (max ~2k tokens),
    the verification commands. Cache breakpoint 2. Built from the worktree at its current commit and reused until the
    checkpoint changes. The planner's map lists the files that match the request first (ADR 0014); its prefix is
-   planner-only anyway, because the system prompt differs per role.
+   planner-only anyway, because the system prompt differs per role. On an endpoint that caches nothing, an executor
+   run sends a slim part 2 after its first file change: no README and no repo map (ADR 0045).
 3. user: plan excerpt + the task + the handoff (if any).
 4. the conversation of this run.
 
@@ -75,6 +76,37 @@ def render_project_context(
     return "\n\n".join(parts) + "\n"
 
 
+README_SLIM = (
+    "## Project instructions\n({source} was shown at the start of this run and is left out of later steps to save "
+    "tokens; read_file it if you need it again.)"
+)
+REPO_MAP_SLIM = (
+    "## Repo map\n(Shown at the start of this run and left out of later steps to save tokens: call repo_map or "
+    "search to look around.)"
+)
+SLIM_MIN_CHARS = 400  # a smaller saving is not worth a changed prefix
+
+
+def slim_project_context(text: str) -> str | None:
+    """The project context without the README and the repo map, or None when there is nothing worth leaving out
+    (ADR 0045). Instructions written for agents (AGENTS.md, CLAUDE.md) and the verification commands stay.
+
+    Parses the layout `render_project_context` writes; the README text comes before the two headings searched for
+    from the end, so its own headings cannot be mistaken for them."""
+    head = "# Project context\n\n## Project instructions"
+    map_at = text.rfind("\n\n## Repo map")
+    verify_at = text.rfind("\n\n## Verification commands\n")
+    if not text.startswith(head) or map_at < 0 or verify_at < map_at:
+        return None
+    instructions = text[len("# Project context\n\n") : map_at]
+    first = instructions.split("\n", 1)[0]
+    source = first[len("## Project instructions (") : -1] if first.endswith(")") and "(" in first else ""
+    if source and source.rsplit("/", 1)[-1] not in INSTRUCTION_FILES:
+        instructions = README_SLIM.format(source=source)
+    slim = "\n\n".join(["# Project context", instructions, REPO_MAP_SLIM]) + text[verify_at:]
+    return slim if len(text) - len(slim) >= SLIM_MIN_CHARS else None
+
+
 class ProjectContextCache:
     """Project context per (worktree, commit, verify config, map priority). Small in-process LRU."""
 
@@ -117,7 +149,10 @@ async def build_project_context(
             container, {"op": "read_raw", "root": root, "path": name, "max_bytes": 200_000}
         )
         if rep.get("ok") and not rep.get("binary") and not rep.get("too_large") and rep.get("content"):
-            instructions, source = str(rep["content"]), str(rep.get("path", name))
+            # An AGENTS.md that is a symlink resolves to its target's path; keep the name found, so the instructions
+            # still count as written for agents (the larger limit, and they stay when the context is slimmed).
+            instructions = str(rep["content"])
+            source = name if name in INSTRUCTION_FILES else str(rep.get("path", name))
             break
     res = await manager.exec(
         container,

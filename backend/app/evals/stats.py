@@ -1,4 +1,5 @@
-"""Evaluation statistics (plan section 15): paired by task, McNemar exact test, bootstrap confidence intervals.
+"""Evaluation statistics (plan section 15): paired by task, McNemar exact test, bootstrap confidence intervals for
+the comparisons, and a Wilson interval for each profile's resolve rate (ADR 0042).
 
 No SciPy: the exact McNemar test is a two-sided binomial test on the discordant pairs, computed with `math.comb`.
 """
@@ -25,6 +26,25 @@ def mcnemar_exact(b: int, c: int) -> float:
     k = min(b, c)
     tail: float = sum(math.comb(n, i) for i in range(k + 1)) / (1 << n)
     return min(1.0, 2 * tail)
+
+
+Z95 = 1.959963984540054  # two-sided 95 % normal quantile
+
+
+def wilson_ci(successes: int, n: int, z: float = Z95) -> tuple[float, float] | None:
+    """95 % Wilson score interval of a rate (plan 7.4: resolve rate with a CI). Unlike the plain normal interval it
+    stays sensible for a few tasks and at 0 % or 100 %, where a bootstrap of one profile collapses to a point."""
+    if n <= 0:
+        return None
+    if not 0 <= successes <= n:
+        raise ValueError("successes must be between 0 and n")
+    p = successes / n
+    z2 = z * z
+    centre = (p + z2 / (2 * n)) / (1 + z2 / n)
+    half = z * math.sqrt(p * (1 - p) / n + z2 / (4 * n * n)) / (1 + z2 / n)
+    lo = 0.0 if successes == 0 else max(0.0, centre - half)
+    hi = 1.0 if successes == n else min(1.0, centre + half)
+    return lo, hi
 
 
 def percentile(values: Sequence[float], q: float) -> float:
@@ -149,6 +169,7 @@ class ProfileMetrics:
     tasks: int
     resolved: int
     resolve_rate: float
+    resolve_rate_ci: tuple[float, float] | None  # 95 % Wilson interval; None with no finished task
     cost_usd: float
     cost_per_task: float
     cost_per_resolved: float | None
@@ -187,6 +208,7 @@ def profile_metrics(profile: str, rows: Sequence[ResultRow]) -> ProfileMetrics:
         tasks=n,
         resolved=resolved,
         resolve_rate=resolved / n if n else 0.0,
+        resolve_rate_ci=wilson_ci(resolved, n),
         cost_usd=cost,
         cost_per_task=cost / n if n else 0.0,
         cost_per_resolved=cost / resolved if resolved else None,

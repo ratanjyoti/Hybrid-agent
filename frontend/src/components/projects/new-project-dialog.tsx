@@ -9,7 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { errorMessage } from "@/lib/api/client";
-import { useCreateProject, useUploadProject, type Project } from "@/lib/api/hooks";
+import { useCreateProject, useProjects, useUploadProject, type Project } from "@/lib/api/hooks";
 import { cn } from "@/lib/utils";
 import { keepPath, zipFolder } from "@/lib/zip";
 
@@ -35,11 +35,14 @@ export function NewProjectDialog({
   onOpenChange,
   onCreated,
   initialSource = "empty",
+  initialName = "",
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onCreated?: (p: Project) => void;
   initialSource?: Source;
+  /** Prefills the name, e.g. when a failed zip import is uploaded again. */
+  initialName?: string;
 }) {
   const [source, setSource] = useState<Source>(initialSource);
   const [name, setName] = useState("");
@@ -53,14 +56,21 @@ export function NewProjectDialog({
   const [dragOver, setDragOver] = useState(false);
   const create = useCreateProject();
   const upload = useUploadProject();
+  const projects = useProjects();
   const busy = create.isPending || upload.isPending || packing;
+  // Names need not be unique, but two projects with one name look the same everywhere, so say so (not a block).
+  // A failed import is marked as such in every list, so reusing its name (Upload the zip again) is fine.
+  const finalName = (name.trim() || (source === "git" ? nameFromUrl(url) : "")).toLowerCase();
+  const nameTaken =
+    Boolean(finalName) &&
+    (projects.data?.items ?? []).some((p) => p.status !== "failed" && p.name.toLowerCase() === finalName);
 
   const [prevOpen, setPrevOpen] = useState(open);
   if (open !== prevOpen) {
     setPrevOpen(open);
     if (open) {
       setSource(initialSource);
-      setName("");
+      setName(initialName);
       setUrl("");
       setToken("");
       setFile(null);
@@ -151,20 +161,20 @@ export function NewProjectDialog({
           <Tabs value={source} onValueChange={(v) => setSource(v as Source)}>
             <TabsList className="grid w-full grid-cols-3">
               <TabsTrigger value="git">
-                <GitBranch className="size-4" aria-hidden /> GitHub repo
+                <GitBranch className="size-4 max-[400px]:hidden" aria-hidden /> GitHub repo
               </TabsTrigger>
               <TabsTrigger value="zip">
-                <FolderUp className="size-4" aria-hidden /> Folder or zip
+                <FolderUp className="size-4 max-[400px]:hidden" aria-hidden /> Folder or zip
               </TabsTrigger>
               <TabsTrigger value="empty">
-                <Sparkles className="size-4" aria-hidden /> Template
+                <Sparkles className="size-4 max-[400px]:hidden" aria-hidden /> Template
               </TabsTrigger>
             </TabsList>
             <TabsContent value="git" className="space-y-3 pt-3">
               {field(
                 "np-url",
                 "Repository URL",
-                <Input id="np-url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://github.com/owner/repo.git" autoComplete="off" />,
+                <Input id="np-url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://github.com/owner/repo.git" autoComplete="off" maxLength={500} />,
               )}
               {field(
                 "np-token",
@@ -211,7 +221,7 @@ export function NewProjectDialog({
                   pickFile(e.dataTransfer.files[0]);
                 }}
                 className={cn(
-                  "flex cursor-pointer flex-col items-center gap-2 rounded-xl border border-dashed p-6 text-center transition-colors hover:bg-surface-2",
+                  "flex cursor-pointer flex-col items-center gap-2 rounded-xl border border-dashed p-6 text-center transition-colors hover:bg-surface-2 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-[var(--focus-ring)]",
                   dragOver && "border-brand-border bg-brand-soft",
                 )}
               >
@@ -252,7 +262,20 @@ export function NewProjectDialog({
           {field(
             "np-name",
             source === "empty" ? "Name" : "Name (optional)",
-            <Input id="np-name" value={name} onChange={(e) => setName(e.target.value)} placeholder={source === "git" ? nameFromUrl(url) || "my-project" : "my-project"} autoComplete="off" />,
+            <Input
+              id="np-name"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder={source === "git" ? nameFromUrl(url) || "my-project" : "my-project"}
+              autoComplete="off"
+              maxLength={200}
+              aria-describedby={nameTaken ? "np-name-taken" : undefined}
+            />,
+          )}
+          {nameTaken && (
+            <p id="np-name-taken" className="-mt-2 text-caption text-warning-text">
+              A project with this name already exists.
+            </p>
           )}
           {error && (
             <p role="alert" className="rounded-lg bg-danger-soft px-3 py-2 text-small text-danger-text">

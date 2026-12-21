@@ -1,10 +1,21 @@
 "use client";
 
-import { ArrowUp, FileCode2, Square, Terminal } from "lucide-react";
-import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { ArrowUp, FileCode2, Square, Terminal, X } from "lucide-react";
+import {
+  forwardRef,
+  useEffect,
+  useId,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { useFileList, type Mode, type Policy } from "@/lib/api/hooks";
+import { useFileList, useProjectFileList, type Mode, type Policy } from "@/lib/api/hooks";
 import { extractMentions, fuzzyFilter } from "@/lib/fuzzy";
 import { cn } from "@/lib/utils";
 
@@ -49,12 +60,31 @@ const MAX_LINES = 6;
 const LINE_PX = 24;
 const PAD_PX = 12;
 
+/** The server's limit for one message (MessageIn.text, max_length 20,000). */
+export const MAX_MESSAGE = 20_000;
+/** The length counter shows from here on. */
+const COUNT_FROM = 18_000;
+const formatCount = (n: number) => n.toLocaleString("en-US");
+
+/** The length the server checks: of the trimmed text, in code points (Python's len), not UTF-16 units. */
+function messageLength(text: string): number {
+  return text.length < COUNT_FROM ? text.length : Array.from(text.trim()).length;
+}
+
+/** The text without the `@path` mention (and the space after it), for removing a mention chip. */
+export function withoutMention(text: string, path: string): string {
+  const escaped = path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return text.replace(new RegExp(`(?<=^|\\s)@${escaped}(?:[ \\t]+|(?=[\\s.,;:!?)]|$))`, "g"), "");
+}
+
 type Menu = { kind: "slash"; items: typeof SLASH_COMMANDS } | { kind: "file"; items: string[]; start: number } | null;
 
 export const Composer = forwardRef<
   ComposerHandle,
   {
     sessionId?: string;
+    /** Without a session (Home), the @ picker lists this project's files at its default branch. */
+    projectId?: string;
     mode: Mode;
     policy: Policy;
     onModeChange: (m: Mode) => void;
@@ -72,14 +102,34 @@ export const Composer = forwardRef<
     className?: string;
   }
 >(function Composer(props, ref) {
-  const { sessionId, mode, policy, running, disabled } = props;
+  const { sessionId, projectId, mode, policy, running, disabled } = props;
   const [text, setText] = useState("");
   const [menu, setMenu] = useState<Menu>(null);
   const [active, setActive] = useState(0);
   const [sending, setSending] = useState(false);
   const area = useRef<HTMLTextAreaElement>(null);
-  const files = useFileList(sessionId ?? "", Boolean(sessionId));
+  // Unique per composer: with cacheComponents a hidden earlier route keeps its composer mounted (ask-chat-06).
+  const uid = useId();
+  const inputId = `${uid}-input`;
+  const menuId = `${uid}-menu`;
+  const countId = `${uid}-count`;
+  const sessionFiles = useFileList(sessionId ?? "", Boolean(sessionId));
+  const projectFiles = useProjectFileList(projectId ?? "", !sessionId && Boolean(projectId));
+  const files = sessionId ? sessionFiles : projectFiles;
+  const hasFiles = Boolean(sessionId || projectId);
   const fileSet = useMemo(() => new Set(files.data?.files ?? []), [files.data]);
+  const mentioned = useMemo(() => extractMentions(text, fileSet), [text, fileSet]);
+  const length = messageLength(text);
+  const tooLong = length > MAX_MESSAGE;
+
+  // Grow or shrink with the committed text. A layout effect measures after React has applied the value, so a
+  // cleared composer is never measured with the old text (ask-chat-02: a frame after an await could run first).
+  useLayoutEffect(() => {
+    const el = area.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, MAX_LINES * LINE_PX + PAD_PX)}px`;
+  }, [text]);
 
   // autoFocus once the composer is usable (on Home it stays disabled until the projects have loaded).
   const focusedOnce = useRef(false);
@@ -94,19 +144,9 @@ export const Composer = forwardRef<
     focus: () => area.current?.focus(),
     setText: (t: string) => {
       setText(t);
-      requestAnimationFrame(() => {
-        area.current?.focus();
-        resize();
-      });
+      requestAnimationFrame(() => area.current?.focus());
     },
   }));
-
-  const resize = () => {
-    const el = area.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, MAX_LINES * LINE_PX + PAD_PX)}px`;
-  };
 
   const updateMenu = (value: string, caret: number) => {
     const before = value.slice(0, caret);
@@ -117,7 +157,7 @@ export const Composer = forwardRef<
       return;
     }
     const at = before.match(/(?:^|\s)@([^\s@]*)$/);
-    if (at && sessionId) {
+    if (at && hasFiles) {
       const items = fuzzyFilter(at[1], files.data?.files ?? [], 8);
       setMenu({ kind: "file", items, start: caret - at[1].length - 1 });
       setActive(0);
@@ -154,7 +194,12 @@ export const Composer = forwardRef<
     }
   };
 
-  const canSend = text.trim().length > 0 && !disabled && !sending;
+  const canSend = text.trim().length > 0 && !tooLong && !disabled && !sending;
+
+  const removeMention = (path: string) => {
+    setText((t) => withoutMention(t, path));
+    area.current?.focus();
+  };
 
   const submit = async () => {
     if (!canSend) return;
@@ -175,7 +220,6 @@ export const Composer = forwardRef<
         mentions: extractMentions(value, fileSet),
       });
       setText("");
-      requestAnimationFrame(resize);
     } catch {
       // the caller shows the error; keep the text so nothing is lost
     } finally {
@@ -209,7 +253,6 @@ export const Composer = forwardRef<
     }
   };
 
-  const menuId = "composer-menu";
   return (
     <div className={cn("relative", props.className)}>
       {menu && menu.items.length > 0 && (
@@ -263,11 +306,38 @@ export const Composer = forwardRef<
           disabled && "opacity-70",
         )}
       >
-        <label htmlFor="composer-input" className="sr-only">
+        {mentioned.length > 0 && (
+          // The @path mentions the message will send, as chips (plan 7.5); the text keeps the @path itself.
+          <ul aria-label="Mentioned files" className="flex flex-wrap gap-1.5 px-1 pt-0.5 pb-1">
+            {mentioned.map((p) => (
+              <li
+                key={p}
+                className="inline-flex h-7 max-w-full min-w-0 items-center gap-1 rounded-full bg-brand-soft pr-0.5 pl-2.5 text-brand-text"
+              >
+                <FileCode2 className="size-3.5 shrink-0" aria-hidden />
+                <span className="truncate font-mono text-caption" title={p}>
+                  @{p}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => removeMention(p)}
+                  disabled={disabled}
+                  aria-label={`Remove @${p}`}
+                  title="Remove"
+                  className="relative flex size-6 shrink-0 items-center justify-center rounded-full transition-colors after:absolute after:-inset-2 after:content-[''] hover:bg-brand/15"
+                >
+                  <X className="size-3.5" aria-hidden />
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        <label htmlFor={inputId} className="sr-only">
           Message
         </label>
         <textarea
-          id="composer-input"
+          id={inputId}
+          data-composer=""
           ref={area}
           value={text}
           rows={1}
@@ -276,9 +346,10 @@ export const Composer = forwardRef<
           aria-controls={menu ? menuId : undefined}
           aria-autocomplete="list"
           aria-activedescendant={menu && menu.items.length ? `${menuId}-${active}` : undefined}
+          aria-describedby={length >= COUNT_FROM ? countId : undefined}
+          aria-invalid={tooLong || undefined}
           onChange={(e) => {
             setText(e.target.value);
-            resize();
             updateMenu(e.target.value, e.target.selectionStart);
           }}
           onKeyDown={onKeyDown}
@@ -313,6 +384,17 @@ export const Composer = forwardRef<
           </Select>
           <div className="flex-1" />
           {props.right}
+          {length >= COUNT_FROM && (
+            <span className={cn("px-1 text-caption tabular-nums", tooLong ? "font-medium text-danger-text" : "text-text-muted")}>
+              <span aria-hidden>
+                {formatCount(length)} / {formatCount(MAX_MESSAGE)}
+                {tooLong && " · too long"}
+              </span>
+              <span id={countId} className="sr-only">
+                {`${formatCount(length)} of ${formatCount(MAX_MESSAGE)} characters${tooLong ? ": too long to send" : ""}`}
+              </span>
+            </span>
+          )}
           {running && !text.trim() ? (
             <button
               type="button"
@@ -329,7 +411,13 @@ export const Composer = forwardRef<
               onClick={() => void submit()}
               disabled={!canSend}
               aria-label={running ? "Queue the message" : "Send"}
-              title={running ? "Queue: sent when the agent finishes" : "Send (Enter)"}
+              title={
+                tooLong
+                  ? `A message can have at most ${formatCount(MAX_MESSAGE)} characters`
+                  : running
+                    ? "Queue: sent when the agent finishes"
+                    : "Send (Enter)"
+              }
               className="flex size-10 items-center justify-center rounded-full bg-brand text-primary-foreground sm:size-9 transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:bg-surface-3 disabled:text-text-muted"
             >
               <ArrowUp className="size-[18px]" aria-hidden />

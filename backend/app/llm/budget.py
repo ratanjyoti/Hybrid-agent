@@ -70,6 +70,7 @@ async def budget_statuses(
         out.append(
             BudgetStatus("session", s.SESSION_BUDGET_USD, await _sum(db, LlmCall.session_id == session_id))
         )
+    # llm_calls rows outlive their session and project (ADR 0042), so deleting them does not lower the month's spend.
     out.append(
         BudgetStatus("month", s.MONTHLY_BUDGET_USD, await _sum(db, LlmCall.created_at >= month_start(now)))
     )

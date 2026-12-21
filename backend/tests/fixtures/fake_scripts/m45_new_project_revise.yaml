@@ -1,0 +1,20 @@
+# ADR 0045: the revise turn of m45_new_project. Its intake labels the revise message a feature, not new_project;
+# the project is still new, so the revised plan drops public_api too.
+name: m45_new_project_revise
+roles:
+  intake:
+    - json: { type: feature, needs_plan: true, risk_tags: [], est_files: 1, hard: false, summary: "Revise the plan" }
+  planner:
+    - json:
+        title: "Job scheduler"
+        spec_md: "A small job scheduler with a command line."
+        plan_md: "1. Write the command line."
+        adrs: []
+        tasks:
+          - id: t1
+            title: "Write the command line"
+            description: "scheduler.py with add, list and run commands that run the user's own commands."
+            type: feature
+            files_hint: [ "scheduler.py" ]
+            acceptance: [ { kind: command, value: "test -s scheduler.py" } ]
+            risk_tags: [ public_api, security ]

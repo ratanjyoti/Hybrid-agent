@@ -1,5 +1,7 @@
 """Health endpoints. They never call models (NFR-9)."""
 
+# Checks whether the backend is working
+# backend server and PostgreSQL and Redis are available
 from __future__ import annotations
 
 from typing import Any

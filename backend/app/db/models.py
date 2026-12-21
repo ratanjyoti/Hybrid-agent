@@ -1,7 +1,8 @@
 """ORM models for every table in plan section 4.4.
 
 All IDs are ULID strings; timestamps are timestamptz (UTC); JSON columns are jsonb. Child tables cascade on delete from
-their project or session.
+their project or session, except `llm_calls`: it is the spend record, so its rows outlive their run and session
+(ADR 0042).
 """
 
 from __future__ import annotations
@@ -43,6 +44,11 @@ def _created() -> Mapped[datetime]:
 
 def _fk(target: str, nullable: bool = False) -> Mapped[Any]:
     return mapped_column(String(26), ForeignKey(target, ondelete="CASCADE"), nullable=nullable)
+
+
+def _fk_keep(target: str) -> Mapped[Any]:
+    """A link that is cleared, not cascaded, when the target is deleted: the row stays (ADR 0042)."""
+    return mapped_column(String(26), ForeignKey(target, ondelete="SET NULL"), nullable=True)
 
 
 class User(Base):
@@ -199,8 +205,10 @@ class Run(Base):
 class LlmCall(Base):
     __tablename__ = "llm_calls"
     id: Mapped[str] = _id()
-    run_id: Mapped[str] = _fk("runs.id")
-    session_id: Mapped[str | None] = _fk("sessions.id", nullable=True)
+    # Spend must survive deleting a session or project (usage history, monthly budget): the links are cleared
+    # instead (ADR 0042). project_id has no foreign key, so it keeps the deleted project's id.
+    run_id: Mapped[str | None] = _fk_keep("runs.id")
+    session_id: Mapped[str | None] = _fk_keep("sessions.id")
     project_id: Mapped[str | None] = mapped_column(String(26))
     role: Mapped[str] = mapped_column(String(32), nullable=False, default="")
     tier: Mapped[str] = mapped_column(String(16), nullable=False, default="")

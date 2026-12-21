@@ -6,16 +6,41 @@ import asyncio
 import itertools
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from app.agent import session_turn
 from app.agent.compaction import KEEP_TAIL, SUMMARY_HEADER, compact, render_transcript, split_for_compaction
-from app.agent.context import TaskBrief, build_messages, render_project_context, task_message
+from app.agent.context import (
+    TaskBrief,
+    build_messages,
+    render_project_context,
+    slim_project_context,
+    task_message,
+)
+from app.agent.intake import RepoScan
+from app.agent.logic_check import CaseResult, LogicChecker, summary_note
 from app.agent.loop import green_run
 from app.agent.loopdetect import LoopDetector
+from app.agent.plans import new_project_risks
 from app.agent.prompts import ROLE_PROMPT, load, system_prompt
-from app.agent.schemas import FileStat, Handoff, IntakeResult, LastVerification, PlanResult, ReviewResult
+from app.agent.runner import wants_slim_context
+from app.agent.schemas import (
+    Contract,
+    FileStat,
+    Handoff,
+    IntakeResult,
+    LastVerification,
+    LogicJudgement,
+    LogicReview,
+    LogicTest,
+    PlanResult,
+    PlanTask,
+    ReviewResult,
+)
+from app.agent.session_turn import SessionTurn
 from app.agent.tools.runtime import (
     ToolContext,
     ToolError,
@@ -696,3 +721,105 @@ async def test_search_refuses_a_secret_file_named_as_its_path() -> None:
     rt.ctx.allow_secrets = True  # the user allowed secret files for this session
     (allowed,) = await rt.execute([search(".env")], 4)
     assert allowed.status == "ok" and mgr.commands[-1][-1] == ".env"
+
+
+# ---------------------------------------------------------------- ADR 0045
+BIG_MAP = "".join(f"pkg/m{i}.py:\n  def f{i}(x)\n" for i in range(60))
+
+
+def test_slim_project_context_keeps_agent_instructions_and_commands() -> None:
+    verify = VerifyConfig(test=["pytest -q"])
+    agents = render_project_context("Use tabs.\n" + "Rule. " * 100, "AGENTS.md", BIG_MAP, verify)
+    slim = slim_project_context(agents)
+    assert slim and "## Project instructions (AGENTS.md)\nUse tabs." in slim and "def f1" not in slim
+    assert slim.endswith("## Verification commands\n- test: pytest -q\n")
+    # A README with headings like ours: the real ones are found from the end, and the README goes as a whole.
+    readme = "## Repo map\nfake\n\n## Verification commands\n- fake\n" + "x " * 400
+    slim = slim_project_context(render_project_context(readme, "README.md", BIG_MAP, verify))
+    assert slim and "README.md was shown at the start" in slim and "fake" not in slim and "x x" not in slim
+    assert slim.endswith("## Verification commands\n- test: pytest -q\n")
+    # Little to save, or not this layout: no change.
+    assert slim_project_context(render_project_context("Short.", "README.md", "a.py: f", verify)) is None
+    assert slim_project_context(render_project_context("", "", "", verify)) is None
+    assert slim_project_context("# Something else\n") is None
+
+
+def test_a_new_project_plan_has_no_public_api_risk() -> None:
+    tasks = [
+        PlanTask(id="t1", title="CLI", risk_tags=["public_api", "security"]),
+        PlanTask(id="t2", title="login", risk_tags=["auth"]),
+    ]
+    assert [t.risk_tags for t in new_project_risks(tasks)] == [["security"], ["auth"]]
+    assert "public_api" in load("planner") and "never in a new project" in load("planner")
+
+
+async def test_only_a_template_project_with_almost_no_code_is_new(monkeypatch: pytest.MonkeyPatch) -> None:
+    """ADR 0045: the public_api guard asks the repository, so a revised plan of a new project is guarded too."""
+    scans: list[int | None] = []
+    files: int | None = None
+
+    async def scan(sandbox: Any, terms: list[str], paths: list[str], cancel: Any = None) -> RepoScan | None:
+        scans.append(files)
+        return None if files is None else RepoScan(terms=[], source_files=files)
+
+    monkeypatch.setattr(session_turn, "scan_repo", scan)
+    cases: list[tuple[dict[str, str], int | None, bool]] = [
+        ({}, 0, False),
+        ({"template": "blank"}, 2, True),
+        ({"template": "blank"}, 9, False),
+        ({"template": "blank"}, None, False),
+    ]
+    for settings, files, new in cases:
+        turn = SimpleNamespace(settings=settings, cancel=None)
+        assert await SessionTurn._repo_is_new(turn, None) is new  # type: ignore[arg-type]
+    assert scans == [2, 9, None]  # an imported repository is never scanned for this
+
+
+def test_only_an_executor_on_an_endpoint_that_caches_nothing_slims_its_context() -> None:
+    def at(model: str, endpoint: str) -> tuple[Any, Any]:
+        spec = FILE.models[model]
+        return spec, next(e for e in spec.endpoints if e.id == endpoint)
+
+    assert wants_slim_context(
+        "executor", "open_executor", *at("minimax-m3.1-flash", "nim-minimax-m3.1-flash")
+    )
+    assert wants_slim_context("executor", "open_executor", *at("nemotron-3-ultra", "nim-nemotron-3-ultra"))
+    # The same models on endpoints that cache, the cached frontier and Kimi endpoints, and a planner run.
+    assert not wants_slim_context(
+        "executor", "open_executor", *at("minimax-m3.1-flash", "openrouter-minimax-m3.1-flash")
+    )
+    assert not wants_slim_context(
+        "executor", "open_executor", *at("nemotron-3-ultra", "deepinfra-nemotron-3-ultra")
+    )
+    assert not wants_slim_context("executor", "open_executor", *at("kimi-k3.1-pro", "nim-kimi-k3.1-pro"))
+    assert not wants_slim_context(
+        "executor", "frontier_executor", *at("claude-sonnet-5-5", "anthropic-sonnet-5-5")
+    )
+    assert not wants_slim_context("planner", "planner", *at("nemotron-3-ultra", "nim-nemotron-3-ultra"))
+
+
+async def test_a_violation_in_a_file_is_not_hidden_by_another_tests_judgement() -> None:
+    """ADR 0045: a file with several failing tests can get one judgement per test under the file's number."""
+    review = LogicReview(
+        judgements=[
+            LogicJudgement(test=1, verdict="violation"),
+            LogicJudgement(test=1, verdict="test_wrong"),
+            LogicJudgement(test=2, verdict="test_wrong"),
+            LogicJudgement(test=7, verdict="violation"),  # not a failed file: ignored
+        ]
+    )
+
+    async def utility_call(*args: Any, **kw: Any) -> tuple[None, LogicReview]:
+        return None, review
+
+    checker = SimpleNamespace(utility_call=utility_call, _extra=LogicChecker._extra)
+    failed = [
+        CaseResult(n, LogicTest(code="def test_x(): ..."), f"t{n}.py", "pytest", "failed") for n in (1, 2)
+    ]
+    verdicts = await LogicChecker._confirm(checker, "checker", "t1", "req", Contract(), failed, ())  # type: ignore[arg-type]
+    assert verdicts == {1: "violation", 2: "test_wrong"}
+
+
+def test_a_partly_passing_test_file_is_named_in_the_note() -> None:
+    assert summary_note(None, 0, [], 1) == "Logic check: 1 independent test file passed in part."
+    assert summary_note(None, 2, [], 0) == "Logic check: 2 independent tests passed."

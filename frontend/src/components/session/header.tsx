@@ -38,7 +38,7 @@ export function CostChip({ session, open, onOpenChange }: { session: Session; op
       <PopoverTrigger asChild>
         <button
           type="button"
-          className="inline-flex h-7 items-center rounded-full border px-2.5 text-caption font-medium tabular-nums transition-colors hover:bg-surface-2"
+          className="inline-flex h-7 items-center rounded-full border px-2.5 text-caption font-medium tabular-nums transition-colors hover:bg-surface-2 max-[899px]:h-10"
           aria-label={`Session cost ${usd(cost)}. Show details`}
           data-testid="cost-chip"
         >
@@ -146,7 +146,7 @@ function Title({ session }: { session: Session }) {
         }}
         aria-label="Session title"
         maxLength={300}
-        className="h-8 min-w-0 flex-1 rounded-md border bg-surface px-2 font-medium"
+        className="h-8 min-w-0 flex-1 rounded-md border bg-surface px-2 font-medium max-[899px]:h-10"
       />
     );
   return (
@@ -157,7 +157,7 @@ function Title({ session }: { session: Session }) {
           setValue(session.title);
           setEditing(true);
         }}
-        className="max-w-full truncate rounded-md px-1 text-left font-medium hover:bg-surface-2"
+        className="max-w-full truncate rounded-md px-1 text-left font-medium hover:bg-surface-2 max-[899px]:min-h-10"
         title={`${session.title} (click to rename)`}
         data-rename-title
       >

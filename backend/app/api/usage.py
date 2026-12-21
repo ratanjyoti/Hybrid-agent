@@ -181,7 +181,8 @@ async def usage(
                 func.coalesce(func.sum(case((LlmCall.status == "cached", 1), else_=0)), 0),
             )
             .select_from(LlmCall)
-            .join(Run, Run.id == LlmCall.run_id)
+            # Outer join: a call whose run was deleted with its session still counts (ADR 0042).
+            .outerjoin(Run, Run.id == LlmCall.run_id)
             .where(cw)
         )
     ).one()
@@ -247,6 +248,8 @@ async def usage(
         )
     ).all()
 
+    # Calls of a deleted session have no session_id any more (ADR 0042): they count in the totals, days, models and
+    # roles above, but have no row here.
     per_session = (
         select(
             LlmCall.session_id.label("sid"),

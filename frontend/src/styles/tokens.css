@@ -32,7 +32,10 @@
   --accent-text: var(--violet-11);
   --accent-soft: var(--violet-3);
   --accent-border: var(--violet-7);
-  --focus-ring: var(--violet-8);
+  /* Focus outline (2 px + 2 px offset, globals.css). Violet 10, not the plan's violet 8: it must reach 3:1 against
+     every surface it can sit on (WCAG 1.4.11). Violet 8 is 2.4:1 on the light background; violet 10 is at least
+     5.0:1 in light and 3.3:1 in dark on --bg, --surface, --surface-2 and --surface-3. */
+  --focus-ring: var(--violet-10);
   --on-accent: #ffffff;
 
   /* Status text: step 11 pulled 25% toward step 12, so it stays above 4.5:1 on the step-3 soft fills and on

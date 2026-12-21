@@ -1,6 +1,6 @@
 "use client";
 
-import { FolderGit2, Loader2, MoreHorizontal, Plus, RotateCcw } from "lucide-react";
+import { FolderGit2, Loader2, MoreHorizontal, Plus, RotateCcw, Upload } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
@@ -26,20 +26,38 @@ import { useDeleteProject, useProjects, useRetryImport, type Project } from "@/l
 import { relativeTime } from "@/lib/format";
 import { useUi } from "@/lib/store/ui";
 
-import { NewProjectDialog } from "./new-project-dialog";
+import { NewProjectDialog, type Source } from "./new-project-dialog";
 
 const SOURCE: Record<string, string> = { git: "Git", zip: "Zip", empty: "Template" };
 
-function ImportStatus({ p }: { p: Project }) {
+/** A project's name, or a placeholder for one saved empty before names were checked. */
+const label = (p: Project) => p.name || "Unnamed project";
+
+function ImportStatus({ p, onUploadAgain }: { p: Project; onUploadAgain: (p: Project) => void }) {
   const retry = useRetryImport();
   if (p.status === "ready") return null;
   if (p.status === "failed") {
     return (
       <span className="flex flex-wrap items-center gap-2 text-caption text-danger-text" role="status">
-        Import failed{p.error ? `: ${p.error}` : ""}
-        <Button size="xs" variant="outline" onClick={() => retry.mutate(p.id)} disabled={retry.isPending}>
-          <RotateCcw aria-hidden /> Retry
-        </Button>
+        {/* Clamped so a long clone error does not widen the Name column. */}
+        <span className="line-clamp-2 max-w-[60ch] wrap-anywhere" title={p.error ?? undefined}>
+          Import failed{p.error ? `: ${p.error}` : ""}
+        </span>
+        {p.source_type === "zip" ? (
+          // The worker deletes the upload after a failed import, so only a new upload can retry it.
+          <Button size="xs" variant="outline" onClick={() => onUploadAgain(p)}>
+            <Upload aria-hidden /> Upload the zip again
+          </Button>
+        ) : (
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={() => retry.mutate(p.id, { onError: (err) => toast.error(errorMessage(err)) })}
+            disabled={retry.isPending}
+          >
+            <RotateCcw aria-hidden /> Retry
+          </Button>
+        )}
       </span>
     );
   }
@@ -54,7 +72,7 @@ function Actions({ p, onDelete }: { p: Project; onDelete: () => void }) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="icon" aria-label={`Actions for ${p.name}`}>
+        <Button variant="ghost" size="icon" aria-label={`Actions for ${label(p)}`}>
           <MoreHorizontal className="size-4" />
         </Button>
       </DropdownMenuTrigger>
@@ -80,16 +98,22 @@ export function ProjectsPage() {
   const del = useDeleteProject();
   const router = useRouter();
   const [open, setOpen] = useState(false);
+  const [preset, setPreset] = useState<{ source: Source; name: string }>({ source: "empty", name: "" });
   const [toDelete, setToDelete] = useState<Project | null>(null);
   const [confirm, setConfirm] = useState("");
   const list = projects.data?.items ?? [];
+  const newProject = (source: Source = "empty", name = "") => {
+    setPreset({ source, name });
+    setOpen(true);
+  };
+  const uploadAgain = (p: Project) => newProject("zip", p.name);
 
   return (
     <div className="flex-1 overflow-y-auto">
       <div className="mx-auto w-full max-w-[1100px] space-y-6 px-4 py-6 min-[900px]:px-6">
         <div className="flex items-center justify-between gap-4">
           <h1 className="text-title font-semibold">Projects</h1>
-          <Button onClick={() => setOpen(true)}>
+          <Button onClick={() => newProject()}>
             <Plus className="size-4" aria-hidden /> New project
           </Button>
         </div>
@@ -102,7 +126,7 @@ export function ProjectsPage() {
               icon={FolderGit2}
               title="Create your first project"
               description="Import a Git repository, upload a zip, or start from a template."
-              action={<Button onClick={() => setOpen(true)}>New project</Button>}
+              action={<Button onClick={() => newProject()}>New project</Button>}
             />
           </div>
         ) : (
@@ -112,9 +136,9 @@ export function ProjectsPage() {
                 <thead className="bg-surface-2 text-small text-text-muted">
                   <tr>
                     <th className="px-4 py-2.5 font-medium">Name</th>
-                    <th className="px-4 py-2.5 font-medium">Source</th>
-                    <th className="px-4 py-2.5 font-medium">Branch</th>
-                    <th className="px-4 py-2.5 font-medium">Last activity</th>
+                    <th className="px-4 py-2.5 font-medium whitespace-nowrap">Source</th>
+                    <th className="px-4 py-2.5 font-medium whitespace-nowrap">Branch</th>
+                    <th className="px-4 py-2.5 font-medium whitespace-nowrap">Last activity</th>
                     <th className="w-12 px-2 py-2.5">
                       <span className="sr-only">Actions</span>
                     </th>
@@ -126,14 +150,14 @@ export function ProjectsPage() {
                       <td className="px-4 py-3">
                         <div className="flex flex-col gap-1">
                           <Link href={`/projects/${p.id}`} className="font-medium hover:underline">
-                            {p.name}
+                            {label(p)}
                           </Link>
-                          <ImportStatus p={p} />
+                          <ImportStatus p={p} onUploadAgain={uploadAgain} />
                         </div>
                       </td>
-                      <td className="px-4 py-3 text-text-muted">{SOURCE[p.source_type] ?? p.source_type}</td>
-                      <td className="px-4 py-3 font-mono text-code text-text-muted">{p.default_branch}</td>
-                      <td className="px-4 py-3 text-text-muted">{relativeTime(p.updated_at)}</td>
+                      <td className="px-4 py-3 whitespace-nowrap text-text-muted">{SOURCE[p.source_type] ?? p.source_type}</td>
+                      <td className="px-4 py-3 font-mono text-code whitespace-nowrap text-text-muted">{p.default_branch}</td>
+                      <td className="px-4 py-3 whitespace-nowrap text-text-muted">{relativeTime(p.updated_at)}</td>
                       <td className="px-2 py-3">
                         <Actions p={p} onDelete={() => setToDelete(p)} />
                       </td>
@@ -147,13 +171,13 @@ export function ProjectsPage() {
                 <li key={p.id} className="flex items-start gap-3 rounded-xl border bg-surface p-4">
                   <div className="min-w-0 flex-1 space-y-1">
                     <Link href={`/projects/${p.id}`} className="block truncate font-medium">
-                      {p.name}
+                      {label(p)}
                     </Link>
                     <p className="text-caption text-text-muted">
                       {SOURCE[p.source_type] ?? p.source_type} · <span className="font-mono">{p.default_branch}</span> ·{" "}
                       {relativeTime(p.updated_at)}
                     </p>
-                    <ImportStatus p={p} />
+                    <ImportStatus p={p} onUploadAgain={uploadAgain} />
                   </div>
                   <Actions p={p} onDelete={() => setToDelete(p)} />
                 </li>
@@ -163,7 +187,13 @@ export function ProjectsPage() {
         )}
       </div>
 
-      <NewProjectDialog open={open} onOpenChange={setOpen} onCreated={(p) => useUi.getState().setHomeProject(p.id)} />
+      <NewProjectDialog
+        open={open}
+        onOpenChange={setOpen}
+        initialSource={preset.source}
+        initialName={preset.name}
+        onCreated={(p) => useUi.getState().setHomeProject(p.id)}
+      />
 
       <AlertDialog
         open={Boolean(toDelete)}
@@ -176,7 +206,7 @@ export function ProjectsPage() {
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete {toDelete?.name}?</AlertDialogTitle>
+            <AlertDialogTitle>Delete {toDelete ? label(toDelete) : ""}?</AlertDialogTitle>
             <AlertDialogDescription>
               This deletes the project, its sessions and its workspace. Type the project name to confirm.
             </AlertDialogDescription>
@@ -186,7 +216,7 @@ export function ProjectsPage() {
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
-              disabled={confirm !== toDelete?.name || del.isPending}
+              disabled={!confirm || confirm !== toDelete?.name || del.isPending}
               onClick={async (e) => {
                 e.preventDefault();
                 if (!toDelete) return;

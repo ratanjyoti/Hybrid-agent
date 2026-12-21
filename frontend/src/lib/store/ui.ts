@@ -20,6 +20,10 @@ interface UiState {
    * and taken by Home when it opens. Otherwise Home starts with no project.
    */
   homeProject: string | null;
+  /**
+   * Settings' default mode and model policy, changed only there. A composer starts from them; a choice made in a
+   * composer stays in that composer (Home) or its session and does not overwrite them.
+   */
   mode: Mode;
   policy: Policy;
   paletteOpen: boolean;

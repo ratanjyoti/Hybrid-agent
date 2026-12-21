@@ -76,8 +76,40 @@ export async function unwrap<T>(
   return result.data as T;
 }
 
+const GENERIC_INVALID = new Set(["The request is not valid", "Some fields are not valid"]);
+const LOC_ROOTS = new Set(["body", "query", "path", "header", "cookie"]);
+const ACRONYMS = new Map([["url", "URL"], ["id", "ID"], ["usd", "USD"], ["api", "API"]]);
+const FIELD_LABELS = new Map([["text", "Message"]]); // a session message's body is the field `text`
+
+/**
+ * The first problem of a validation error as "Field: what is wrong", the same text the API now sends as the message.
+ * Older servers sent only a generic message, with the problems in the details.
+ */
+export function validationProblem(details: Record<string, unknown> = {}): string | null {
+  const list = details.errors ?? details.detail;
+  const first = (Array.isArray(list) ? list[0] : undefined) as { loc?: unknown; msg?: unknown } | undefined;
+  if (!first || typeof first.msg !== "string" || !first.msg.trim()) return null;
+  let msg = first.msg.trim().replace(/^(Value error|Assertion failed), /, "");
+  msg = msg.charAt(0).toUpperCase() + msg.slice(1);
+  const loc = Array.isArray(first.loc) ? [...first.loc] : [];
+  if (LOC_ROOTS.has(loc[0])) loc.shift();
+  const field = loc.filter((p): p is string => typeof p === "string").pop() ?? "";
+  const label =
+    FIELD_LABELS.get(field) ??
+    field
+      .split(/[_-]/)
+      .filter(Boolean)
+      .map((w) => ACRONYMS.get(w.toLowerCase()) ?? w.toLowerCase())
+      .join(" ");
+  return label ? `${label.charAt(0).toUpperCase()}${label.slice(1)}: ${msg}` : msg;
+}
+
 export function errorMessage(err: unknown): string {
-  if (err instanceof ApiError) return err.message;
+  if (err instanceof ApiError) {
+    // A validation error says which field to fix, not only that the request is not valid.
+    if (err.code === "validation_error" && GENERIC_INVALID.has(err.message)) return validationProblem(err.details) ?? err.message;
+    return err.message;
+  }
   if (err instanceof Error) return err.message;
   return "Something went wrong";
 }

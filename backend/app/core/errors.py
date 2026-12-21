@@ -39,6 +39,34 @@ def error_body(code: str, message: str, details: dict[str, Any] | None = None) -
     return {"error": {"code": code, "message": message, "details": details or {}}}
 
 
+_LOC_ROOTS = {"body", "query", "path", "header", "cookie"}
+_ACRONYMS = {"url": "URL", "id": "ID", "usd": "USD", "api": "API"}
+_FIELD_LABELS = {"text": "Message"}  # a session message's body is the field `text`
+_MSG_PREFIXES = ("Value error, ", "Assertion failed, ")
+
+
+def validation_message(errors: list[dict[str, Any]]) -> str:
+    """The first validation problem as one line that says what to fix, e.g.
+    "Name: String should have at most 200 characters". The field is the last named part of its location."""
+    if not errors:
+        return "The request is not valid"
+    first = errors[0]
+    msg = str(first.get("msg") or "").strip() or "Not valid"
+    for prefix in _MSG_PREFIXES:
+        msg = msg.removeprefix(prefix)
+    msg = msg[:1].upper() + msg[1:]
+    loc = list(first.get("loc") or [])
+    if loc and loc[0] in _LOC_ROOTS:
+        loc = loc[1:]
+    names = [p for p in loc if isinstance(p, str)]
+    if not names:
+        return msg
+    field = names[-1]
+    words = [_ACRONYMS.get(w.lower(), w.lower()) for w in field.replace("-", "_").split("_") if w]
+    label = _FIELD_LABELS.get(field) or " ".join(words)
+    return f"{label[:1].upper()}{label[1:]}: {msg}" if label else msg
+
+
 _STATUS_CODES = {
     400: "bad_request",
     401: "unauthorized",
@@ -70,7 +98,7 @@ def install_error_handlers(app: FastAPI) -> None:
             for e in exc.errors()
         ]
         return JSONResponse(
-            error_body("validation_error", "The request is not valid", {"errors": errors}),
+            error_body("validation_error", validation_message(errors), {"errors": errors}),
             status_code=422,
         )
 

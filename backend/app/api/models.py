@@ -144,6 +144,17 @@ async def registry_for(db: DB) -> Registry:
     return get_registry().with_overrides(await load_overrides(db))
 
 
+def missing_key_reason(name: str | None) -> str:
+    """Why an endpoint has no key, and where to add it.
+
+    Provider keys can be saved on the Settings page (ADR 0021); local server URLs are set in .env only (ADR 0022).
+    """
+    if name in keystore.EDITABLE_KEYS:
+        return f"{name} is not set: add it on the Settings page or in .env"
+    what = name or "an API key"
+    return f"{what[0].upper()}{what[1:]} is not set in .env"
+
+
 def endpoint_status(
     reg: Registry, ep: Endpoint, health: ModelHealth | None, now: datetime
 ) -> tuple[Status, str | None]:
@@ -151,7 +162,7 @@ def endpoint_status(
     if reg.overrides and ep.id in reg.overrides.disabled_endpoints:
         return "disabled", "Disabled on this page"
     if not reg.has_key(ep):
-        return "no_key", f"{reg.missing_env(ep)} is not set in .env"
+        return "no_key", missing_key_reason(reg.missing_env(ep))
     if health is not None and health.status == "missing":
         return "missing", "Not in the provider's model list"
     if health is not None and health.unhealthy_until is not None and health.unhealthy_until > now:

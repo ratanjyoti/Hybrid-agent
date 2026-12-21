@@ -13,7 +13,7 @@ import { Composer, type ComposerHandle } from "@/components/session/composer";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { errorMessage } from "@/lib/api/client";
-import { useChatProject, useCreateSession, useMe, useProjects, useRecentSessions } from "@/lib/api/hooks";
+import { useChatProject, useCreateSession, useMe, useProjects, useRecentSessions, type Mode, type Policy } from "@/lib/api/hooks";
 import { relativeTime, sessionStatus, usd } from "@/lib/format";
 import { useUi } from "@/lib/store/ui";
 
@@ -27,6 +27,13 @@ const NEW_PROJECT = "__new__";
  */
 export const CHAT = "__chat__";
 
+/** The page's top-level element (a child of body) that holds `el`. */
+function pageOf(el: HTMLElement | null): HTMLElement | null {
+  let node = el;
+  while (node?.parentElement && node.parentElement !== document.body) node = node.parentElement;
+  return node?.parentElement === document.body ? node : null;
+}
+
 export function Home() {
   const router = useRouter();
   const me = useMe();
@@ -34,7 +41,14 @@ export function Home() {
   const recent = useRecentSessions(8);
   const create = useCreateSession();
   const chatProject = useChatProject();
-  const { mode, policy, setMode, setPolicy } = useUi();
+  // Settings holds the defaults (pages-config-07): a change in this composer is for this message only and does not
+  // overwrite them. After a session starts, Home goes back to the defaults.
+  const defaultMode = useUi((s) => s.mode);
+  const defaultPolicy = useUi((s) => s.policy);
+  const [modeChoice, setModeChoice] = useState<Mode | null>(null);
+  const [policyChoice, setPolicyChoice] = useState<Policy | null>(null);
+  const mode = modeChoice ?? defaultMode;
+  const policy = policyChoice ?? defaultPolicy;
   const homeProject = useUi((s) => s.homeProject);
   // ADR 0038: a new session starts with no project. "Open" on the Projects page, a new project and /clear hand
   // Home a project once.
@@ -45,6 +59,18 @@ export function Home() {
   });
   const [error, setError] = useState<string | null>(null);
   const composer = useRef<ComposerHandle>(null);
+  const pickerTrigger = useRef<HTMLButtonElement>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
+
+  // While the project picker is open, Radix hides the rest of the page with aria-hidden only, which leaves it
+  // focusable (axe aria-hidden-focus, ux-a11y-05). Making the page inert for that time hides it properly. This runs
+  // after the picker has taken focus; closing undoes it at once (onOpenChange), before focus returns to the trigger.
+  useEffect(() => {
+    if (!pickerOpen) return;
+    const page = pageOf(pickerTrigger.current);
+    page?.setAttribute("inert", "");
+    return () => page?.removeAttribute("inert");
+  }, [pickerOpen]);
 
   if (homeProject && homeProject !== picked) setPicked(homeProject); // taken during render, then cleared below
   useEffect(() => {
@@ -85,8 +111,16 @@ export function Home() {
     <Select
       value={chat ? CHAT : picked}
       onValueChange={(v) => (v === NEW_PROJECT ? openDialog("empty") : setPicked(v))}
+      onOpenChange={(open) => {
+        if (!open) pageOf(pickerTrigger.current)?.removeAttribute("inert");
+        setPickerOpen(open);
+      }}
     >
-      <SelectTrigger className="h-8 w-auto max-w-[220px] gap-1.5 border-none bg-surface-2 text-small shadow-none" aria-label="Project">
+      <SelectTrigger
+        ref={pickerTrigger}
+        className="h-8 w-auto max-w-[220px] gap-1.5 border-none bg-surface-2 text-small shadow-none"
+        aria-label="Project"
+      >
         {!chat && <FolderGit2 className="size-4 text-text-muted" aria-hidden />}
         <SelectValue placeholder="Choose a project" />
       </SelectTrigger>
@@ -121,10 +155,11 @@ export function Home() {
             ref={composer}
             autoFocus
             placeholder={chat ? (mode === "ask" ? "Ask anything..." : "Ask anything, or describe what to build...") : undefined}
+            projectId={projectId || undefined}
             mode={mode}
             policy={policy}
-            onModeChange={setMode}
-            onPolicyChange={setPolicy}
+            onModeChange={setModeChoice}
+            onPolicyChange={setPolicyChoice}
             disabled={(!chat && !projectId) || create.isPending || chatProject.isPending}
             left={projectPicker}
             hint={
@@ -144,6 +179,8 @@ export function Home() {
               try {
                 const target = chat ? (await chatProject.mutateAsync()).id : projectId;
                 const res = await create.mutateAsync({ projectId: target, ...v });
+                setModeChoice(null);
+                setPolicyChoice(null);
                 router.push(`/s/${res.session.id}`);
               } catch (err) {
                 setError(errorMessage(err));
@@ -224,8 +261,11 @@ export function Home() {
                   <Link href={`/s/${s.id}`} className="flex items-center gap-3 px-4 py-2.5 transition-colors hover:bg-surface-2">
                     <StatusDot status={s.status} hasRun={s.last_seq > 0} />
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-body">{s.title || "New session"}</span>
-                      <span className="block truncate text-caption text-text-muted">
+                      {/* Long names are cut with an ellipsis and shown whole on hover (plan 7.2). */}
+                      <span className="block truncate text-body" title={s.title || "New session"}>
+                        {s.title || "New session"}
+                      </span>
+                      <span className="block truncate text-caption text-text-muted" title={s.project_name ?? undefined}>
                         {s.project_name} · {sessionStatus(s.status, s.last_seq > 0).label}
                       </span>
                     </span>

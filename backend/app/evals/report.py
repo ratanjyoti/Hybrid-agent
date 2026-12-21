@@ -50,13 +50,14 @@ def render(run: dict[str, Any], results: list[dict[str, Any]]) -> str:
     lines += [
         "## Metrics per profile",
         "",
-        "| Profile | Tasks | Resolved | Cost | Cost per task | Cost per resolved | p50 | p90 | Escalation rate"
-        " | Frontier token share | False-pass rate | Skipped |",
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Profile | Tasks | Resolved | Resolve rate 95 % CI | Cost | Cost per task | Cost per resolved | p50 | p90"
+        " | Escalation rate | Frontier token share | False-pass rate | Skipped |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for p, m in metrics.items():
         lines.append(
-            f"| {p} | {m['tasks']} | {m['resolved']} ({_pct(m['resolve_rate'])}) | {_usd(m['cost_usd'])}"
+            f"| {p} | {m['tasks']} | {m['resolved']} ({_pct(m['resolve_rate'])})"
+            f" | {_ci(m.get('resolve_rate_ci'), _pct)} | {_usd(m['cost_usd'])}"
             f" | {_usd(m['cost_per_task'])} | {_usd(m['cost_per_resolved'])} | {_secs(m['latency_p50_s'])}"
             f" | {_secs(m['latency_p90_s'])} | {_pct(m['escalation_rate'])} | {_pct(m['frontier_token_share'])}"
             f" | {_pct(m['false_pass_rate'])} | {m['skipped']} |"
@@ -111,7 +112,8 @@ def render(run: dict[str, Any], results: list[dict[str, Any]]) -> str:
     lines += [
         "",
         "Statistics: paired by task; McNemar exact test on resolved / not resolved; 95 % bootstrap CIs with 2,000"
-        " resamples and a fixed seed. About 90 paired tasks are needed to see a 10-point difference.",
+        " resamples and a fixed seed; a 95 % Wilson interval for each profile's resolve rate. About 90 paired tasks"
+        " are needed to see a 10-point difference.",
         "",
     ]
     return "\n".join(lines)

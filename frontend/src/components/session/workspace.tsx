@@ -53,6 +53,8 @@ function Conversation({ sessionId, live }: { sessionId: string; live: Live }) {
   const resume = useResumeSession(sessionId);
   const actions = useWorkspaceActions();
   const composer = useRef<ComposerHandle>(null);
+  // Lookups stay inside this conversation: a hidden earlier session page can stay mounted (cacheComponents).
+  const root = useRef<HTMLDivElement>(null);
   const [queued, setQueued] = useState<Queued | null>(null);
   const [mode, setMode] = useState<Mode | null>(null);
   const [policy, setPolicy] = useState<Policy | null>(null);
@@ -99,7 +101,7 @@ function Conversation({ sessionId, live }: { sessionId: string; live: Live }) {
   // Waiting for approval: move focus to the approval card (plan 7.7).
   useEffect(() => {
     if (status === "waiting_approval") {
-      const t = setTimeout(() => document.querySelector<HTMLElement>("[data-approval-focus]")?.focus(), 50);
+      const t = setTimeout(() => root.current?.querySelector<HTMLElement>("[data-approval-focus]")?.focus(), 50);
       return () => clearTimeout(t);
     }
   }, [status, live.state.items.length]);
@@ -124,7 +126,7 @@ function Conversation({ sessionId, live }: { sessionId: string; live: Live }) {
       } else if (e.key === "Escape" && running && !e.defaultPrevented) {
         const el = e.target as HTMLElement | null;
         const inOverlay = el?.closest("[role=dialog],[role=menu],[role=listbox],[data-radix-popper-content-wrapper]");
-        if (!inOverlay && (!isTyping(e.target) || el?.id === "composer-input")) {
+        if (!inOverlay && (!isTyping(e.target) || el?.hasAttribute("data-composer"))) {
           e.preventDefault();
           doStop();
         }
@@ -146,7 +148,7 @@ function Conversation({ sessionId, live }: { sessionId: string; live: Live }) {
   }, [running, doStop, post, policy, s?.policy]);
 
   const onClientCommand = (cmd: string) => {
-    if (cmd === "/cost") document.querySelector<HTMLButtonElement>("[data-testid=cost-chip]")?.click();
+    if (cmd === "/cost") root.current?.querySelector<HTMLButtonElement>("[data-testid=cost-chip]")?.click();
     else if (cmd === "/undo") actions.undo();
     else if (cmd === "/clear" && s) {
       useUi.getState().setHomeProject(isChat ? CHAT : s.project_id);
@@ -173,7 +175,7 @@ function Conversation({ sessionId, live }: { sessionId: string; live: Live }) {
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div ref={root} className="flex h-full min-h-0 flex-col">
       {s ? (
         <SessionHeader session={{ ...s, status }} items={live.state.items} hasRun={hasRun} />
       ) : (

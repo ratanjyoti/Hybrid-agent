@@ -33,7 +33,7 @@ function resolveRates(run: EvalRun) {
   );
 }
 
-/** Evals `/evals` (plan 15): runs with status, progress, cost and resolve rates; New run. */
+/** Evals `/evals` (plan 7.4, 15): runs with dataset, status, progress, cost and resolve rates; New run. */
 export function EvalsPage() {
   const runs = useEvalRuns();
   const [open, setOpen] = useState(false);
@@ -72,10 +72,11 @@ export function EvalsPage() {
           </div>
         ) : (
           <div className="relative overflow-x-auto rounded-xl border bg-surface">
-            <table className="w-full min-w-[820px] text-small" data-testid="eval-runs">
+            <table className="w-full min-w-[920px] text-small" data-testid="eval-runs">
               <thead>
                 <tr className="text-left text-caption text-text-muted">
                   <th className="px-4 py-2.5 font-medium">Run</th>
+                  <th className="px-4 py-2.5 font-medium">Dataset</th>
                   <th className="px-4 py-2.5 font-medium">Status</th>
                   <th className="px-4 py-2.5 font-medium">Progress</th>
                   <th className="px-4 py-2.5 font-medium">Resolved</th>
@@ -93,6 +94,11 @@ export function EvalsPage() {
                       <p className="text-caption text-text-muted">
                         {r.profiles.map((p) => PROFILE_TEXT[p] ?? p).join(" vs ")} · {r.llm_mode === "fake" ? "demo mode" : "real models"}
                       </p>
+                    </td>
+                    <td className="max-w-[180px] px-4 py-2.5">
+                      <span className="block truncate font-mono text-caption" title={r.dataset}>
+                        {r.dataset}
+                      </span>
                     </td>
                     <td className="px-4 py-2.5">
                       <RunStatus status={r.status} />

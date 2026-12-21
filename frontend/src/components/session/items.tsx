@@ -20,7 +20,7 @@ import {
   XCircle,
 } from "lucide-react";
 import Link from "next/link";
-import { useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -120,14 +120,43 @@ function StatusIcon({ status, exitCode }: { status: string; exitCode?: number | 
   return <XCircle className="size-3.5 text-danger-text" aria-label="Failed" />;
 }
 
-function Output({ text, truncated }: { text: string; truncated?: boolean }) {
+/**
+ * Output or diff text in a box with a size limit. Once the text overflows, the box becomes a named region in the Tab
+ * order, so keyboard users can scroll it (axe scrollable-region-focusable; Safari does not focus scroll boxes by
+ * itself). Short text adds no Tab stop. `content` re-checks the overflow when the text changes (streamed output).
+ */
+export function ScrollBox({ label, content, className, children }: { label: string; content: string; className: string; children: ReactNode }) {
+  const ref = useRef<HTMLPreElement>(null);
+  const [scrolls, setScrolls] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    // The observer reports once when it starts (so new text is checked) and again when the box changes size.
+    const ro = new ResizeObserver(() => setScrolls(el.scrollHeight > el.clientHeight + 1 || el.scrollWidth > el.clientWidth + 1));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [content]);
+  return (
+    <pre
+      ref={ref}
+      tabIndex={scrolls ? 0 : undefined}
+      role={scrolls ? "region" : undefined}
+      aria-label={scrolls ? label : undefined}
+      className={cn(className, "focus-visible:-outline-offset-2")}
+    >
+      {children}
+    </pre>
+  );
+}
+
+function Output({ text, truncated, label }: { text: string; truncated?: boolean; label: string }) {
   return (
     <div className="relative mt-1 rounded-lg border bg-surface-2">
       <CopyButton text={text} className="absolute top-1 right-1" />
-      <pre className="max-h-80 overflow-auto p-3 pr-20 font-mono text-code whitespace-pre-wrap">
+      <ScrollBox label={label} content={text} className="max-h-80 overflow-auto p-3 pr-20 font-mono text-code whitespace-pre-wrap">
         {text || "(no output)"}
         {truncated && "\n... output truncated"}
-      </pre>
+      </ScrollBox>
     </div>
   );
 }
@@ -143,7 +172,7 @@ function ToolRow({ t }: { t: ToolItem }) {
         onClick={() => hasOutput && setOpen((o) => !o)}
         aria-expanded={hasOutput ? open : undefined}
         disabled={!hasOutput}
-        className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-small enabled:hover:bg-surface-2 disabled:cursor-default"
+        className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-small enabled:hover:bg-surface-2 disabled:cursor-default max-[899px]:min-h-10"
       >
         <Icon className="size-3.5 shrink-0 text-text-muted" aria-hidden />
         <span className="shrink-0 text-text-muted">{TOOL_VERB[t.tool] ?? t.tool}</span>
@@ -156,7 +185,7 @@ function ToolRow({ t }: { t: ToolItem }) {
           <StatusIcon status={t.status} />
         </span>
       </button>
-      {open && <Output text={t.output} truncated={t.truncated} />}
+      {open && <Output text={t.output} truncated={t.truncated} label={`Output: ${TOOL_VERB[t.tool] ?? t.tool} ${t.argsSummary}`} />}
     </li>
   );
 }
@@ -172,7 +201,7 @@ export function ToolGroup({ tools }: { tools: ToolItem[] }) {
         type="button"
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
-        className="flex items-center gap-1.5 rounded-md py-1 pr-2 text-small text-text-muted transition-colors hover:text-text"
+        className="flex items-center gap-1.5 rounded-md py-1 pr-2 text-small text-text-muted transition-colors hover:text-text max-[899px]:min-h-10"
       >
         <ChevronRight className={cn("size-4 transition-transform", open && "rotate-90")} aria-hidden />
         {running ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <FileSearch className="size-3.5" aria-hidden />}
@@ -184,9 +213,9 @@ export function ToolGroup({ tools }: { tools: ToolItem[] }) {
   );
 }
 
-function DiffLines({ diff }: { diff: string }) {
+function DiffLines({ diff, path }: { diff: string; path: string }) {
   return (
-    <pre className="overflow-x-auto border-t bg-surface-2 py-2 font-mono text-code" aria-label="First lines of the diff">
+    <ScrollBox label={`First lines of the diff of ${path}`} content={diff} className="overflow-x-auto border-t bg-surface-2 py-2 font-mono text-code">
       {diff.split("\n").map((line, i) => (
         <div
           key={i}
@@ -200,7 +229,7 @@ function DiffLines({ diff }: { diff: string }) {
           {line || " "}
         </div>
       ))}
-    </pre>
+    </ScrollBox>
   );
 }
 
@@ -236,7 +265,7 @@ export function EditCard({ tool }: { tool: ToolItem }) {
               Open in Changes <ArrowUpRight aria-hidden />
             </Button>
           </div>
-          {f.diff && <DiffLines diff={f.diff} />}
+          {f.diff && <DiffLines diff={f.diff} path={f.path} />}
         </div>
       ))}
     </div>
@@ -276,7 +305,13 @@ export function CommandCard({ tool }: { tool: ToolItem }) {
         <span className="hidden shrink-0 text-caption text-text-muted sm:inline">{duration(tool.durationMs)}</span>
       </div>
       {tool.output && (
-        <pre className="max-h-80 overflow-auto border-t bg-surface-2 px-3 py-2 font-mono text-code whitespace-pre-wrap">{shown}</pre>
+        <ScrollBox
+          label={`Output of ${tool.argsSummary}`}
+          content={shown}
+          className="max-h-80 overflow-auto border-t bg-surface-2 px-3 py-2 font-mono text-code whitespace-pre-wrap"
+        >
+          {shown}
+        </ScrollBox>
       )}
       <div className="flex items-center gap-1 border-t px-2 py-1">
         {lines.length > 20 && (
@@ -350,7 +385,12 @@ export function RoutingNote({ note, names }: { note: NoteItem; names?: Record<st
   }
   return (
     <div className="text-small text-text-muted" data-testid={escalation ? "escalation-note" : "routing-note"}>
-      <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="flex max-w-full items-center gap-1.5 text-left hover:text-text">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        className="flex max-w-full items-center gap-1.5 text-left hover:text-text max-[899px]:min-h-10"
+      >
         <ArrowUpRight className={cn("size-3.5 shrink-0", escalation && "text-warning-text")} aria-hidden />
         <span className="truncate">{label}</span>
       </button>
@@ -715,7 +755,7 @@ export function TodoList({ note }: { note: NoteItem }) {
         ))}
       </ul>
       {items.length > 7 && (
-        <button type="button" onClick={() => setAll((a) => !a)} className="mt-1 text-caption text-brand-text hover:underline">
+        <button type="button" onClick={() => setAll((a) => !a)} className="mt-1 text-caption text-brand-text hover:underline max-[899px]:min-h-10">
           {all ? "Show less" : `Show all (${items.length})`}
         </button>
       )}

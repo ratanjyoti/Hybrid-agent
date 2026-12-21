@@ -91,6 +91,20 @@ async def test_a_wrong_test_is_set_aside(stack: Stack) -> None:
     assert not [f for f in await _files(stack, sid) if "logic_check" in f]
 
 
+async def test_passing_tests_in_a_failed_file_are_evidence(stack: Stack) -> None:
+    """ADR 0045: one file held a wrong test and a valid one. The valid one passed, so no review is asked for."""
+    sid = await create_session(stack, "[fake:m45_logic_partly] fix add() in the calculator")
+    await wait_db(lambda: _session_status(sid, "idle"), timeout=90)
+    task = await _task(sid)
+    assert task.status == "passed" and task.attempts == 1
+    checks = await _checks(task.id)
+    assert [(v.stage, v.status) for v in checks] == [("test", "passed"), ("logic", "passed")]
+    assert (
+        "signs and types in one file: failed (test_wrong; 1 of its tests passed)" in checks[1].output_excerpt
+    )
+    assert task.summary and "Logic check: 1 independent test file passed in part." in task.summary
+
+
 async def test_nothing_testable_asks_for_a_review(stack: Stack) -> None:
     sid = await create_session(stack, "[fake:m16_logic_insufficient] fix add() in the calculator")
     await wait_db(lambda: _session_status(sid, "idle"), timeout=90)

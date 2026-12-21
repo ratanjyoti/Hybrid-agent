@@ -1650,6 +1650,52 @@ The owner asked for a stronger check that generated code does what the request s
     chats), so the right panel's Changes and Terminal were empty for them. Files and commands appear once a chat
     builds. ADR 0038's "build request gets its own project" is live once the worker is restarted.
 
+### 2026-12-15: Cost cuts and a little more speed (owner request; ADR 0045)
+- **Owner ask:** make it a little faster, but above all cut cost "as much as possible". Then: "why does it keep using
+  the frontier model for each task in the current session".
+- **Measured** (live use since 2026-12-12):
+  - $0.22 paid in all; $4.86 at list prices, mostly the executor's input tokens.
+  - NIM caches nothing for MiniMax or Nemotron 3 Ultra; Kimi on NIM caches 67%.
+  - An executor call's input is mostly the fixed prefix. Its first change comes at step 6 on average, and 43% of
+    steps follow it.
+  - The logic check takes about 3.5 min, and 6 of 26 checks were inconclusive.
+  - 20 MiniMax calls with 2-12k reasoning tokens took 38% of its executor time. NIM offers no control for that.
+- **Why the frontier model ("code a scheduler", 2026-12-15):**
+  - Kimi as `planner_deep` tagged task 2 (subprocess execution) `security`, and task 3 (the new project's CLI)
+    `public_api` and `security`.
+  - Rule R2-risky sends those tags to `frontier_executor` (Sonnet) with a required review: $0.17 for the two runs.
+    Task 1 had no tag and ran on MiniMax for free.
+  - The intake's tags have had precise definitions since ADR 0029; the planner's tags had none and were not checked.
+- **Built (ADR 0045):**
+  - The slim project context: on an uncached endpoint, an executor run drops the README and repo map after its
+    first change (`slim_context_after_change`).
+  - Nemotron 3 Ultra on NIM is marked `prompt_cache: none`.
+  - The planner gets the intake's risk-tag definitions. A new-project plan drops `public_api` in code.
+  - In the logic check, passing tests in a failed file count as evidence.
+- **Review** (4 reviewers, each with a skeptic; 6 of 12 findings confirmed, all fixed):
+  - An AGENTS.md that is a symlink was dropped by the slim context: it is now recognised by the name found.
+  - The new-project rule asked the message's intake label, so a revised plan or an existing repo labelled
+    new_project was wrong: it now asks the repository (made from a template, fewer than 5 source files).
+  - Slimming is decided on the endpoint that answered the step, not the run's first one; the run-start rule is
+    `runner.wants_slim_context`, tested against the real `models.yaml`.
+  - In the logic check, a violation for one test of a file is no longer hidden by a `test_wrong` for another.
+- **Checked and not built:** thinking off for `reviewer_lite` on Ultra. In a free 12-call probe, the reviews with
+  thinking off rejected the correct change 2 of 3 times. Slimmer tool schemas would save about 150 tokens a call.
+- **Tests:**
+  - Unit: 591 passed, 19 skipped (one rate-limit timing test failed once and passed on the rerun). Ruff, format and
+    mypy (102 files) clean.
+  - After the review fixes: unit 594 passed, 19 skipped; ruff, format and mypy (`app`) clean.
+  - Integration: logic check, agent, session flow, M7, intake and cost ladder scenarios 43 passed before the fixes;
+    INTEGRATION_AFTER.
+  - New: 3 loop tests, 6 unit tests in `test_agent_parts.py`, and the integration scenarios `m45_logic_partly` and
+    `m45_new_project` (+ `_revise`).
+- **Open (owner decisions):**
+  - R2-risky still sends real security, auth, payments and migration work to Sonnet. Option: a free model executes
+    and the required frontier review stays.
+  - The `planner` and `planner_deep` overrides list Kimi first: the slowest planner, and the most expensive per token
+    at list price.
+  - `lmstudio-local` comes first for intake and small: 17 s against 2 s on Nemotron Lightning.
+
 ### 2026-12-15: A smaller prompt box (owner request; ADR 0046)
 - **Owner ask:** "make the prompt taking box small".
 - **Before** (measured in the app, home and session, both themes): 102 px empty on desktop, 126 px on a phone (two
@@ -1663,3 +1709,23 @@ The owner asked for a stronger check that generated code does what the request s
   now 156 px). `tsc --noEmit` in the e2e container reports only `LayoutProps`, a type `next build` generates; the
   image build (which type-checks) passed.
 - **Open:** the live app shows the new box after the `web` service is rebuilt.
+
+### 2026-12-15: Vercel site 502 after Docker Desktop restarted (owner request)
+- **Cause.** Docker Desktop was not running. Once it started, the stack and `ca-tunnel` came back by themselves, but
+  the restarted tunnel had a new address, so Vercel answered 502 on every `/api/*` request.
+- **Fixed.** Ran `scripts/vercel-tunnel.sh refresh` (production redeployed in 1 min). Checked afterwards: localhost
+  3400 home, sign-in and healthz 200; Vercel home and healthz 200, and sign-in with a wrong password 401
+  `invalid_credentials`, which shows the API answers through Vercel.
+- **Still open:** the tunnel address changes whenever Docker or the PC restarts (see the 2026-12-14 entries).
+- **2026-12-16:** down again overnight (Cloudflare deleted the quick tunnel while the PC slept). Ran `refresh` again
+  (58 s); Vercel home and healthz 200, wrong-password sign-in 401.
+- **2026-12-16, later:** down again; `refresh` (54 s), then `watch` started as a background task of the Claude Code
+  session (it stops when that session ends).
+- **Owner decision (2026-12-16): move the backend to a Linux server (ADR 0018), not Render.** Render was asked for
+  first and ruled out: Render staff say on the community forum that services get no Docker socket and no privileged
+  mode, and the worker needs the Docker engine for the sandboxes. Render's split option (API, Postgres and Redis on
+  Render, worker on this PC) and a sandbox without Docker were offered and not chosen.
+  - **Waiting on the owner:** a server (Ubuntu 24.04, at least 4 vCPU, 8 GB RAM, 60 GB disk, nothing else on it),
+    SSH access from this PC, and a DNS name for `API_DOMAIN` (or VERIFY an `<ip>.sslip.io` name with Let's Encrypt).
+  - Then follow `docs/deploy.md` sections 2-4. The server clones from GitHub, so commit and push the local work first
+    (or copy the folder), and copy the model keys to the server's `.env` over SSH, never through git.

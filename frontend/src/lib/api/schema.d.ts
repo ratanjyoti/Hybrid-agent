@@ -510,6 +510,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Project Files
+         * @description Every file at the project's default-branch HEAD, for the @ picker on Home, where there is no session yet.
+         *
+         *     The worker answers with the same shape as the session list (op `project_files`: `git ls-tree` in the project's
+         *     repository, no worktree needed).
+         */
+        get: operations["list_project_files_api_v1_projects__project_id__files_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sessions/{session_id}/file": {
         parameters: {
             query?: never;
@@ -902,10 +925,61 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get App Settings */
+        get: operations["get_app_settings_api_v1_settings_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/session-defaults": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Put Session Defaults
+         * @description Applies to sessions made from now on; an existing session keeps its own value (PATCH /sessions/{id}).
+         */
+        put: operations["put_session_defaults_api_v1_settings_session_defaults_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** AboutOut */
+        AboutOut: {
+            /** Version */
+            version: string;
+            /** Python */
+            python: string;
+            /** Schema Revision */
+            schema_revision: string | null;
+            /**
+             * Llm Mode
+             * @enum {string}
+             */
+            llm_mode: "live" | "fake";
+        };
         /** Acceptance */
         Acceptance: {
             /**
@@ -922,6 +996,13 @@ export interface components {
             message_id: string;
             /** Job Id */
             job_id: string;
+        };
+        /** AppSettingsOut */
+        AppSettingsOut: {
+            session_defaults: components["schemas"]["SessionDefaults"];
+            sandbox: components["schemas"]["SandboxOut"];
+            budgets: components["schemas"]["BudgetsOut"];
+            about: components["schemas"]["AboutOut"];
         };
         /** ApprovalDecision */
         ApprovalDecision: {
@@ -993,6 +1074,22 @@ export interface components {
             max_usd: string;
             /** Max Input Tokens */
             max_input_tokens?: number | null;
+        };
+        /** BudgetsOut */
+        BudgetsOut: {
+            /** Task Usd */
+            task_usd: string;
+            /** Session Usd */
+            session_usd: string;
+            /** Month Usd */
+            month_usd: string;
+            /** Month Spent Usd */
+            month_spent_usd: string;
+            /**
+             * Month Start
+             * Format: date-time
+             */
+            month_start: string;
         };
         /** ChangesOut */
         ChangesOut: {
@@ -2083,6 +2180,22 @@ export interface components {
             /** Cost Usd */
             cost_usd: string;
         };
+        /** SandboxOut */
+        SandboxOut: {
+            /** Image */
+            image: string;
+            /** Cpus */
+            cpus: number;
+            /** Memory */
+            memory: string;
+            /**
+             * Network
+             * @enum {string}
+             */
+            network: "bridge" | "none";
+            /** Idle Minutes */
+            idle_minutes: number;
+        };
         /** SessionCreated */
         SessionCreated: {
             session: components["schemas"]["SessionOut"];
@@ -2090,6 +2203,22 @@ export interface components {
             message_id: string;
             /** Job Id */
             job_id: string;
+        };
+        /**
+         * SessionDefaults
+         * @description What a new session starts with. Default mode and policy stay in the browser (they pick the composer's values).
+         */
+        SessionDefaults: {
+            /**
+             * Auto Approve Plans
+             * @default false
+             */
+            auto_approve_plans: boolean;
+        };
+        /** SessionDefaultsIn */
+        SessionDefaultsIn: {
+            /** Auto Approve Plans */
+            auto_approve_plans: boolean;
         };
         /** SessionOut */
         SessionOut: {
@@ -2434,18 +2563,22 @@ export interface components {
              */
             created_at: string;
         };
-        /** VerifyCommands */
+        /**
+         * VerifyCommands
+         * @description Verification commands set in project settings. A stage left out, null or empty uses what the agent detects
+         *     (ADR 0043).
+         */
         VerifyCommands: {
             /** Setup */
-            setup?: string[];
+            setup?: string[] | null;
             /** Build */
-            build?: string[];
+            build?: string[] | null;
             /** Lint */
-            lint?: string[];
+            lint?: string[] | null;
             /** Typecheck */
-            typecheck?: string[];
+            typecheck?: string[] | null;
             /** Test */
-            test?: string[];
+            test?: string[] | null;
             /** Test Narrow */
             test_narrow?: string | null;
         };
@@ -3565,6 +3698,37 @@ export interface operations {
             };
         };
     };
+    list_project_files_api_v1_projects__project_id__files_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FilesOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     read_file_api_v1_sessions__session_id__file_get: {
         parameters: {
             query: {
@@ -4328,6 +4492,59 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProviderKeysOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_app_settings_api_v1_settings_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppSettingsOut"];
+                };
+            };
+        };
+    };
+    put_session_defaults_api_v1_settings_session_defaults_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionDefaultsIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppSettingsOut"];
                 };
             };
             /** @description Validation Error */

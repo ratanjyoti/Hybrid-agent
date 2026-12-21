@@ -96,7 +96,14 @@ function ModelRow({ m, onTest }: { m: Model; onTest: (m: Model, ep: Endpoint) =>
         <td className="py-2.5 pr-3">
           <div className="flex items-start gap-1">
             {many ? (
-              <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-label={`Endpoints of ${m.display_name}`} className="mt-0.5 text-text-muted hover:text-text">
+              <button
+                type="button"
+                onClick={() => setOpen((o) => !o)}
+                aria-expanded={open}
+                aria-label={`Endpoints of ${m.display_name}`}
+                // The icon stays 14 px; the pseudo-element makes the hit area 26 px, and 40 px on phones (plan 7.9).
+                className="relative mt-0.5 rounded-sm text-text-muted after:absolute after:-inset-1.5 hover:text-text max-[899px]:after:-inset-[13px]"
+              >
                 <ChevronRight className={cn("size-3.5 transition-transform", open && "rotate-90")} aria-hidden />
               </button>
             ) : (
@@ -206,9 +213,10 @@ export function ModelsPage() {
           </Button>
         </div>
         <p className="text-small text-text-muted">
-          Status is checked without calling a model: keys in <code className="font-mono">.env</code>, recent errors, and each
-          provider&apos;s model list. Only <strong className="font-medium">Test connection</strong> sends a request, after you
-          confirm its cost.{d?.verified_at && ` Prices and IDs verified ${d.verified_at}.`}
+          Status is checked without calling a model: the keys saved on the Settings page or in{" "}
+          <code className="font-mono">.env</code>, recent errors, and each provider&apos;s model list. Only{" "}
+          <strong className="font-medium">Test connection</strong> sends a request, after you confirm its cost.
+          {d?.verified_at && ` Prices and IDs verified ${d.verified_at}.`}
         </p>
 
         {models.isPending ? (

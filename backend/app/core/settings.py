@@ -89,6 +89,9 @@ class Settings(BaseSettings):
 
     # Worker and sandbox
     WORKER_CONCURRENCY: int = Field(default=2, ge=1, le=16)
+    # Extra slots that run only short jobs (imports, deletes, terminal commands), so they never wait behind a turn
+    # (ADR 0041). 0 turns the lane off; the main slots still take short jobs first.
+    WORKER_SHORT_CONCURRENCY: int = Field(default=1, ge=0, le=8)
     SANDBOX_IMAGE: str = "coding-agent-sandbox:latest"
     SANDBOX_CPUS: float = 2
     SANDBOX_MEMORY: str = "4g"

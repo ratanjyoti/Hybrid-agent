@@ -18,7 +18,7 @@ from enum import StrEnum
 from typing import Any, Protocol
 
 from app.agent.compaction import MASK_FILE_KEEP_CHARS, compact, mask_old_results, read_range
-from app.agent.context import with_rolling_cache
+from app.agent.context import slim_project_context, with_rolling_cache
 from app.agent.loopdetect import LoopDetector
 from app.agent.schemas import FinishArgs
 from app.agent.tools.runtime import ToolResult, ToolRuntime
@@ -29,7 +29,7 @@ from app.llm.budget import BudgetReached
 from app.llm.client import LlmError, LlmRequest, LlmResult, ModelClient
 from app.llm.tokens import TokenEstimator, count_messages
 from app.llm.usage import TokenUsage
-from app.registry.schema import Budget, RoutingDefaults
+from app.registry.schema import Budget, RoutingDefaults, cache_mode
 
 log = get_logger(__name__)
 
@@ -93,6 +93,32 @@ def _done(state: RunState, reason: str) -> Outcome:
     )
     summary = state.final_text or f"The tests pass ({DONE_REASON})."
     return Outcome(OutcomeKind.FINISHED, summary=summary, reason=reason)
+
+
+def _slim_context(state: RunState, defaults: RoutingDefaults) -> None:
+    """ADR 0045: after the first file change the README and the repo map have done their job; an endpoint that caches
+    nothing would bill them again on every step."""
+    state.context_slimmed = True
+    if not defaults.slim_context_after_change or len(state.messages) < 2:
+        return
+    part = state.messages[1]
+    slim = slim_project_context(part["content"]) if isinstance(part.get("content"), str) else None
+    if slim is None:
+        return
+    saved = state.estimator.text(part["content"]) - state.estimator.text(slim)
+    state.messages[1] = {**part, "content": slim}
+    state.context_tokens = max(0, state.context_tokens - saved)
+    log.info("run.context_slimmed", run_id=state.run_id, step=state.steps, tokens_saved=saved)
+
+
+def _caches_nothing(client: ModelClient, endpoint_id: str) -> bool:
+    """ADR 0045: asked of the endpoint that answered this step. A run can move to another endpoint of its model, and
+    one that caches would lose its cached prefix if the context changed under it."""
+    try:
+        _, model, ep = client.registry.endpoint(endpoint_id)
+    except KeyError:
+        return False
+    return cache_mode(model, ep) == "none"
 
 
 def budget_tokens(usage: TokenUsage) -> int:
@@ -165,6 +191,10 @@ class RunState:
     # ADR 0037: an empty reply (no text, no tool call) was asked again once; the output limit for that retry.
     empty_retried: bool = False
     max_tokens: int | None = None
+    # ADR 0045: send the slim project context after the first file change (executor run, endpoint without a
+    # prompt cache); whether it was sent.
+    slim_context: bool = False
+    context_slimmed: bool = False
 
 
 class RunStore(Protocol):
@@ -458,6 +488,13 @@ async def executor_loop(state: RunState, deps: LoopDeps) -> Outcome:
             progressed = new_marker != marker
             state.changed = state.changed or progressed
             marker = new_marker
+            if (
+                progressed
+                and state.slim_context
+                and not state.context_slimmed
+                and _caches_nothing(deps.client, result.endpoint_id)
+            ):
+                _slim_context(state, defaults)
         tests = [r.tests for r in results if r.tests is not None]
         if tests:
             summary = json.dumps({k: tests[-1].get(k) for k in ("exit_code", "passed", "failed", "failing")})

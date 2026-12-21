@@ -17,8 +17,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent import slash
 from app.agent.control import clear_stop, request_stop
+from app.api.app_settings import load_session_defaults
 from app.api.deps import DB, CurrentUser
-from app.api.pagination import PageParams, decode_cursor, encode_cursor, parse_dt
+from app.api.pagination import PageParams, decode_cursor, encode_cursor, parse_dt, parse_id
 from app.api.projects import get_owned_project, not_eval
 from app.core.errors import bad_request, conflict, not_found
 from app.core.logging import get_logger
@@ -271,8 +272,8 @@ def _page_after(stmt: Any, cursor: str | None, ts_col: Any, id_col: Any) -> Any:
     if not cursor:
         return stmt
     ts, rid = decode_cursor(cursor, 2)
-    t = parse_dt(ts)
-    return stmt.where(or_(ts_col < t, and_(ts_col == t, id_col < str(rid))))
+    t, row_id = parse_dt(ts), parse_id(rid)
+    return stmt.where(or_(ts_col < t, and_(ts_col == t, id_col < row_id)))
 
 
 # ---------------------------------------------------------------------- posting a message
@@ -393,6 +394,7 @@ async def create_session(
         title=slash.title_from(parsed.text or body.text),
         mode=body.mode or "build",
         policy=body.policy or "auto",
+        auto_approve_plans=(await load_session_defaults(db)).auto_approve_plans,  # Settings page, ADR 0044
     )
     db.add(session)
     await db.flush()

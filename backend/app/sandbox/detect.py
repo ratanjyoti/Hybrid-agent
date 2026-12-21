@@ -241,8 +241,14 @@ def detect(snap: RepoSnapshot) -> VerifyConfig:
 
 
 def merge_settings(detected: VerifyConfig, override: dict[str, Any] | None) -> VerifyConfig:
-    """Project settings win over the repo's agent.yaml and over detection (plan 5.10)."""
-    if not override:
+    """Project settings win over the repo's agent.yaml and over detection (plan 5.10), stage by stage.
+
+    A stage that is missing, null or empty keeps what was detected, as the settings page promises (ADR 0043). So a
+    stored override whose stages are all empty, which the settings page saved before that fix, changes nothing.
+    """
+    override = override or {}
+    stages = {s: list(override[s]) for s in STAGES if override.get(s)}
+    if not stages and not override.get("test_narrow"):
         return detected
     cfg = VerifyConfig(
         setup=list(detected.setup),
@@ -255,9 +261,8 @@ def merge_settings(detected: VerifyConfig, override: dict[str, Any] | None) -> V
         source="settings",
         languages=list(detected.languages),
     )
-    for stage in STAGES:
-        if stage in override and override[stage] is not None:
-            setattr(cfg, stage, list(override[stage]))
+    for stage, commands in stages.items():
+        setattr(cfg, stage, commands)
     if override.get("test_narrow"):
         cfg.test_narrow = override["test_narrow"]
     return cfg

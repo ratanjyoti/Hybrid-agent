@@ -69,8 +69,12 @@ def test_origin_check_several_origins() -> None:
 
 
 def test_origin_check_pattern_for_one_vercel_project() -> None:
-    # ADR 0019: one `*` covers the project's other Vercel addresses (git branch alias, each deployment's own URL).
-    s = _settings(APP_ORIGIN="http://localhost:3400,https://hybrid-agent-*-team-projects.vercel.app")
+    # ADR 0019: one `*` covers each deployment's own Vercel URL. ADR 0040: it matches letters and digits only, so a
+    # git-branch alias (it has hyphens) is listed in full, and `hybrid-agent-evil-x-team-projects` does not pass.
+    s = _settings(
+        APP_ORIGIN="http://localhost:3400,https://hybrid-agent-*-team-projects.vercel.app,"
+        "https://hybrid-agent-git-main-team-projects.vercel.app"
+    )
     for ok in (
         "https://hybrid-agent-git-main-team-projects.vercel.app",
         "https://hybrid-agent-vbvr7atqc-team-projects.vercel.app",
@@ -78,6 +82,9 @@ def test_origin_check_pattern_for_one_vercel_project() -> None:
     ):
         assert origin_allowed(s, "POST", ok, None), ok
     for bad in (
+        "https://hybrid-agent-evil-x-team-projects.vercel.app",
+        "https://hybrid-agent-git-other-team-projects.vercel.app",
+        "https://hybrid-agent--team-projects.vercel.app",
         "https://hybrid-agent--team-projects.vercel.app.evil.com",
         "https://hybrid-agent-x.evil.com-team-projects.vercel.app",
         "https://hybrid-agent-a.b-team-projects.vercel.app",

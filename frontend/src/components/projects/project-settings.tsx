@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { errorMessage } from "@/lib/api/client";
+import { errorMessage, type Schemas } from "@/lib/api/client";
 import { usePatchProject, useProject, type Project } from "@/lib/api/hooks";
 
 const STAGES = [
@@ -23,10 +23,25 @@ const STAGES = [
 ] as const;
 
 type Verify = Record<(typeof STAGES)[number]["key"], string[]> & { test_narrow?: string | null };
+type Detected = Partial<Verify> & { source?: string };
+
+/**
+ * What an empty stage runs, said once above the boxes (plan 5.10: when nothing is detected the UI says so).
+ * Detection runs when the project is imported.
+ */
+function verifyHint(detected: Detected | undefined): string {
+  if (!detected) return "One command per line. An empty stage uses what the agent detects.";
+  if (detected.source === "none" || STAGES.every((s) => !detected[s.key]?.length)) {
+    return "One command per line. Nothing was detected in this project, so no checks run unless you add them here.";
+  }
+  const from = detected.source === "agent.yaml" ? "the commands from .agent/agent.yaml" : "the detected commands";
+  return `One command per line. An empty stage uses ${from}, shown in grey.`;
+}
 
 function Form({ project }: { project: Project }) {
   const patch = usePatchProject(project.id);
-  const settings = (project.settings ?? {}) as { verify?: Partial<Verify>; network?: string };
+  const settings = (project.settings ?? {}) as { verify?: Partial<Verify>; verify_detected?: Detected; network?: string };
+  const detected = settings.verify_detected;
   const [name, setName] = useState(project.name);
   const [branch, setBranch] = useState(project.default_branch);
   const [network, setNetwork] = useState(settings.network ?? "bridge");
@@ -43,19 +58,18 @@ function Form({ project }: { project: Project }) {
         .split("\n")
         .map((l) => l.trim())
         .filter(Boolean);
+    // Only the stages with commands: an empty box keeps the detected commands (ADR 0043).
+    const override: Schemas["VerifyCommands"] = { test_narrow: settings.verify?.test_narrow ?? null };
+    for (const s of STAGES) {
+      const commands = lines(verify[s.key]);
+      if (commands.length) override[s.key] = commands;
+    }
     try {
       await patch.mutateAsync({
         name: name.trim(),
         default_branch: branch.trim(),
         network: network as "bridge" | "none",
-        verify: {
-          setup: lines(verify.setup),
-          build: lines(verify.build),
-          lint: lines(verify.lint),
-          typecheck: lines(verify.typecheck),
-          test: lines(verify.test),
-          test_narrow: settings.verify?.test_narrow ?? null,
-        },
+        verify: override,
       });
       toast.success("Saved");
     } catch (err) {
@@ -70,7 +84,7 @@ function Form({ project }: { project: Project }) {
         <div className="grid gap-4 min-[900px]:grid-cols-2">
           <div className="space-y-1.5">
             <Label htmlFor="ps-name">Name</Label>
-            <Input id="ps-name" value={name} onChange={(e) => setName(e.target.value)} />
+            <Input id="ps-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={200} />
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="ps-branch">Default branch</Label>
@@ -97,9 +111,7 @@ function Form({ project }: { project: Project }) {
       <section className="space-y-4 rounded-xl border bg-surface p-5">
         <div>
           <h2 className="text-section font-semibold">Verification commands</h2>
-          <p className="text-small text-text-muted">
-            One command per line. Empty stages use what the agent detects (package.json, pyproject.toml, ...).
-          </p>
+          <p className="text-small text-text-muted">{verifyHint(detected)}</p>
         </div>
         <div className="grid gap-4 min-[900px]:grid-cols-2">
           {STAGES.map((s) => (
@@ -111,7 +123,7 @@ function Form({ project }: { project: Project }) {
                 onChange={(e) => setVerify((v) => ({ ...v, [s.key]: e.target.value }))}
                 rows={2}
                 className="font-mono text-code"
-                placeholder={s.key === "test" ? "pytest -q" : ""}
+                placeholder={detected ? (detected[s.key] ?? []).join("\n") || "Nothing detected" : ""}
               />
               {s.hint && <p className="text-caption text-text-muted">{s.hint}</p>}
             </div>

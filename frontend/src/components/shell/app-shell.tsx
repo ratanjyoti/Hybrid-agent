@@ -2,13 +2,13 @@
 
 import { Menu } from "lucide-react";
 import { usePathname } from "next/navigation";
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { useUi } from "@/lib/store/ui";
-import { useHydrated } from "@/lib/use-dark";
+import { useHydrated, useMedia } from "@/lib/use-dark";
 
 import { CommandPalette } from "./command-palette";
 import { APP_NAME, Sidebar } from "./sidebar";
@@ -24,6 +24,9 @@ export const SHORTCUTS: [string, string][] = [
   ["a / s / d", "Allow once, allow for the session, deny (approval card focused)"],
   ["?", "Show these shortcuts"],
 ];
+
+/** Widths where the sidebar starts as the 56 px rail (plan 7.9: 900-1279 px). */
+export const RAIL_QUERY = "(min-width: 900px) and (max-width: 1279px)";
 
 export function isTyping(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null;
@@ -60,7 +63,7 @@ function ShortcutsDialog() {
 export function ShellSkeleton() {
   return (
     <div className="flex h-dvh" aria-busy="true">
-      <div className="hidden w-[264px] shrink-0 border-r bg-sidebar min-[900px]:block" />
+      <div className="hidden w-14 shrink-0 border-r bg-sidebar min-[900px]:block min-[1280px]:w-[264px]" />
       <div className="flex-1" />
     </div>
   );
@@ -77,6 +80,10 @@ function Shell({ children }: { children: ReactNode }) {
   const setMobileOpen = useUi((s) => s.setMobileNav);
   const pathname = usePathname();
   const inSession = pathname.startsWith("/s/");
+  const narrow = useMedia(RAIL_QUERY);
+  // At rail widths the sidebar starts collapsed. Opening it there is kept apart from the saved choice, so it does
+  // not change how the sidebar looks on a wide screen.
+  const [railOpen, setRailOpen] = useState(false);
 
   useEffect(() => {
     void useUi.persist.rehydrate();
@@ -91,7 +98,8 @@ function Shell({ children }: { children: ReactNode }) {
         ui.setPalette(!ui.paletteOpen);
       } else if (mod && e.key.toLowerCase() === "b") {
         e.preventDefault();
-        ui.toggleSidebar();
+        if (window.matchMedia(RAIL_QUERY).matches) setRailOpen((o) => !o);
+        else ui.toggleSidebar();
       } else if (e.key === "?" && !mod && !isTyping(e.target)) {
         e.preventDefault();
         ui.setShortcuts(true);
@@ -105,12 +113,12 @@ function Shell({ children }: { children: ReactNode }) {
     <div className="flex h-dvh overflow-hidden">
       <a
         href="#main"
-        className="sr-only z-50 rounded-md bg-surface px-3 py-2 focus:not-sr-only focus:fixed focus:top-2 focus:left-2"
+        className="sr-only z-50 rounded-md bg-surface font-medium text-text focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:border focus:px-3 focus:py-2 focus:shadow-[var(--shadow-menu)]"
       >
         Skip to content
       </a>
       <div className="hidden min-[900px]:flex">
-        <Sidebar />
+        <Sidebar collapsed={narrow ? !railOpen : undefined} onToggle={narrow ? () => setRailOpen((o) => !o) : undefined} />
       </div>
       <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
         <SheetContent side="left" className="w-[288px] max-w-[85vw] p-0" showCloseButton={false}>
