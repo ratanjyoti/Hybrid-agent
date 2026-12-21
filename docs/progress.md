@@ -1817,3 +1817,14 @@ The owner asked for a stronger check that generated code does what the request s
 - **For the owner:** replace the keys that were pasted in a chat (Render, Gemini, Vercel) and the local `ADMIN_PASSWORD`.
 - **Ideas:** limit Neon's compute to its smallest size, so its 100 free CU-hours last longer (ask the owner). The home page
   asks for `/projects/chat` and gets a harmless 404.
+
+### 2026-12-22: The local app did not answer "hlo"; Gemini added (owner request)
+- **Cause:** NVIDIA's free service accepted calls for MiniMax M3.1 Flash, Kimi K3.1 Pro and GLM 5.3 Flash and sent nothing
+  (checked with two keys), and Nemotron 3 Ultra answers 404 "Function not found". So each message waited 180 s per model
+  and then failed. Nemotron 3.5 Super VL and Lightning answer in under 1 s.
+- **Done:** `models.yaml` has the two free Gemini Flash-Lite models, before the free NVIDIA models in most roles. The
+  owner's `GEMINI_API_KEY` is in `.env`. The order saved on the Models page now starts with Gemini, then Nemotron 3.5
+  Super VL; everything the owner had there follows. API and worker run this branch's code (migrations 0004 and 0005).
+- **Checked** through https://hybrid-agent-sigma.vercel.app: "hlo" answered in 8 s. Unit tests: 674 passed, 1 skipped.
+- **Way back:** image `coding-agent-backend:before-gemini`. The database dump of before is only in a temporary folder.
+- The local app and the public site share this key's free limit (about 15 requests a minute).

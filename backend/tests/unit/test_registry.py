@@ -143,7 +143,7 @@ def test_all_keys_picks_first_binding() -> None:
     assert reg.select("planner").endpoint.id == "anthropic-sonnet-5-5"  # ADR 0013: Opus plans new projects
     assert reg.select("planner_deep").endpoint.id == "anthropic-opus-5-5"
     assert reg.select("open_executor").endpoint.id == "deepinfra-deepseek-v4.1-flash"
-    assert reg.select("intake").endpoint.id == "nim-glm-5.3-flash"
+    assert reg.select("intake").endpoint.id == "gemini-3.5-flash-lite-free"
 
 
 def test_fallback_when_a_key_is_missing() -> None:
@@ -277,14 +277,14 @@ async def test_saved_routing_that_names_a_removed_model_still_routes() -> None:
     # Overrides that were never checked against the file do not break selection either.
     raw = make(ALL_KEYS).with_overrides(RoutingOverrides.model_validate(value))
     assert raw.select("open_executor").model_key == "glm-5.3"
-    assert raw.select("small").model_key == "glm-5.3-flash"
+    assert raw.select("small").model_key == "gemini-3.5-flash-lite"
 
 
 def test_profiles_and_fake_mode() -> None:
     reg = make(ALL_KEYS)
     assert reg.select("open_executor", "frontier_only").model_key == "claude-sonnet-5-5"
     assert reg.select("planner", "open_only").model_key == "glm-5.3"
-    assert reg.select("intake", "frontier_only").model_key == "glm-5.3-flash"  # inherited from hybrid
+    assert reg.select("intake", "frontier_only").model_key == "gemini-3.5-flash-lite"  # inherited from hybrid
     fake = make({}, LLM_MODE="fake")
     for role in ROLES:
         assert fake.select(role).model.fake

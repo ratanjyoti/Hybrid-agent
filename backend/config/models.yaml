@@ -130,6 +130,53 @@ models:
         data_training: unknown       # false only with a paid (billing-enabled) key
         prompt_includes_cache: true
 
+  # The two free Gemini models that answer (ADR 0048, checked 2026-12-21), for a GEMINI_API_KEY without billing. Added
+  # 2026-12-22 (owner request): MiniMax, Kimi and GLM on NVIDIA's free service accepted calls and never answered, so
+  # each message waited 180 s per model. Google may use what is sent (data_training): not used in confidential mode.
+  gemini-3.5-flash-lite:
+    display_name: Gemini 3.5 Flash-Lite
+    tier: small
+    context: 1048576
+    effective_context: 120000
+    max_output: 16000
+    supports: { tools: true, parallel_tools: true, vision: true, prompt_cache: none, reasoning_effort: true }
+    endpoints:
+      - id: gemini-3.5-flash-lite-free
+        litellm_model: gemini/gemini-3.5-flash-lite
+        client: direct
+        api_base: https://generativelanguage.googleapis.com/v1beta/openai
+        key_env: GEMINI_API_KEY
+        price: { input: 0, cache_read: 0, cache_write: 0, output: 0 }
+        reference_price: { input: 0.30, cache_read: 0.03, cache_write: 0, output: 2.50 }
+        rpm: 10
+        max_retries: 7
+        rest_minutes: 1
+        terms: commercial
+        data_training: true
+        prompt_includes_cache: true
+
+  gemini-3.1-flash-lite:
+    display_name: Gemini 3.1 Flash-Lite
+    tier: small
+    context: 1048576
+    effective_context: 120000
+    max_output: 16000
+    supports: { tools: true, parallel_tools: true, vision: true, prompt_cache: none, reasoning_effort: true }
+    endpoints:
+      - id: gemini-3.1-flash-lite-free
+        litellm_model: gemini/gemini-3.1-flash-lite
+        client: direct
+        api_base: https://generativelanguage.googleapis.com/v1beta/openai
+        key_env: GEMINI_API_KEY
+        price: { input: 0, cache_read: 0, cache_write: 0, output: 0 }
+        reference_price: { input: 0.25, cache_read: 0.025, cache_write: 0, output: 1.50 }
+        rpm: 10
+        max_retries: 2
+        rest_minutes: 2
+        terms: commercial
+        data_training: true
+        prompt_includes_cache: true
+
   deepseek-v4.1-flash:
     display_name: DeepSeek V4.1 Flash
     tier: open
@@ -481,7 +528,7 @@ role_limits:
 # A profile inherits from hybrid and overrides only the roles it lists (plan C.1).
 role_bindings:
   hybrid:
-    intake:            [glm-5.3-flash, claude-haiku-5-5, nemotron-3.5-lightning, ollama-local, lmstudio-local]
+    intake:            [gemini-3.5-flash-lite, gemini-3.1-flash-lite, glm-5.3-flash, claude-haiku-5-5, nemotron-3.5-lightning, ollama-local, lmstudio-local]
     # ADR 0013: Sonnet plans and reviews (half Opus's price); Opus is kept for deep plans and the advisor, whose one
     # call decides whether a whole frontier loop is needed. Sampled reviews go to a strong open model.
     # ADR 0031: Nemotron 3 Ultra comes first in reviewer_lite and checker: free like Kimi, but its checks took a
@@ -489,26 +536,26 @@ role_bindings:
     planner:           [claude-sonnet-5-5, gpt-5.5, claude-opus-5-5]
     planner_deep:      [claude-opus-5-5, gpt-5.5]
     reviewer:          [claude-sonnet-5-5, claude-opus-5-5]
-    reviewer_lite:     [nemotron-3-ultra, kimi-k3.1-pro, glm-5.3, nemotron-3.5-super-vl, claude-haiku-5-5]
+    reviewer_lite:     [gemini-3.5-flash-lite, nemotron-3-ultra, kimi-k3.1-pro, glm-5.3, nemotron-3.5-super-vl, claude-haiku-5-5]
     advisor:           [claude-opus-5-5, claude-sonnet-5-5, gpt-5.5]
     frontier_executor: [claude-sonnet-5-5, gpt-5.5]
     devops_executor:   [gpt-5.5, claude-sonnet-5-5]
     # Nemotron 3 Ultra and 3.5 Super VL (free on NIM) are the third and fourth NIM models: with only an NVIDIA key, an
     # E7 switch away from MiniMax and Kimi used to find "no other model" and escalate to Sonnet (QA 2026-12-13,
     # ADR 0027). Free NIM models also come before Claude Haiku in ask, reviewer_lite and checker.
-    open_executor:     [deepseek-v4.1-flash, minimax-m3, glm-5.3, minimax-m3.1-flash, kimi-k3.1-pro, nemotron-3-ultra, nemotron-3.5-super-vl]
-    small:             [glm-5.3-flash, claude-haiku-5-5, nemotron-3.5-lightning, ollama-local, lmstudio-local]
-    ask:               [deepseek-v4.1-flash, nemotron-3.5-super-vl, minimax-m3.1-flash, claude-haiku-5-5]
+    open_executor:     [deepseek-v4.1-flash, minimax-m3, glm-5.3, gemini-3.5-flash-lite, minimax-m3.1-flash, kimi-k3.1-pro, nemotron-3-ultra, nemotron-3.5-super-vl]
+    small:             [gemini-3.5-flash-lite, gemini-3.1-flash-lite, glm-5.3-flash, claude-haiku-5-5, nemotron-3.5-lightning, ollama-local, lmstudio-local]
+    ask:               [deepseek-v4.1-flash, gemini-3.5-flash-lite, gemini-3.1-flash-lite, nemotron-3.5-super-vl, minimax-m3.1-flash, claude-haiku-5-5]
     rescue:            [claude-fable-5-2]
     # The escalation judge (ADR 0012): a local model first (free, private), then free small endpoints.
-    judge:             [ollama-local, lmstudio-local, nemotron-3.5-lightning, glm-5.3-flash, claude-haiku-5-5]
+    judge:             [ollama-local, lmstudio-local, gemini-3.5-flash-lite, gemini-3.1-flash-lite, nemotron-3.5-lightning, glm-5.3-flash, claude-haiku-5-5]
     # ADR 0016: the logic check. Several families, so it can leave out the executor's own family.
-    checker:           [nemotron-3-ultra, kimi-k3.1-pro, glm-5.3, deepseek-v4.1-flash, minimax-m3.1-flash, nemotron-3.5-super-vl, claude-haiku-5-5]
+    checker:           [gemini-3.5-flash-lite, nemotron-3-ultra, kimi-k3.1-pro, glm-5.3, deepseek-v4.1-flash, minimax-m3.1-flash, nemotron-3.5-super-vl, claude-haiku-5-5]
     checker_deep:      [claude-sonnet-5-5, gpt-5.5, claude-opus-5-5]
     # ADR 0028: small tasks the open models cannot do or reach go here before Sonnet (20x cheaper per token).
     cheap_executor:    [claude-haiku-5-5]
     # ADR 0029: the intake's code analysis. Free open models that read code well, then Haiku (about $0.001 a call).
-    intake_analyst:    [deepseek-v4.1-flash, glm-5.3, minimax-m3.1-flash, nemotron-3.5-super-vl, claude-haiku-5-5]
+    intake_analyst:    [deepseek-v4.1-flash, glm-5.3, gemini-3.5-flash-lite, minimax-m3.1-flash, nemotron-3.5-super-vl, claude-haiku-5-5]
   frontier_only:
     open_executor:     [claude-sonnet-5-5, gpt-5.5]
     planner:           [claude-opus-5-5]
@@ -516,23 +563,23 @@ role_bindings:
     ask:               [claude-sonnet-5-5, claude-haiku-5-5]
     checker:           [claude-sonnet-5-5, gpt-5.5, claude-haiku-5-5]
   open_only:
-    planner:           [glm-5.3, deepseek-v4.1-flash, kimi-k3.1-pro, nemotron-3.5-super-vl]
-    planner_deep:      [glm-5.3, deepseek-v4.1-flash, kimi-k3.1-pro, nemotron-3.5-super-vl]
-    reviewer:          [glm-5.3, kimi-k3.1-pro, nemotron-3.5-super-vl]
-    reviewer_lite:     [nemotron-3-ultra, kimi-k3.1-pro, glm-5.3, nemotron-3.5-super-vl]
-    advisor:           [kimi-k3.1-pro, glm-5.3, deepseek-v4.1-flash]
-    frontier_executor: [glm-5.3, deepseek-v4.1-flash, nemotron-3-ultra, nemotron-3.5-super-vl]
-    devops_executor:   [glm-5.3, nemotron-3-ultra]
-    small:             [glm-5.3-flash, nemotron-3.5-lightning, ollama-local, lmstudio-local]
-    intake:            [glm-5.3-flash, nemotron-3.5-lightning, ollama-local, lmstudio-local]
-    ask:               [deepseek-v4.1-flash, nemotron-3.5-super-vl, minimax-m3.1-flash]
+    planner:           [glm-5.3, deepseek-v4.1-flash, gemini-3.5-flash-lite, kimi-k3.1-pro, nemotron-3.5-super-vl]
+    planner_deep:      [glm-5.3, deepseek-v4.1-flash, gemini-3.5-flash-lite, kimi-k3.1-pro, nemotron-3.5-super-vl]
+    reviewer:          [glm-5.3, gemini-3.5-flash-lite, kimi-k3.1-pro, nemotron-3.5-super-vl]
+    reviewer_lite:     [gemini-3.5-flash-lite, nemotron-3-ultra, kimi-k3.1-pro, glm-5.3, nemotron-3.5-super-vl]
+    advisor:           [gemini-3.5-flash-lite, kimi-k3.1-pro, glm-5.3, deepseek-v4.1-flash]
+    frontier_executor: [glm-5.3, deepseek-v4.1-flash, gemini-3.5-flash-lite, nemotron-3-ultra, nemotron-3.5-super-vl]
+    devops_executor:   [glm-5.3, gemini-3.5-flash-lite, nemotron-3-ultra]
+    small:             [gemini-3.5-flash-lite, gemini-3.1-flash-lite, glm-5.3-flash, nemotron-3.5-lightning, ollama-local, lmstudio-local]
+    intake:            [gemini-3.5-flash-lite, gemini-3.1-flash-lite, glm-5.3-flash, nemotron-3.5-lightning, ollama-local, lmstudio-local]
+    ask:               [deepseek-v4.1-flash, gemini-3.5-flash-lite, gemini-3.1-flash-lite, nemotron-3.5-super-vl, minimax-m3.1-flash]
     rescue:            [kimi-k3.1-pro]
-    judge:             [ollama-local, lmstudio-local, nemotron-3.5-lightning, glm-5.3-flash]
-    checker:           [nemotron-3-ultra, kimi-k3.1-pro, glm-5.3, deepseek-v4.1-flash, minimax-m3.1-flash, nemotron-3.5-super-vl]
-    checker_deep:      [kimi-k3.1-pro, glm-5.3, deepseek-v4.1-flash, nemotron-3-ultra]
+    judge:             [ollama-local, lmstudio-local, gemini-3.5-flash-lite, gemini-3.1-flash-lite, nemotron-3.5-lightning, glm-5.3-flash]
+    checker:           [gemini-3.5-flash-lite, nemotron-3-ultra, kimi-k3.1-pro, glm-5.3, deepseek-v4.1-flash, minimax-m3.1-flash, nemotron-3.5-super-vl]
+    checker_deep:      [gemini-3.5-flash-lite, kimi-k3.1-pro, glm-5.3, deepseek-v4.1-flash, nemotron-3-ultra]
     # Never a paid model here (the step is skipped under open_only; this only keeps Haiku out of the profile).
     cheap_executor:    [nemotron-3.5-super-vl, nemotron-3-ultra]
-    intake_analyst:    [deepseek-v4.1-flash, glm-5.3, minimax-m3.1-flash, nemotron-3.5-super-vl]
+    intake_analyst:    [deepseek-v4.1-flash, glm-5.3, gemini-3.5-flash-lite, minimax-m3.1-flash, nemotron-3.5-super-vl]
   # LLM_MODE=fake replaces every profile with this one.
   fake:
     intake:            [fake-small]
