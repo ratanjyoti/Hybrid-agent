@@ -1804,9 +1804,16 @@ The owner asked for a stronger check that generated code does what the request s
   At most 258 of 512 MB. The visitor's sandbox used 2.6 s of CPU. Nothing was left at Vercel after the project was
   deleted.
 - **Pushed:** the branch `render-deploy` is on GitHub (12-22). `main` is unchanged.
-- **Blocked on Render:** the API key in `.env.deploy` can only read. Changing `Hybrid-agent` answers 403 "requires
-  services.read_write", and everything about its environment variables answers 403 too. Either the owner makes a key with
-  full access, or does it by hand (`docs/deploy.md`, section 3). `.env.render-site` (git ignores it) holds all 24
-  variables to paste, with a new random admin password that is also in `.env.deploy`.
-- **Next:** point `Hybrid-agent` at the branch, deploy, check live (sign-up, country header, live events, upload speed, a
-  whole session). Then the owner replaces the keys that were pasted in a chat: Render, Gemini and Vercel.
+- **Live since 2026-12-22, 00:44 (IST): https://hybrid-agent-th4f.onrender.com** on commit `6b09848`. The owner widened the
+  Render key (`services.read_write`), so the service could be pointed at the branch; environment variables still answer 403,
+  so the owner pasted them from `.env.render-site` (git ignores it). Auto-deploy is off: push, then Manual Deploy.
+- **Checked over the internet:** sign-up (box required, foreign `Origin` refused, limit per address), Cloudflare sends the
+  country, 3 MB upload 2 to 4 s, import 19 s, live events, a bug fixed, terminal without keys, changes, another account
+  sees nothing, files after a restart, admin sign-in, deleting a project, pages in a real browser at 1440 and 390.
+- **Fixed after the first live session:** reviews waited two minutes for two silent bigger models (196 s, now 54 s for
+  the same job); Redis is on a file instead of a port, because Render tries open ports once a minute; Vercel's library
+  logged three lines per command.
+- The four test accounts and their projects are deleted. All of these checks took 34 CPU seconds of the month's 4 hours.
+- **For the owner:** replace the keys that were pasted in a chat (Render, Gemini, Vercel) and the local `ADMIN_PASSWORD`.
+- **Ideas:** limit Neon's compute to its smallest size, so its 100 free CU-hours last longer (ask the owner). The home page
+  asks for `/projects/chat` and gets a harmless 404.
