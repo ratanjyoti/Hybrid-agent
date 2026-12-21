@@ -10,8 +10,9 @@
 #   through in the first minute.
 # - Demand: over about 20 minutes 3.5 Flash-Lite answered nearly every call and 3.1 Flash-Lite half of them; the four
 #   bigger models answered 503 "high demand" to nearly all. So every role that works in steps starts with Flash-Lite: a
-#   run stays on its model, and a plan is given up after three models. Roles that make one call (review, advice) change
-#   models without the user noticing, so they try a bigger one first, once (max_retries).
+#   run stays on its model, and a plan is given up after three models. Reviews started with two bigger ones until the
+#   first day online: both were silent for a minute, in every session (12-22). Now only advice and rescue, which are
+#   rare, try one bigger model first, once (max_retries).
 #   Flash-Lite's refusals come in bursts of 10 to 40 s, so 3.5 is asked again for about a minute, and rests one minute.
 # - client: direct, without LiteLLM, which does not fit into the free server's memory (ADR 0048).
 # - Terms (https://ai.google.dev/gemini-api/terms): Google may use free-tier input and output to improve its products,
@@ -217,9 +218,9 @@ role_bindings:
     intake:            [gemini-3.1-flash-lite, gemini-3.5-flash-lite, gemini-3.6-flash]
     planner:           [gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-4-hydrogen, gemini-helium, gemini-3.8-flash, gemini-3.6-flash]
     planner_deep:      [gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-4-hydrogen, gemini-helium, gemini-3.8-flash, gemini-3.6-flash]
-    reviewer:          [gemini-3.8-flash, gemini-3.6-flash, gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-4-hydrogen]
-    reviewer_lite:     [gemini-3.8-flash, gemini-3.6-flash, gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-4-hydrogen]
-    advisor:           [gemini-4-hydrogen, gemini-helium, gemini-3.8-flash, gemini-3.6-flash, gemini-3.5-flash-lite, gemini-3.1-flash-lite]
+    reviewer:          [gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-3.8-flash, gemini-3.6-flash, gemini-4-hydrogen]
+    reviewer_lite:     [gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-3.8-flash, gemini-3.6-flash, gemini-4-hydrogen]
+    advisor:           [gemini-4-hydrogen, gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-helium, gemini-3.8-flash, gemini-3.6-flash]
     frontier_executor: [gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-4-hydrogen, gemini-helium, gemini-3.8-flash, gemini-3.6-flash]
     devops_executor:   [gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-4-hydrogen, gemini-helium, gemini-3.8-flash, gemini-3.6-flash]
     open_executor:     [gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-4-hydrogen, gemini-helium, gemini-3.8-flash, gemini-3.6-flash]
@@ -228,7 +229,7 @@ role_bindings:
     rescue:            [gemini-4-hydrogen, gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-helium, gemini-3.8-flash, gemini-3.6-flash]
     judge:             [gemini-3.1-flash-lite, gemini-3.5-flash-lite, gemini-3.6-flash]
     checker:           [gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-4-hydrogen, gemini-helium, gemini-3.8-flash, gemini-3.6-flash]
-    checker_deep:      [gemini-3.8-flash, gemini-3.6-flash, gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-4-hydrogen]
+    checker_deep:      [gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-3.8-flash, gemini-3.6-flash, gemini-4-hydrogen]
     cheap_executor:    [gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-4-hydrogen, gemini-helium, gemini-3.8-flash, gemini-3.6-flash]
     intake_analyst:    [gemini-3.1-flash-lite, gemini-3.5-flash-lite, gemini-3.6-flash]
   frontier_only: {}

@@ -82,6 +82,13 @@ def test_the_free_sites_models_cost_nothing_and_fill_every_role() -> None:
                 assert e.data_training is True, key  # confidential mode must not use them
 
 
+def test_the_free_site_waits_for_one_busy_model_at_most() -> None:
+    """The bigger free models are often silent for a minute (ADR 0048). Flash-Lite, which answers, comes first or
+    second."""
+    for role, models in load_registry_file(CONFIG / "models.free.yaml").role_bindings["hybrid"].items():
+        assert any("flash-lite" in m for m in models[:2]), role
+
+
 def test_json_schema_files_are_current() -> None:
     for name, schema in json_schemas().items():
         on_disk = json.loads((SCHEMA_DIR / name).read_text(encoding="utf-8"))

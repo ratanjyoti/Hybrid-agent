@@ -51,7 +51,8 @@ def redact_processor(_: Any, __: str, event_dict: MutableMapping[str, Any]) -> d
 def configure_logging(level: str = "info") -> None:
     lvl = getattr(logging, level.upper(), logging.INFO)
     logging.basicConfig(format="%(message)s", stream=sys.stdout, level=lvl, force=True)
-    for noisy in ("LiteLLM", "litellm", "httpx", "httpcore", "docker", "urllib3", "asyncio"):
+    # httpx2 is what Vercel's library uses: three lines for every command in a sandbox.
+    for noisy in ("LiteLLM", "litellm", "httpx", "httpx2", "httpcore", "docker", "urllib3", "asyncio"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
     structlog.configure(
         processors=[

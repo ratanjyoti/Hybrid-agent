@@ -215,8 +215,11 @@ async def test_a_busy_big_model_is_left_at_once(monkeypatch: pytest.MonkeyPatch)
     client, sleeps = _client(monkeypatch, host)
     tools = [{"type": "function", "function": {"name": "read_file", "parameters": {"type": "object"}}}]
     result = await client.complete(LlmRequest(role="advisor", messages=ASK, tools=tools))
-    assert [json.loads(r.content)["model"] for r in host.requests] == ["gemini-4-hydrogen", "gemini-helium"]
-    assert result.model_key == "gemini-helium" and not sleeps
+    assert [json.loads(r.content)["model"] for r in host.requests] == [
+        "gemini-4-hydrogen",
+        "gemini-3.5-flash-lite",
+    ]
+    assert result.model_key == "gemini-3.5-flash-lite" and not sleeps
     assert [c.args for c in result.tool_calls] == [{"path": "a.txt"}, {"path": "b.txt"}]
     assert (result.usage.output, result.usage.reasoning) == (36, 120) and result.costs.cost_usd == 0
     assert result.costs.list_cost_usd > 0
@@ -238,7 +241,9 @@ async def test_a_busy_big_model_is_left_at_once(monkeypatch: pytest.MonkeyPatch)
 
 async def test_a_silent_host_is_left_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
     client, sleeps = _client(monkeypatch, Host(httpx.ReadTimeout("slow"), (200, _sse(TEXT))))
-    assert (await client.complete(LlmRequest(role="advisor", messages=ASK))).model_key == "gemini-helium"
+    assert (
+        await client.complete(LlmRequest(role="advisor", messages=ASK))
+    ).model_key == "gemini-3.5-flash-lite"
     assert not sleeps
     client, _ = _client(monkeypatch, Host(httpx.ReadTimeout("slow")))
     with pytest.raises(LlmError, match="StalledEndpoint") as err:

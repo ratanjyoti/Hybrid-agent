@@ -42,7 +42,8 @@ connection pooler breaks prepared statements and the migration lock, so the dire
   for 45 s. Without it the peak is 276 MB. Every other setup still uses LiteLLM.
 - Limits seen in Google's refusals: 15 requests a minute on 3.5 Flash-Lite; 5 a minute and 20 **a day** on the bigger
   models; refused calls count. The bigger models answered "high demand" to nearly every call. So every role that works
-  in steps uses Flash-Lite, and single calls (review, advice) try a bigger model first, once.
+  in steps uses Flash-Lite. Reviews do so too since 2026-12-22: on the live site each one first waited two minutes for
+  two silent bigger models. Only advice and rescue still try one bigger model first, once.
 - A visitor gets 15 messages a day (`USER_MAX_TURNS_PER_DAY`) because the free requests are shared by everybody.
 
 **Google's terms for the free tier** (checked 2026-12-21): Google may use what is sent to improve its products and people
