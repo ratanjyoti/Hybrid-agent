@@ -1803,8 +1803,10 @@ The owner asked for a stronger check that generated code does what the request s
   sign-up, 3 MB upload, import 36 s, a bug fixed in 165 s (45 s with local Docker on 12-21), files, terminal, changes.
   At most 258 of 512 MB. The visitor's sandbox used 2.6 s of CPU. Nothing was left at Vercel after the project was
   deleted.
-- **Render:** the API key in `.env.deploy` may read and change the service, but Render answers 403 to everything about its
-  environment variables. So the owner pastes them: `.env.render-site` (git ignores it) holds all 24, with a new random
-  admin password that is also in `.env.deploy`.
-- **Next:** push `render-deploy`, point `Hybrid-agent` at it, deploy, check live (sign-up, country header, live events,
-  upload speed, a whole session).
+- **Pushed:** the branch `render-deploy` is on GitHub (12-22). `main` is unchanged.
+- **Blocked on Render:** the API key in `.env.deploy` can only read. Changing `Hybrid-agent` answers 403 "requires
+  services.read_write", and everything about its environment variables answers 403 too. Either the owner makes a key with
+  full access, or does it by hand (`docs/deploy.md`, section 3). `.env.render-site` (git ignores it) holds all 24
+  variables to paste, with a new random admin password that is also in `.env.deploy`.
+- **Next:** point `Hybrid-agent` at the branch, deploy, check live (sign-up, country header, live events, upload speed, a
+  whole session). Then the owner replaces the keys that were pasted in a chat: Render, Gemini and Vercel.
