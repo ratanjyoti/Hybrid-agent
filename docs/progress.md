@@ -1763,5 +1763,13 @@ The owner asked for a stronger check that generated code does what the request s
 - **Render account:** `Hybrid-agent` (free, Oregon, auto-deploy from `main`). It needs
   `dockerfilePath: ./deploy/render/Dockerfile`, the branch and the environment of `render.yaml`. The API key in
   `.env.deploy` may change services but not create databases. Leave the other three services alone.
-- **Waiting on the owner:** `E2B_API_KEY`, `NEON_DATABASE_URL`, `SITE_ADMIN_EMAIL`, `SITE_ADMIN_PASSWORD` in `.env.deploy`.
-- **Next:** build the E2B image, check it for real, push `render-deploy`, configure `Hybrid-agent`, deploy, check live.
+- **Neon is set up** (owner request, 2026-12-21): the owner's project (Oregon, Postgres 18, free plan) is linked in `.neon`,
+  its direct address is in `.env.deploy`, `production` is still empty. No `neon.ts`: it would install npm packages here.
+  - On a temporary branch, with Render's limits and the E2B stand-in: migrations, sign-up, upload, a session, live events,
+    terminal and changes work. One query from this PC takes 0.9 to 1.6 s (distance), so times here say nothing about
+    Render, which is in the same region. The branch is deleted.
+  - Integration tests on a local Postgres 18 (hosted backend, stand-in): 87 passed, 2 skipped.
+  - The Neon plugin of Claude Code (skills and MCP server) is installed for the owner's user.
+- **Waiting on the owner:** `SITE_ADMIN_EMAIL`, `SITE_ADMIN_PASSWORD` in `.env.deploy`; and the choice of the service that runs
+  the code: the owner wants no payment at all, so alternatives to E2B are being compared.
+- **Next:** connect that service, check it for real, push `render-deploy`, configure `Hybrid-agent`, deploy, check live.

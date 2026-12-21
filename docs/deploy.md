@@ -23,6 +23,15 @@ All four have a free plan. Put the values in `.env.deploy` in the project folder
 | `GEMINI_API_KEY` | https://aistudio.google.com/apikey, in a project without billing |
 | `SITE_ADMIN_EMAIL`, `SITE_ADMIN_PASSWORD` | your own account on the site. Use a new, strong password |
 
+With the Neon CLI (`npm i -g neon`, `neon login`), an existing project is linked and its address saved without showing it:
+```bash
+neon link -y --org-id <org> --project-id <project> --no-env-pull --no-config   # writes .neon (ids only, git ignores it)
+neon env pull --file .env.deploy -e DATABASE_URL_UNPOOLED                      # then rename the line to NEON_DATABASE_URL
+```
+Keep `--no-env-pull` on `neon link` and `neon checkout`: without it they write the online database's password into `.env`,
+which every local container reads. For a test, use a branch (`neon branches create --name <name> --expires-at <time>`), not
+`production`.
+
 ## 2. Build the sandbox image at E2B
 Once, and again after a change in `sandbox/`:
 ```bash
@@ -41,7 +50,7 @@ docker compose run --rm --no-deps -e E2B_API_KEY=<key> -v "$PWD/sandbox:/sandbox
 | Render | sleeps after 15 minutes without visitors; 750 hours a month for all your free services | about a minute to wake up |
 | Gemini | per model: 15 requests a minute and a daily limit on Flash-Lite, 5 a minute and 20 a day on the bigger ones. See https://aistudio.google.com/rate-limit | "Every model is busy", until midnight Pacific time at the latest |
 | E2B | USD 100 once, about 750 hours; 10 sandboxes at once | commands stop working; nothing is charged |
-| Neon | see https://neon.com/pricing | the database pauses |
+| Neon | a month: 100 CU-hours (400 hours awake at the smallest size, fewer when it grows; an awake site keeps it awake) and 5 GB of traffic out (an idle site takes about 1 GB in 400 hours, measured from far away, so expect more next to Render); 1 GB of data | the site cannot reach its database until the next month; no data is lost |
 
 Google's free tier may not serve people in the EEA, Switzerland or the UK, or under 18, and Google may use what visitors
 send. The sign-up page says so. Keep `GEMINI_FREE_TIER=true` while the key has no billing.
