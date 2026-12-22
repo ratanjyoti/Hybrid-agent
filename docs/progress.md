@@ -1920,6 +1920,16 @@ The owner asked for a stronger check that generated code does what the request s
   `test_an_objection_to_a_wrong_test_is_heard` (`m52_logic_dispute.yaml`), and new done-check tests in
   `test_executor_loop.py`. Unit suite 730 passed, 1 skipped. Integration: logic scenarios, session_flow, m7, agent,
   intake and cost ladder, 44 passed. ruff, format and mypy clean.
+- **Live re-test** (new code in api and worker; the worktree reset to the unfixed checkpoint `0d49475`; the same bug
+  report sent again): one task, routed by rule R2 (risky: public_api) to Claude Sonnet 5.5, **passed on its first
+  attempt in about 2 minutes for USD 0.117**. Setup, the project's 25 tests, the logic check (Gemini 3.5 Flash-Lite as
+  checker_deep; it wrote one Hypothesis test, for R6) and the required review passed. Checkpoint `aa17ccf`.
+  - **Tested independently:** all 676 independent tests passed in 10 s, the project's own 25 tests passed in a clean
+    copy after only `pip install -r requirements.txt`, and no "Wait!" leftovers.
+  - The objection path did not come up live: this time the checker wrote no wrong test (its contract took R2 from the
+    bug report, "up to the field maximum of 7"). That path is covered by the scripted scenario.
+  - Session cost now USD 0.2388 (USD 0.1221 before). Approval `01MAF9G0S9T94TR5KGQ5DBD5NM` (the failed follow-up 2)
+    was answered "stop", with no model call.
 - **Note for the owner:** the saved Models-page routing lists open models first for `reviewer`, so the review after
   a Claude objection goes to Gemini 3.5 Flash-Lite, a weak reviewer. A stronger open reviewer first in that list (or
   Sonnet) would make this safeguard stronger.
