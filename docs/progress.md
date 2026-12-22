@@ -1867,3 +1867,22 @@ The owner asked for a stronger check that generated code does what the request s
   (before: none). Local and Vercel `healthz` 200. One rebuild failed on a network timeout to ghcr.io; the retry worked.
 - **For the owner:** the game's `requirements.txt` still has `pygame>=2.0.0` next to `pygame-ce>=2.5`; remove the
   pygame line. Stronger models for planner_deep and reviewer on the Models page would catch more (they cost money).
+
+### 2026-12-22: Live tester run: a cron library from scratch (owner request)
+- **Task** (live models, session `01MAF54EKRDBPKAT40EFP0TPZY`, new project): a `cronsched` package with a precise spec
+  (5-field syntax, names, steps, macros, the Vixie day rule, 10-year search, CLI, ValueError rules). Done in 16 min for
+  USD 0.05: 3 tasks passed. Gemini 3.5 Flash-Lite did most work; the first task escalated to Claude Sonnet 5.5 after the
+  logic checker found failing cases three times. ADR 0050 worked live: setup and pytest ran on every task.
+- **Tested independently:** 434 spec-only tests from three writers who never saw the code, plus a brute-force
+  reference (all 434 pass on the reference). The generated code passed 422; every schedule it computed matched the
+  reference in about 2000 random comparisons.
+- **Defects the app did not catch:**
+  - valid expressions crash with `UnboundLocalError` when a field lists a name before a stepped item (`Sun,*/3`,
+    `jan,*/6`); left-over first parser in `cron.py`, with "Wait!" comments;
+  - day of week `a/step` stops at 6, so `1/2` leaves out Sunday (spec: up to the field maximum, 7);
+  - non-ASCII digits and line breaks between fields are accepted (spec: invalid);
+  - `pytest` in a clean copy fails with "No module named cronsched": the checks passed only because the agent had run
+    `pip install -e .` in the sandbox, which stays installed between checks;
+  - `next_after` steps minute by minute (about 3 s for `0 0 30 2 *`); correct but slow.
+- **Ideas:** run the checks so that a package the agent installed by hand cannot make them pass (or add the project
+  root to the test path); stronger planner, checker and reviewer models; the agent's own tests were thin (8 tests).
