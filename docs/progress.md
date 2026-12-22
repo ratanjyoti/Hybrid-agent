@@ -1828,3 +1828,42 @@ The owner asked for a stronger check that generated code does what the request s
 - **Checked** through https://hybrid-agent-sigma.vercel.app: "hlo" answered in 8 s. Unit tests: 674 passed, 1 skipped.
 - **Way back:** image `coding-agent-backend:before-gemini`. The database dump of before is only in a temporary folder.
 - The local app and the public site share this key's free limit (about 15 requests a minute).
+
+### 2026-12-22: Checks found again from the worktree; pip build failures are fixable (owner request; ADR 0050)
+- **Owner asks:** the snake game a session made did not run ("why so useless"), then "make changes so every change it
+  does should be correct".
+- **Cause** (session `01MAEXVDAVSQ3EF9YPN7M4F98D`, project "code a scheduler", which started empty): the checks are
+  detected only at import, so this project had none. The executor wrote `requirements.txt` (pygame, pytest) and tests,
+  and all 3 tasks passed with "No automatic checks are configured". `pip install -r requirements.txt` never ran.
+  pygame 2.6.1 has no wheel for the sandbox's Python 3.15 and cannot be built without SDL. The tests skip themselves
+  when pygame is missing. All roles ran on the free Gemini Flash-Lite (the saved Models-page order).
+- **Done:**
+  - `sandbox/workspace.py`: `snapshot_verify()` and `worktree_verify()`. `SandboxHandle.refresh_verify()`
+    (`agent/runner.py`) updates the shared `VerifyConfig` in place (`VerifyConfig.update_from`). It runs when a turn
+    opens its sandbox, before every `Verifier.run` (tasks and `/test`), and in `run_tests` when no test command is
+    known. Errors keep the old checks. The project's stored `verify_detected` is not changed.
+  - The checks only grow during a turn (`detect.grow`): the agent's edits cannot remove or replace a check, and an
+    `npm install` the checks already run does not turn into `npm ci` because of the lock file it wrote. An
+    `.agent/agent.yaml` the project did not have at import adds checks, it does not replace them.
+  - `fileops snapshot` reports `has_py_tests` (all files); detection adds pytest only for Python tests. Older sandboxes
+    without the flag keep the old rule. The sandbox image was rebuilt.
+  - `LogicChecker.runner` follows the current config, picks its language from the narrowed command first, and asks for
+    a review (no assert) when earlier cases have no runner left.
+  - `envcheck`: new fixable kind `package_build` (pip build failures of a dependency, with its own guided retry); the
+    project's own editable build stays a code failure; a stale npm/yarn/pnpm lock file is a fixable missing dependency.
+    An environment retry now also shows the check output (`orchestrator.py`).
+  - `prompts/executor.md`: packages go in the dependency file (`npm install <name>` for package.json); no tests that
+    skip when a package is missing. The backend's "no checks" text is `verifier.NO_CHECKS`; the frontend card keeps
+    its own text.
+- **Reviewed** by two rounds of independent reviewers with verifiers (8 + 4 agents). Confirmed findings were fixed: the
+  npm ci switch, pytest in JS projects, checks removable by the agent's edits, the logic check's assert, the project's
+  own build counted as an environment problem, the 20,000-file cap on `has_py_tests`, the yarn/pnpm hint. Rejected as
+  by design: the ladder order in `progress.compare` when a stage appears mid-task (the agent's own change caused it).
+- **Tests:** new `tests/unit/test_redetect_checks.py` (29 tests, with the real pygame output). Unit suite with
+  `./sandbox` and `./deploy` mounted: 703 passed, 1 skipped (needs root). Integration (real sandbox, FakeModel):
+  `test_session_flow`, `test_m7_scenarios`, `test_agent_scenarios`, 32 passed. ruff, format and mypy clean.
+- **Running:** the sandbox image, api and worker are rebuilt with this code. On the game's worktree in `ca-sbx-m4f98d`,
+  detection now gives setup `pip install -r requirements.txt` and test `pytest -q -rA --junitxml=/tmp/ca-junit.xml`
+  (before: none). Local and Vercel `healthz` 200. One rebuild failed on a network timeout to ghcr.io; the retry worked.
+- **For the owner:** the game's `requirements.txt` still has `pygame>=2.0.0` next to `pygame-ce>=2.5`; remove the
+  pygame line. Stronger models for planner_deep and reviewer on the Models page would catch more (they cost money).

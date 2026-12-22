@@ -10,6 +10,7 @@ import contextlib
 import json
 import shlex
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -31,6 +32,10 @@ log = get_logger(__name__)
 EXCERPT_CHARS = 6000
 FEEDBACK_CHARS = 4000
 LADDER = ("setup", "build", "lint", "typecheck", "test", "acceptance")
+NO_CHECKS = (
+    "No automatic checks were found. They are detected from a requirements file, pyproject.toml or package.json in "
+    "the project root (with its tests), or set in .agent/agent.yaml, and are looked for again before each check."
+)
 LOCK_FILES = "pyproject.toml requirements*.txt package.json package-lock.json pnpm-lock.yaml yarn.lock uv.lock poetry.lock"
 
 
@@ -151,9 +156,13 @@ class Verifier:
         events: EventSink,
         cancel: asyncio.Event,
         sessionmaker: async_sessionmaker[AsyncSession] | None,
+        refresh: Callable[[], Awaitable[bool]] | None = None,
     ) -> None:
         self.manager, self.container, self.root, self.cfg = manager, container, root, cfg
         self.events, self.cancel, self.sessionmaker = events, cancel, sessionmaker
+        # Detects the checks again from the worktree and updates `cfg` in place (ADR 0050): the run may have added
+        # the project's first tests, a requirements file or a package.json.
+        self.refresh = refresh
 
     def _commands(self, stage: str, acceptance: list[Any]) -> list[str]:
         if stage == "acceptance":
@@ -277,6 +286,8 @@ class Verifier:
 
     async def run(self, task_id: str | None, run_id: str | None, acceptance: list[Any]) -> VerificationReport:
         report = VerificationReport()
+        if self.refresh is not None:
+            await self.refresh()
         for stage in LADDER:
             marker = ""
             if stage == "setup":
@@ -308,7 +319,7 @@ class Verifier:
             skipped = StageResult(
                 "none",
                 "skipped",
-                excerpt="No automatic checks are configured. Add .agent/agent.yaml to define them.",
+                excerpt=NO_CHECKS,
             )
             report.stages.append(skipped)
             await self.record(task_id, run_id, skipped)

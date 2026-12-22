@@ -22,8 +22,9 @@ from app.events.writer import EventSink
 from app.llm.client import ModelClient
 from app.registry.registry import NoModelAvailable
 from app.registry.schema import Budget, Endpoint, ModelSpec, RoutingDefaults, cache_mode
-from app.sandbox.detect import VerifyConfig
+from app.sandbox.detect import STAGES, VerifyConfig
 from app.sandbox.manager import SandboxManager
+from app.sandbox.workspace import worktree_verify
 
 log = get_logger(__name__)
 
@@ -71,6 +72,35 @@ class SandboxHandle:
     root: str
     verify: VerifyConfig
     allow_secrets: bool = False
+    # The project's own check commands (its settings page): they win over detection (plan 5.10).
+    verify_override: dict[str, Any] | None = None
+    # False when the project had no .agent/agent.yaml at import: one in the worktree was written in a session, and
+    # may add checks but not replace the ones its files give (ADR 0050).
+    own_yaml: bool = True
+
+    async def refresh_verify(self) -> bool:
+        """Detect the checks again from the worktree as it is now, and add what is new to `verify`, in place (ADR 0050).
+
+        The verifier, the logic check and the tools share that object, so all of them see the new checks. The checks
+        only grow: the agent's own edits cannot remove or replace one. True if they changed. On an error the checks
+        stay as they were."""
+        try:
+            fresh = await worktree_verify(
+                self.manager,
+                self.container,
+                self.root,
+                self.verify,
+                self.verify_override,
+                own_yaml=self.own_yaml,
+            )
+        except Exception as exc:
+            log.warning("verify.redetect_failed", error_type=type(exc).__name__, error=str(exc)[:300])
+            return False
+        changed = self.verify.update_from(fresh)
+        if changed:
+            stages = [s for s in STAGES if getattr(self.verify, s)]
+            log.info("verify.redetected", source=self.verify.source, stages=stages)
+        return changed
 
 
 @dataclass
@@ -275,6 +305,7 @@ async def start_run(
                 approve=approve,
                 priority_files=list(job.task.files_hint),
                 on_result=on_result,
+                refresh_verify=sandbox.refresh_verify,
             ),
             allowed=tool_names(work_role, todo=job.task.todo),
         )

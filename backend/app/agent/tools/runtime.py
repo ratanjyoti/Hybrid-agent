@@ -128,6 +128,8 @@ class ToolContext:
     ask_user: AskUserHook | None = None
     priority_files: list[str] = field(default_factory=list)
     on_result: Callable[[int, ToolResult], Awaitable[None]] | None = None  # persists `tool_calls` rows
+    # Detects the checks again from the worktree and updates `verify` in place (ADR 0050).
+    refresh_verify: Callable[[], Awaitable[bool]] | None = None
 
 
 def _err(call: ToolCall, code: str, message: str, status: str = "error") -> ToolResult:
@@ -812,6 +814,8 @@ class ToolRuntime:
         )
 
     async def _t_run_tests(self, call: ToolCall, a: RunTestsArgs) -> ToolResult:
+        if not self.ctx.verify.test and self.ctx.refresh_verify is not None:
+            await self.ctx.refresh_verify()  # this run may have written the project's first tests (ADR 0050)
         command, narrowed = self._test_command(a.target)
         await self._sh(f"rm -f {JUNIT}")
         timeout = float(self.ctx.verify.timeouts.get("test", 900))

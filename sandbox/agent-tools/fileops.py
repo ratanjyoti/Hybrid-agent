@@ -359,6 +359,14 @@ def _small_text(full: str, limit: int = 256 * 1024) -> str | None:
     return data.decode("utf-8", errors="replace")
 
 
+def _is_py_test(rel: str) -> bool:
+    """A file pytest would collect (test_*.py, *_test.py), or a .py file under a top-level tests/ or test/ folder."""
+    if not rel.endswith(".py"):
+        return False
+    name = rel.rsplit("/", 1)[-1]
+    return name.startswith("test_") or name.endswith("_test.py") or rel.split("/", 1)[0] in ("tests", "test")
+
+
 def op_snapshot(req: dict[str, Any]) -> dict[str, Any]:
     """What verification-command detection needs (plan 5.10): root names, test presence, key config files."""
     root = os.path.realpath(req["root"])
@@ -373,6 +381,7 @@ def op_snapshot(req: dict[str, Any]) -> dict[str, Any]:
         "root_files": root_files,
         "has_tests_dir": has_tests_dir,
         "has_test_files": has_test_files,
+        "has_py_tests": any(_is_py_test(f) for f in files),  # all files: a cheap test, and tests/ sorts late
         "file_count": len(files),
         "package_json": _small_text(os.path.join(root, "package.json")),
         "pyproject": _small_text(os.path.join(root, "pyproject.toml")),

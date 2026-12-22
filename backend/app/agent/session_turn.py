@@ -51,7 +51,7 @@ from app.agent.runner import (
 )
 from app.agent.schemas import IntakeResult, IntakeTriage, PlanResult, ReviewResult, schema_block
 from app.agent.store import DbRunStore
-from app.agent.verifier import StageResult, Verifier
+from app.agent.verifier import NO_CHECKS, StageResult, Verifier
 from app.core import keystore
 from app.core.errors import AppError
 from app.core.ids import new_id
@@ -427,7 +427,21 @@ class SessionTurn:
                 session.base_commit = session.base_commit or info.base_commit
                 session.sandbox_container = container.name
                 await db.commit()
-        return SandboxHandle(manager, container, info.path, verify_config(self.settings), self.allow_secrets)
+        handle = SandboxHandle(
+            manager,
+            container,
+            info.path,
+            verify_config(self.settings),
+            self.allow_secrets,
+            verify_override=self.settings.get("verify"),
+            own_yaml=(self.settings.get("verify_detected") or {}).get("source") == "agent.yaml",
+        )
+        # The checks stored at import are only a start: a project that began empty has none, and this session may
+        # have added a requirements file or a package.json since (ADR 0050).
+        await handle.refresh_verify()
+        if handle.verify.languages:
+            self.settings["languages"] = handle.verify.languages
+        return handle
 
     # ------------------------------------------------------------------ the turn
     async def _turn(self) -> TurnResult:
@@ -639,6 +653,7 @@ class SessionTurn:
             events=self.events,
             cancel=self.cancel,
             sessionmaker=self.deps.sessionmaker,
+            refresh=sandbox.refresh_verify,
         )
 
     async def _run_checks(self, sandbox: SandboxHandle) -> tuple[str, dict[str, Any] | None]:
@@ -646,7 +661,7 @@ class SessionTurn:
         report = await self._verifier(sandbox).run(None, None, [])
         failed = report.failed
         if report.no_checks:
-            text = "No automatic checks are configured. Add .agent/agent.yaml to define them."
+            text = NO_CHECKS
         elif failed is None:
             text = "All checks passed (" + ", ".join(s.stage for s in report.stages) + ")."
         else:

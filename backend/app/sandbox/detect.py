@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import re
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from typing import Any
 
 import yaml
@@ -25,6 +25,9 @@ class RepoSnapshot:
     root_files: set[str]
     has_tests_dir: bool = False
     has_test_files: bool = False
+    # Python test files (test_*.py, *_test.py, .py files under tests/ or test/). None: an older sandbox did not say, so
+    # any test file or folder counts, as before (ADR 0050).
+    has_py_tests: bool | None = None
     package_json: str | None = None
     pyproject: str | None = None
     agent_yaml: str | None = None
@@ -58,6 +61,16 @@ class VerifyConfig:
 
     def is_empty(self) -> bool:
         return not any(getattr(self, s) for s in STAGES)
+
+    def update_from(self, other: VerifyConfig) -> bool:
+        """Take every value of `other`, in place: the verifier, the logic check and the tools share this object, so
+        all of them see new checks at once (ADR 0050). True if something changed."""
+        if self == other:
+            return False
+        for f in fields(self):
+            value = getattr(other, f.name)
+            setattr(self, f.name, value.copy() if isinstance(value, list | dict) else value)
+        return True
 
 
 def _req_name(spec: str) -> str:
@@ -104,7 +117,10 @@ def _python(snap: RepoSnapshot, cfg: VerifyConfig) -> None:
         except tomllib.TOMLDecodeError:
             pyproject = {}
     reqs = sorted(f for f in snap.root_files if f.startswith("requirements") and f.endswith(".txt"))
-    has_tests = snap.has_tests_dir or snap.has_test_files
+    # Only Python tests make a pytest stage: pytest finds nothing in a JS project's tests and fails (exit code 5).
+    has_tests = (
+        snap.has_py_tests if snap.has_py_tests is not None else snap.has_tests_dir or snap.has_test_files
+    )
     # Packages that setup installs, when the pyproject says (ADR 0015). None: unknown (requirement files are not read).
     installed: set[str] | None = None
     project = pyproject.get("project") or {}
@@ -162,7 +178,7 @@ def _python(snap: RepoSnapshot, cfg: VerifyConfig) -> None:
     if use_mypy:
         # `mypy .` would replace the project's own `files` list.
         cfg.typecheck.append("mypy" if (tool.get("mypy") or {}).get("files") else "mypy .")
-    if snap.has_tests_dir or snap.has_test_files:
+    if has_tests:
         cfg.test.append("pytest -q -rA --junitxml=/tmp/ca-junit.xml")
         cfg.test_narrow = "pytest -q -rA --junitxml=/tmp/ca-junit.xml {target}"
 
@@ -238,6 +254,47 @@ def detect(snap: RepoSnapshot) -> VerifyConfig:
     if cfg.is_empty():
         cfg.source = "none"
     return cfg
+
+
+NODE_MANAGERS = ("npm", "pnpm", "yarn")
+
+
+def _node_installer(command: str) -> str | None:
+    """The package manager of a Node install command ("npm ci", "yarn install --frozen-lockfile"), else None."""
+    words = command.split()
+    if len(words) >= 2 and words[0] in NODE_MANAGERS and words[1] in {"install", "ci"}:
+        return words[0]
+    return None
+
+
+def grow(base: VerifyConfig, fresh: VerifyConfig) -> VerifyConfig:
+    """`base` with the commands `fresh` adds: during a session the checks can grow, never shrink (ADR 0050).
+
+    The files detection reads are files the agent edits. A requirements file or the first tests it writes add checks;
+    deleting a file, or writing an .agent/agent.yaml, does not take a check away or replace one. A Node install the
+    checks already run stays: their own `npm install` writes the package-lock.json that would turn it into `npm ci`,
+    which then fails on every later change to package.json.
+    """
+    cfg = _copy(fresh if base.is_empty() else base)
+    if base.is_empty():
+        return cfg
+    cfg.test_narrow = base.test_narrow or fresh.test_narrow
+    cfg.languages += [x for x in fresh.languages if x not in cfg.languages]
+    for stage in STAGES:
+        have: list[str] = getattr(cfg, stage)
+        installers = {_node_installer(c) for c in have} - {None}
+        for command in getattr(fresh, stage):
+            if command in have or (stage == "setup" and _node_installer(command) in installers):
+                continue
+            have.append(command)
+    return cfg
+
+
+def _copy(cfg: VerifyConfig) -> VerifyConfig:
+    """A copy that shares no list or dict with `cfg`."""
+    out = VerifyConfig()
+    out.update_from(cfg)
+    return out
 
 
 def merge_settings(detected: VerifyConfig, override: dict[str, Any] | None) -> VerifyConfig:

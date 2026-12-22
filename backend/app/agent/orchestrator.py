@@ -149,6 +149,7 @@ class TaskRunner:
             events=turn.events,
             cancel=turn.cancel,
             sessionmaker=turn.deps.sessionmaker,
+            refresh=sandbox.refresh_verify,  # ADR 0050
         )
         self.logic = LogicChecker(  # ADR 0016
             settings=turn.deps.router.defaults.logic_check,
@@ -499,7 +500,8 @@ class TaskRunner:
                         )
                     attempts += 1
                     task = await self.set_task(task, status="running", attempts=task.attempts + 1)
-                    note = action.feedback or feedback
+                    # An environment retry says what to do, and still shows the output it is about (ADR 0050).
+                    note = f"{action.feedback}\n\n{feedback}" if action.feedback else feedback
                     if active.state.context_tokens > d.fresh_retry_tokens:
                         # ADR 0013 (L3): a long conversation would be paid for again on every retry step.
                         log.info(

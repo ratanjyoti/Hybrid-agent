@@ -11,6 +11,7 @@ Every operation is a command inside a sandbox container; the worker never touche
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import posixpath
 import re
@@ -23,7 +24,7 @@ from docker.models.containers import Container
 
 from app.core.ids import new_id, short_id
 from app.core.logging import get_logger, redact_text
-from app.sandbox.detect import RepoSnapshot, VerifyConfig, detect
+from app.sandbox.detect import RepoSnapshot, VerifyConfig, detect, grow, merge_settings
 from app.sandbox.manager import (
     LABEL_KIND,
     LABEL_PROJECT,
@@ -44,6 +45,49 @@ log = get_logger(__name__)
 # session's sandbox at once. Across processes, create_worktree() re-checks after a failed `git worktree add`.
 _WORKTREE_LOCKS: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
 WORKTREE_WAIT_S = 10.0
+
+
+async def snapshot_verify(
+    manager: SandboxManager, c: Container, root: str, *, own_yaml: bool = True
+) -> tuple[VerifyConfig, int]:
+    """The check commands detected from the files under `root` (plan 5.10), and how many files there are.
+
+    `own_yaml=False`: an .agent/agent.yaml the project did not have at import was written in a session, so it adds
+    to the checks the files give instead of replacing them (ADR 0050)."""
+    snap = await manager.fileops(c, {"op": "snapshot", "root": root})
+    if not snap.get("ok"):
+        raise SandboxError(str(snap.get("error", "snapshot_failed")), str(snap.get("message", "")))
+    repo = RepoSnapshot(
+        root_files=set(snap.get("root_files") or []),
+        has_tests_dir=bool(snap.get("has_tests_dir")),
+        has_test_files=bool(snap.get("has_test_files")),
+        has_py_tests=None if snap.get("has_py_tests") is None else bool(snap["has_py_tests"]),
+        package_json=snap.get("package_json"),
+        pyproject=snap.get("pyproject"),
+        agent_yaml=snap.get("agent_yaml"),
+    )
+    cfg = detect(repo)
+    if not own_yaml and repo.agent_yaml:
+        cfg = grow(detect(dataclasses.replace(repo, agent_yaml=None)), cfg)
+    return cfg, int(snap.get("file_count") or 0)
+
+
+async def worktree_verify(
+    manager: SandboxManager,
+    c: Container,
+    root: str,
+    base: VerifyConfig,
+    override: dict[str, Any] | None,
+    *,
+    own_yaml: bool = True,
+) -> VerifyConfig:
+    """A session's checks as its worktree is now: `base` (the checks so far) plus what detection finds in its files,
+    with the project's settings on top.
+
+    Detection at import alone left a project that started empty without checks for good, and missed a
+    requirements file or a package.json that a session added (ADR 0050). The checks only grow (`grow`)."""
+    detected, _ = await snapshot_verify(manager, c, root, own_yaml=own_yaml)
+    return merge_settings(grow(base, detected), override)
 
 
 def _worktree_lock(session_id: str) -> asyncio.Lock:
@@ -162,20 +206,7 @@ class Workspace:
         return res.stdout.strip()
 
     async def _snapshot_verify(self, c: Container, root: str = REPO) -> tuple[VerifyConfig, int]:
-        snap = await self.m.fileops(c, {"op": "snapshot", "root": root})
-        if not snap.get("ok"):
-            raise SandboxError(str(snap.get("error", "snapshot_failed")), str(snap.get("message", "")))
-        cfg = detect(
-            RepoSnapshot(
-                root_files=set(snap.get("root_files") or []),
-                has_tests_dir=bool(snap.get("has_tests_dir")),
-                has_test_files=bool(snap.get("has_test_files")),
-                package_json=snap.get("package_json"),
-                pyproject=snap.get("pyproject"),
-                agent_yaml=snap.get("agent_yaml"),
-            )
-        )
-        return cfg, int(snap.get("file_count") or 0)
+        return await snapshot_verify(self.m, c, root)
 
     async def _finish_import(self, c: Container) -> ImportResult:
         branch = await self._git(c, "symbolic-ref --short HEAD", check=False) or "main"

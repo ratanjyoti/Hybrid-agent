@@ -113,8 +113,15 @@ _JS_WORDS = re.compile(r"\b(vitest|jest|npm|pnpm|yarn|npx|node)\b")
 def runner_for(cfg: VerifyConfig) -> FileRunner | None:
     """The project's way to run a single test file, from its verify config. None: no way known."""
     text = " ".join([cfg.test_narrow or "", *cfg.test]).lower()
+    narrow = (cfg.test_narrow or "").lower()
     languages = set(cfg.languages)
-    if not languages:  # e.g. a Python project without pyproject.toml: the test command tells
+    # The narrowed command says best how one file runs: a project can have both languages (a requirements file
+    # added to a JS project, ADR 0050) or none detected (only .agent/agent.yaml).
+    if _PY_WORDS.search(narrow) and not _JS_WORDS.search(narrow):
+        languages = {"python"}
+    elif _JS_WORDS.search(narrow) and not _PY_WORDS.search(narrow):
+        languages = (languages & {"typescript", "javascript"}) or {"javascript"}
+    elif not languages:  # e.g. a Python project without pyproject.toml: the test command tells
         if _PY_WORDS.search(text):
             languages.add("python")
         elif _JS_WORDS.search(text):
@@ -333,9 +340,13 @@ class LogicChecker:
             cfg,
         )
         self.verifier, self.utility_call = verifier, utility_call
-        self.runner = runner_for(cfg)
-        self._lib_known = False
+        self._lib_for: str | None = None  # the language `_lib` was found for
         self._lib: str | None = None
+
+    @property
+    def runner(self) -> FileRunner | None:
+        """From the checks as they are now: the verifier may have detected new ones since this run began (ADR 0050)."""
+        return runner_for(self.cfg)
 
     # -------------------------------------------------------------- entry point
     async def check(
@@ -360,11 +371,16 @@ class LogicChecker:
             return LogicResult("skipped")
         started = time.monotonic()
         role = "checker_deep" if deep else "checker"
+        runner = self.runner  # read once: the checks can change between attempts (ADR 0050)
 
         if state.confirmed:
+            if runner is None:
+                return await self._insufficient(
+                    task_id, run_id, started, "the cases it found earlier can no longer run", state.contract
+                )
             # Cases the checker found earlier run again first: deterministic, no model call.
             await self.verifier.started(task_id, run_id, "logic")
-            again = await self._run_cases([c.test for c in state.confirmed])
+            again = await self._run_cases([c.test for c in state.confirmed], runner)
             # Only a case that ran and failed is evidence; one that no longer runs (a renamed function, a timeout)
             # proves nothing either way (classify_run), and must not keep the task failing on the same signature.
             still = [c for c in again if c.status == "failed"]
@@ -381,7 +397,7 @@ class LogicChecker:
                 await self.verifier.record(task_id, run_id, stage)
                 return LogicResult("passed", stage, note=summary_note(state.contract, len(again), []))
 
-        if self.runner is None:
+        if runner is None:
             return await self._insufficient(
                 task_id, run_id, started, "no way is known to run a single test file in this project"
             )
@@ -437,7 +453,7 @@ class LogicChecker:
                     {
                         "role": "user",
                         "content": hunt_message(
-                            request, contract, diff, checks, self.runner, property_lib, sample
+                            request, contract, diff, checks, runner, property_lib, sample
                         ),
                     },
                 ],
@@ -456,7 +472,7 @@ class LogicChecker:
         tests = hunt.tests[: self.settings.max_tests]
         if not tests:
             return await self._insufficient(task_id, run_id, started, "the checker wrote no tests", contract)
-        cases = await self._run_cases(tests)
+        cases = await self._run_cases(tests, runner)
         failed = [c for c in cases if c.status == "failed"]
         verdicts = await self._confirm(role, task_id, request, contract, failed, exclude) if failed else {}
         violations = [c for c in failed if verdicts.get(c.n) == "violation"]
@@ -500,10 +516,12 @@ class LogicChecker:
 
     async def property_lib(self) -> str | None:
         """hypothesis or fast-check when the sandbox has it (Python: installed when missing and allowed)."""
-        if self._lib_known:
+        runner = self.runner
+        language = runner.language if runner is not None else ""
+        if self._lib_for == language:
             return self._lib
         lib: str | None = None
-        if self.runner is not None and self.runner.language == "python":
+        if language == "python":
             probe = "python -c 'import hypothesis'"
             res = await self.manager.sh(self.container, probe, workdir=self.root, check=False, timeout_s=30)
             if res.exit_code != 0 and self.settings.install_property_lib:
@@ -515,7 +533,7 @@ class LogicChecker:
                         self.container, probe, workdir=self.root, check=False, timeout_s=30
                     )
             lib = "hypothesis" if res.exit_code == 0 else None
-        elif self.runner is not None:
+        elif runner is not None:
             res = await self.manager.sh(
                 self.container,
                 "node -e \"require.resolve('fast-check')\"",
@@ -524,7 +542,7 @@ class LogicChecker:
                 timeout_s=30,
             )
             lib = "fast-check" if res.exit_code == 0 else None
-        self._lib_known, self._lib = True, lib
+        self._lib_for, self._lib = language, lib
         return lib
 
     async def _sample_test(self, diff: str) -> str:
@@ -560,12 +578,11 @@ class LogicChecker:
         )
         return {ln.strip() for ln in res.stdout.splitlines() if ln.strip()}
 
-    async def _run_cases(self, tests: list[LogicTest]) -> list[CaseResult]:
-        assert self.runner is not None
+    async def _run_cases(self, tests: list[LogicTest], runner: FileRunner) -> list[CaseResult]:
         token = secrets.token_hex(3)
         dirs = await self._dirs(tests)
         cases = [
-            CaseResult(n, t, check_file_path(t.path, n, self.runner, dirs, token), "", "error")
+            CaseResult(n, t, check_file_path(t.path, n, runner, dirs, token), "", "error")
             for n, t in enumerate(tests, start=1)
         ]
         try:
@@ -573,7 +590,7 @@ class LogicChecker:
                 self.container, self.root, {c.path: c.test.code.encode("utf-8") for c in cases}
             )
             for c in cases:
-                c.command = self.runner.command(c.path)
+                c.command = runner.command(c.path)
                 res, parsed = await self.verifier.run_tests(c.command, float(self.settings.test_timeout_s))
                 c.status = classify_run(res.exit_code, res.timed_out, parsed, res.output)
                 c.output = res.output

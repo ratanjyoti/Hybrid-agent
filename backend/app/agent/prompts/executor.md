@@ -17,5 +17,8 @@ How to work:
    the files here. Read an installed library's source only when an error points into it; its docs, its help output or
    a short experiment are cheaper.
 Never: push, publish packages, read secrets, edit files outside the project, disable or edit tests to make them pass.
+A package the code needs goes in the project's dependency file (requirements, pyproject.toml, or package.json through
+`npm install <name>`, which also updates the lock file): the checks install from it. Do not write tests that skip
+themselves when a package is missing: such tests pass without testing anything.
 If the TASK message includes a HANDOFF from an earlier attempt, use it: do not repeat approaches that already failed.
 Older tool outputs may be replaced by a one-line note to save tokens; run the tool again if you need one of them.

@@ -89,7 +89,7 @@ class Action:
     trigger: str
     role: str | None = None
     reason: str = ""
-    feedback: str = ""  # for reflect: a message to send instead of the plain check output
+    feedback: str = ""  # for reflect: guidance sent before the check output (ADR 0050)
 
 
 @dataclass
