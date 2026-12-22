@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.agent.context import ProjectContextCache, TaskBrief
 from app.agent.control import ApprovalGate, CancelWatcher, set_session_status
 from app.agent.intake import NEW_PROJECT_FILES, finalize, repository_intake, scan_repo
+from app.agent.logic_check import earlier_requests_text
 from app.agent.loop import EMPTY_ANSWER_REASONED, Outcome, OutcomeKind, RunCancelled, RunState, cancellable
 from app.agent.orchestrator import TaskOutcome, TaskRunner
 from app.agent.plans import (
@@ -103,6 +104,9 @@ HISTORY_CHARS = 2000
 HISTORY_RECENT = 6
 HISTORY_SUMMARY_BATCH = 6
 HISTORY_LOAD_LIMIT = 40
+# ADR 0052: the newest earlier user messages loaded for the logic check (the first one is loaded too).
+EARLIER_REQUESTS_LOAD = 20
+EARLIER_FIRST_LOAD = 5  # the oldest messages, for the first one that is a request
 HISTORY_SUMMARY_MAX_TOKENS = 700
 PLANNER_MODEL_TRIES = 3  # the planner's model, then up to two more when a model stops answering
 # ADR 0037: an ask run whose model wrote no answer (its limit went on reasoning) moves to the next ask model.
@@ -287,6 +291,7 @@ class SessionTurn:
         self.history_summary: str | None = None
         self.history_pending: list[Message] = []
         self.history_recent: list[Message] = []
+        self.earlier_requests = ""  # the user's own earlier messages, for the logic check (ADR 0052)
         self.settings: dict[str, Any] = {}
         self.network: str | None = None
         self.allow_secrets = False
@@ -404,6 +409,7 @@ class SessionTurn:
             self.history_summary = session.history_summary
             self.history_pending, self.history_recent = split_history(list(reversed(earlier)))
             self.history = render_history(self.history_recent, self.history_summary)
+            self.earlier_requests = await self._earlier_requests(db, message.created_at)
             self.settings = dict(project.settings or {})
             self.network = self.settings.get("network")
             self.allow_secrets = session.allow_secret_files
@@ -411,6 +417,38 @@ class SessionTurn:
             return True
 
     # ------------------------------------------------------------------ sandbox
+    async def _earlier_requests(self, db: AsyncSession, before: datetime) -> str:
+        """The user's own earlier requests in this session, for the logic check and the review on a follow-up (ADR
+        0052): the first one (it usually holds the spec) and the newest ones. Not the assistant's replies: they
+        describe the code, and the checker must not take "correct" from the code. Slash commands and ask-mode
+        questions are not requests, so they are left out."""
+        where = [Message.session_id == self.session_id, Message.role == "user", Message.created_at < before]
+
+        async def load(order: Any, limit: int) -> list[Message]:
+            return list(
+                (await db.execute(select(Message).where(*where).order_by(*order).limit(limit))).scalars()
+            )
+
+        def is_request(m: Message) -> bool:
+            c = m.content or {}
+            return bool(str(c.get("text") or "").strip()) and not c.get("command") and c.get("mode") != "ask"
+
+        oldest = await load((Message.created_at, Message.id), EARLIER_FIRST_LOAD)
+        newest = await load((Message.created_at.desc(), Message.id.desc()), EARLIER_REQUESTS_LOAD)
+        first = next((m for m in oldest if is_request(m)), None)
+        if first is None and len(oldest) < EARLIER_FIRST_LOAD:
+            return ""  # every earlier message was loaded, and none is a request
+        rows = {m.id: m for m in [*([first] if first else []), *newest] if is_request(m)}
+        # Messages between the first request and the newest ones were not loaded.
+        gap = len(newest) == EARLIER_REQUESTS_LOAD and (
+            first is None or first.id not in {m.id for m in newest}
+        )
+        texts = [
+            str((m.content or {}).get("text") or "")
+            for m in sorted(rows.values(), key=lambda m: (m.created_at, m.id))
+        ]
+        return earlier_requests_text(texts, gap=gap)
+
     async def _sandbox(self) -> SandboxHandle:
         manager = self.deps.manager
         container = await manager.ensure_session_container(

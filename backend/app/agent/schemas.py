@@ -269,6 +269,7 @@ class FinishArgs(_Model):
     status: Literal["done", "blocked"]
     summary: str = ""
     reason: Literal["plan_conflict", "missing_info", "other"] | None = None
+    dispute: str = ""  # ADR 0052: why a logic-check test the executor was given contradicts the request
 
 
 class FileStat(_Model):
@@ -281,6 +282,7 @@ class LastVerification(_Model):
     stage: str
     failing_tests: list[str] = Field(default_factory=list)
     excerpt: str = ""
+    feedback: str = ""  # ADR 0052: the logic check's feedback (its test, the checker's reason, how to object)
 
 
 class Handoff(_Model):

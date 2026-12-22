@@ -139,3 +139,37 @@ async def test_a_review_that_ran_out_while_reasoning_is_asked_again_with_more_ro
     assert len(calls) == 2
     assert (calls[0].output_tokens, calls[0].reasoning_tokens) == (0, 2000)  # all reasoning, no answer
     assert calls[1].output_tokens > 0 and calls[1].reasoning_tokens == 3000  # room to think, then the review
+
+
+async def test_an_objection_to_a_wrong_test_is_heard(stack: Stack) -> None:
+    """ADR 0052 (live 2026-12-22: a wrong confirmed test was re-run on every attempt until the task failed on correct
+    code). The executor objects in finish(dispute=...); the checker looks again, sets the test aside, and a review
+    takes the place of the evidence that is gone."""
+    sid = await create_session(stack, "[fake:m52_logic_dispute] fix add() in the calculator")
+    await wait_db(lambda: _session_status(sid, "idle"), timeout=120)
+    task = await _task(sid)
+    assert task.status == "passed" and task.model_id == "fake-open"
+    checks = await _checks(task.id)
+    assert [(v.stage, v.status) for v in checks] == [
+        ("test", "passed"),
+        ("logic", "failed"),
+        ("test", "passed"),
+        ("logic", "passed"),
+        ("review", "passed"),
+    ]
+    assert "set aside 1 case(s) after the coding model's objection" in checks[3].output_excerpt
+    assert "The request never asks for rounding." in checks[3].output_excerpt
+    assert "set aside a failing test after the coding model's objection" in checks[4].command
+    # Every fake model is one family, so the review had to run on the coding model's own family; it says so.
+    assert checks[4].command.endswith("on the coding model's own model family")
+    kinds = await _kinds(task.id)
+    assert (
+        kinds.count("logic_confirm") == 2 and kinds.count("logic_hunt") == 1 and kinds.count("executor") == 1
+    )
+    assert "return a + b" in await _calc(stack, sid)  # the code was not bent to the wrong test
+    assert (
+        task.summary
+        and "set aside after the coding model's objection: R1: fractions are rounded" in task.summary
+        and "Reviewed by fake-frontier, from the coding model's own model family" in task.summary
+    )
+    assert not [f for f in await _files(stack, sid) if "logic_check" in f or "rounding" in f]

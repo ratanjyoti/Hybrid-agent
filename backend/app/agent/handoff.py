@@ -13,6 +13,7 @@ from app.agent.schemas import FileStat, Handoff, LastVerification
 MAX_DIFF_LINES = 300
 MAX_LOG_CHARS = 12_000
 MAX_EXCERPT_CHARS = 3_000
+MAX_FEEDBACK_CHARS = 8000  # ADR 0052: the logic check's feedback, test code included
 MAX_HISTORY_LINES = 8
 _DIFF_FILE = re.compile(r"^diff --git a/(.+?) b/(.+)$")
 _BULLET = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+(.*\S)")
@@ -68,6 +69,18 @@ def parse_bullets(text: str, limit: int = 5) -> list[str]:
     return bullets[:limit]
 
 
+FEEDBACK_TAIL_CHARS = 2000
+
+
+def cut_middle(text: str, limit: int, tail: int = FEEDBACK_TAIL_CHARS) -> str:
+    """Keep the head and the tail of a long text. The logic check's feedback ends with why the checker kept its tests
+    and how to object to one (ADR 0052): a head-only cut lost exactly that part."""
+    if len(text) <= limit:
+        return text
+    marker = "\n[...]\n"
+    return text[: limit - tail - len(marker)] + marker + text[-tail:]
+
+
 def build_handoff(
     *,
     task: dict[str, Any],
@@ -81,9 +94,15 @@ def build_handoff(
     trigger: str,
     from_model: str,
     attempt_history: list[str] | None = None,
+    feedback: str = "",
 ) -> Handoff:
     last = (
-        LastVerification(stage=stage, failing_tests=failing_tests, excerpt=excerpt[-MAX_EXCERPT_CHARS:])
+        LastVerification(
+            stage=stage,
+            failing_tests=failing_tests,
+            excerpt=excerpt[-MAX_EXCERPT_CHARS:],
+            feedback=cut_middle(feedback, MAX_FEEDBACK_CHARS),
+        )
         if stage
         else None
     )

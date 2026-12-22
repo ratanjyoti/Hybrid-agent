@@ -85,6 +85,7 @@ class FinishToolArgs(_Args):
     status: Literal["done", "blocked"]
     summary: str = ""
     reason: Literal["plan_conflict", "missing_info", "other"] | None = None
+    dispute: str = ""  # ADR 0052
 
 
 ARGS: dict[str, type[_Args]] = {
@@ -110,7 +111,8 @@ DESCRIPTIONS = {
     ),
     "finish": (
         "End this run. status=done when the task is complete (the system then verifies it); status=blocked with a "
-        "reason when it cannot be done."
+        "reason when it cannot be done. dispute: only when a logic-check test you were given contradicts the user's "
+        "request; say why, quoting the request."
     ),
     "git_diff": "Show the diff of the worktree against the last checkpoint (staged=true: only staged changes).",
     "list_dir": "List files and folders (ignored files excluded) up to `depth` levels, max 500 entries.",

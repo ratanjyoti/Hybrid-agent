@@ -307,9 +307,6 @@ async def executor_loop(state: RunState, deps: LoopDeps) -> Outcome:
     defaults = deps.defaults
     detector = LoopDetector(defaults.loop_repeat_threshold, defaults.no_progress_steps)
     marker = await deps.runtime.progress_marker()
-    # Passing tests on the worktree as it was when this loop started say nothing about the task: the change it asks
-    # for is not made yet (ADR 0051). Only a passing run after a change counts for the done check.
-    start_marker = marker
     # A new loop on the same run follows feedback (the checks or the review failed): the executor's own passing tests
     # no longer say the work is done (ADR 0031).
     state.green_marker, state.done_noted = None, False
@@ -504,7 +501,10 @@ async def executor_loop(state: RunState, deps: LoopDeps) -> Outcome:
             if summary != state.last_tests:
                 progressed = True
                 state.last_tests = summary
-            if green_run(tests[-1]) and marker != start_marker:
+            # ADR 0051: passing tests on a worktree with no change since the last checkpoint say nothing about the
+            # task (live 2026-12-22: the old tests passed, the bugs they did not cover were never fixed). A change left
+            # by an earlier run or loop of the task counts; files a test run leaves behind do not.
+            if green_run(tests[-1]) and await deps.runtime.has_changes():
                 if (
                     state.green_marker != marker
                 ):  # running the same passing tests again is still checking by hand

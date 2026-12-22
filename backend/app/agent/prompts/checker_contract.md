@@ -6,4 +6,6 @@ Write the correctness contract for this task: numbered requirements that must be
 - `assumptions`: anything the request leaves open that you had to decide (for example "negative amounts are rejected").
   Requirements built on an assumption must say so.
 - `testable: false` only when the task has no behaviour a test can check (documentation, comments, config, styling).
+- When earlier requests of the same session are given, the request builds on them: what they ask still holds unless
+  the request changes it. Take ranges, formats and names from them; never assume against them.
 You see the request only, not the code: that is on purpose.

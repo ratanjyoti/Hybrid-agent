@@ -78,6 +78,28 @@ ApprovalHook = Callable[[str, dict[str, Any]], Awaitable[bool]]
 AskUserHook = Callable[[str], Awaitable[str]]
 
 
+# ADR 0051: what a test run leaves in the worktree (caches, coverage data, reports) is not a change to the project.
+_TEST_ARTIFACT = re.compile(
+    r"(^|/)(__pycache__|\.pytest_cache|\.hypothesis|\.mypy_cache|\.ruff_cache|htmlcov|\.nyc_output|\.tox|\.nox"
+    r"|\.benchmarks|playwright-report|test-results)/"
+    r"|(^|/)(\.coverage(\..+)?|coverage\.(xml|json|lcov|out)|cover\.out|lcov\.info|\.testmondata"
+    r"|\.?junit[^/]*\.xml|test-results[^/]*\.xml)$"
+    r"|\.py[co]$|\.py,cover$"
+)
+# Only when the file is new (untracked): names a project can also use for its own files. A `coverage/` folder is
+# usually a coverage report (Jest, nyc), but `app/coverage/rules.py` is source; a new report file in it is not.
+_NEW_TEST_ARTIFACT = re.compile(
+    r"(^|/)coverage/([^/]+/)*[^/]*\.(html|css|js|json|info|xml|png|svg|txt)$|(^|/)report\.xml$"
+)
+
+
+def is_test_artifact(path: str, status: str = "") -> bool:
+    """`status`: the file's git status code ("??" for an untracked file)."""
+    if _TEST_ARTIFACT.search(path):
+        return True
+    return status.strip() == "??" and bool(_NEW_TEST_ARTIFACT.search(path))
+
+
 class ToolError(Exception):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
@@ -324,6 +346,9 @@ class ToolRuntime:
         self._state: dict[str, tuple[str, str]] | None = (
             None  # path -> (status, content hash), see worktree_state
         )
+        # ADR 0051: the worktree when the task began (its orchestrator sets it): what earlier tasks and turns left
+        # there is not this task's change. None: compare with the last checkpoint.
+        self.baseline: dict[str, tuple[str, str]] | None = None
 
     # -------------------------------------------------------------- scheduling
     async def execute(self, calls: list[ToolCall], step: int) -> list[ToolResult]:
@@ -552,6 +577,17 @@ class ToolRuntime:
         if self._state is None:
             self._state = await self.worktree_state()
         return json.dumps(sorted(self._state.items()))
+
+    async def has_changes(self) -> bool:
+        """The worktree differs from where the task began (`baseline`, else the last checkpoint), files a test run
+        leaves behind aside (ADR 0051). A change an earlier run of the same task made counts."""
+        if self._state is None:
+            self._state = await self.worktree_state()
+        now, base = self._state, self.baseline or {}
+        for p in now.keys() | base.keys():
+            if now.get(p) != base.get(p) and not is_test_artifact(p, (now.get(p) or base[p])[0]):
+                return True
+        return False
 
     def _mark_files_changed(self) -> None:
         self._state = None
@@ -914,7 +950,7 @@ class ToolRuntime:
         )
 
     async def _t_finish(self, call: ToolCall, a: FinishToolArgs) -> ToolResult:
-        finish = FinishArgs(status=a.status, summary=a.summary, reason=a.reason)
+        finish = FinishArgs(status=a.status, summary=a.summary, reason=a.reason, dispute=a.dispute)
         text = (
             "Run finished. The system will now verify the work."
             if a.status == "done"

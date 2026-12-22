@@ -68,6 +68,9 @@ class StubRuntime:
     async def progress_marker(self) -> str:
         return str(self.marker)
 
+    async def has_changes(self) -> bool:  # ADR 0051: 0 is the last checkpoint
+        return self.marker > 0
+
 
 class MemoryStore:
     def __init__(self, reached: BudgetReached | None = None) -> None:
@@ -368,6 +371,90 @@ async def test_passing_tests_before_any_change_do_not_end_the_run(tmp_path: Path
     fake = write_script(tmp_path, "early_loop", PASS + same + reads(3))
     state, deps, *_ = make(fake, "early_loop")
     assert (await executor_loop(state, deps)).kind == OutcomeKind.LOOP
+
+
+async def test_a_change_an_earlier_run_or_loop_left_counts(tmp_path: Path) -> None:
+    """ADR 0051 review: an escalated run, a restart or a rescue starts on the change an earlier run of the task made.
+    Its passing tests count, so the done check and the E4/E5 rules still check the work instead of restarting it."""
+    fake = write_script(tmp_path, "inherited", PASS + reads(10))
+    state, deps, _, runtime, _ = make(fake, "inherited")
+    runtime.marker = 1  # the worktree already holds the earlier run's diff
+    out = await executor_loop(state, deps)
+    assert out.kind == OutcomeKind.FINISHED and state.steps == 7 and state.green_step == 1
+    assert "the tests passed and no file changed since for 6 steps" in (out.reason or "")
+
+    # A feedback loop of the same run, after the change made in its first loop: the passing tests count again.
+    fake = write_script(tmp_path, "again2", EDIT + PASS + FINISH + PASS + reads(10))
+    state, deps, *_ = make(fake, "again2")
+    assert (await executor_loop(state, deps)).summary == "Done."
+    state.messages.append({"role": "user", "content": "The logic check failed: ..."})
+    out = await executor_loop(state, deps)
+    assert out.kind == OutcomeKind.FINISHED and "for 6 steps" in (out.reason or "") and state.green_step == 4
+
+
+def test_files_a_test_run_leaves_are_not_a_change() -> None:
+    from app.agent.tools.runtime import is_test_artifact
+
+    for p in [
+        ".coverage",
+        ".coverage.host.123",
+        "coverage.xml",
+        "junit.xml",
+        "tests/__pycache__/test_a.cpython-315.pyc",
+        ".pytest_cache/v/cache/lastfailed",
+        ".hypothesis/examples/x",
+        "htmlcov/index.html",
+        "web/coverage/lcov.info",
+        "pkg/mod.pyc",
+        "coverage.json",
+        "coverage.lcov",
+        "lcov.info",
+        "cover.out",
+        ".tox/py315/log/x.log",
+        ".testmondata",
+        "test-results/.last-run.json",
+        "cronsched/cron.py,cover",
+    ]:
+        assert is_test_artifact(p, "??"), p
+        assert is_test_artifact(p, " M"), p
+    for p in [
+        "cronsched/cron.py",
+        "tests/test_cron.py",
+        "coverage_report.py",
+        "docs/coverage.md",
+        "pyproject.toml",
+        "tests/test_coverage.py",
+    ]:
+        assert not is_test_artifact(p, "??"), p
+    # A `coverage/` folder is usually a report, but can be source: only new report-like files in it are artifacts.
+    assert is_test_artifact("coverage/index.html", "??") and is_test_artifact(
+        "coverage/lcov-report/a.css", "??"
+    )
+    assert not is_test_artifact("app/coverage/rules.py", "??")
+    assert not is_test_artifact("app/coverage/rules.js", " M") and not is_test_artifact("report.xml", " M")
+    assert is_test_artifact("report.xml", "??")
+
+
+def _runtime(now: dict[str, tuple[str, str]], baseline: dict[str, tuple[str, str]] | None) -> Any:
+    from app.agent.tools.runtime import ToolRuntime
+
+    rt = ToolRuntime.__new__(ToolRuntime)
+    rt._state, rt.baseline = dict(now), baseline
+    return rt
+
+
+async def test_the_done_check_counts_only_this_tasks_changes() -> None:
+    """Review finding: compared with HEAD, a failed or stopped earlier task's leftovers counted as this task's
+    change, so a follow-up that only read and ran the tests ended as done again (ADR 0051)."""
+    left = {"cron.py": (" M", "h1"), "notes.txt": ("??", "h2")}
+    assert await _runtime(left, None).has_changes()  # no baseline: against the last checkpoint
+    assert not await _runtime(left, dict(left)).has_changes()  # leftovers of an earlier task
+    assert await _runtime({**left, "cron.py": (" M", "h3")}, dict(left)).has_changes()  # edited again
+    assert await _runtime({"notes.txt": ("??", "h2")}, dict(left)).has_changes()  # an edit undone is a change
+    assert await _runtime({**left, "new.py": ("??", "h4")}, dict(left)).has_changes()
+    with_cache = {**left, "__pycache__/cron.cpython-315.pyc": ("??", "h5"), "coverage.json": ("??", "h6")}
+    assert not await _runtime(with_cache, dict(left)).has_changes()  # what the test run left
+    assert not await _runtime({}, {}).has_changes()
 
 
 # ---------------------------------------------------------------------- ADR 0034: the note to start writing

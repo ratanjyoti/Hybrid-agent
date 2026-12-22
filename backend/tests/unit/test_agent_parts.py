@@ -263,6 +263,21 @@ async def test_dispatch_rejects_bad_calls_without_the_sandbox() -> None:
     assert r.status == "cancelled"
 
 
+async def test_finish_carries_an_objection_to_a_logic_check_test() -> None:
+    """ADR 0052: the executor's reason why a confirmed logic-check test contradicts the request reaches the checker."""
+    rt = _runtime()
+    why = "The spec says 0 and 7 both mean Sunday, so */2 gives 0, 2, 4, 6."
+    (r,) = await rt.execute(
+        [ToolCall("c1", "finish", "{}", {"status": "done", "summary": "Fixed.", "dispute": why})], step=1
+    )
+    assert r.finish is not None and r.finish.dispute == why and r.finish.summary == "Fixed."
+    (r,) = await rt.execute([ToolCall("c2", "finish", "{}", {"status": "done"})], step=2)
+    assert r.finish is not None and r.finish.dispute == ""
+    spec = next(t for t in tools_for("open_executor") if t["function"]["name"] == "finish")
+    assert "dispute" in spec["function"]["parameters"]["properties"]
+    assert "logic-check test" in spec["function"]["description"]
+
+
 # ------------------------------------------------------------------ loop detector
 
 

@@ -42,7 +42,7 @@ from app.agent.escalation import (
 )
 from app.agent.handoff import MAX_HISTORY_LINES, build_handoff, diff_stats, parse_bullets, run_log, trim_diff
 from app.agent.judge import evidence
-from app.agent.logic_check import LogicChecker, LogicResult, LogicState
+from app.agent.logic_check import LogicChecker, LogicResult, LogicState, for_next_run, mark_set_aside
 from app.agent.loop import Outcome, OutcomeKind, RunCancelled, RunState
 from app.agent.progress import Attempt, Delta, compare, snapshot
 from app.agent.prompts import load
@@ -77,6 +77,8 @@ if TYPE_CHECKING:
     from app.agent.session_turn import SessionTurn
 
 log = get_logger(__name__)
+SAME_FAMILY_REVIEW = "Reviewed by {model}, from the coding model's own model family: no reviewer from another family could run."
+NOT_REVIEWED = "the review that replaces the test the logic check set aside could not run."
 JUDGE_REQUEST_CHARS = 1500  # the user request shown to the judge (ADR 0012); small models get a short prompt
 ADVISOR_MAX_TOKENS = 2000  # ADR 0013: a fix plan, not code
 
@@ -162,6 +164,7 @@ class TaskRunner:
         )
         self.open_run: ActiveRun | None = None  # the task's run that is not closed yet (run_task)
         self.task_clock = time.monotonic()  # when run_task started the task in this turn
+        self.review_note = ""  # ADR 0052: set by review() when it had to run on the coding model's own family
 
     # ------------------------------------------------------------------ routing
     async def route_features(self, task: Task) -> TaskFeatures:
@@ -342,6 +345,7 @@ class TaskRunner:
         advise_first = decision.mode == "advise_then_open" and pending is None
         logic_state = LogicState()  # ADR 0016: the task's contract and the cases the logic check confirmed
         cheap = cheap_step(await self.route_features(task), d)  # ADR 0028: small task, hybrid policy
+        baseline: dict[str, tuple[str, str]] | None = None  # ADR 0051: the worktree when the task began
 
         while True:
             if advise_first:
@@ -386,6 +390,12 @@ class TaskRunner:
                 task = await self.set_task(task, status="failed", ended_at=datetime.now(UTC))
                 return TaskOutcome("failed", active.outcome, reason=active.outcome.reason or "", tried=tried)
             self.open_run = active
+            runtime = active.deps.runtime if active.deps is not None else None
+            if runtime is not None:
+                # ADR 0051: the done check counts this task's own changes, not what earlier tasks left.
+                if baseline is None:
+                    baseline = await self.task_baseline(runtime)
+                runtime.baseline = baseline
             history.roles.append(role)
             if pending is not None:
                 await self.record_escalation(
@@ -449,14 +459,27 @@ class TaskRunner:
                 logic: LogicResult | None = None
                 if report.passed:
                     # ADR 0016: an independent model tries to break the change before the review.
-                    logic = await self.logic_check(task, active, report, logic_state, review_required)
+                    logic = await self.logic_check(
+                        task,
+                        active,
+                        report,
+                        logic_state,
+                        review_required,
+                        dispute=outcome.finish.dispute if outcome.finish is not None else "",
+                    )
                 if logic is not None and logic.status == "violation" and logic.stage is not None:
                     # A confirmed failing case counts like a failing check: the progress rules decide.
                     report = VerificationReport([*report.stages, logic.stage])
                     signature, feedback, failed_stage = logic.signature, logic.feedback, logic.stage
                 elif logic is not None:
                     review = await self.review(
-                        task, active, review_required, plan_excerpt, forced=logic.review_reason
+                        task,
+                        active,
+                        review_required,
+                        plan_excerpt,
+                        forced=logic.review_reason,
+                        context=logic.review_context,
+                        avoid=logic.review_avoid,
                     )
                     if review is None or not (blocking(review) or review.verdict == "plan_conflict"):
                         await active.close(outcome)
@@ -466,6 +489,11 @@ class TaskRunner:
                         summary = outcome.summary or active.state.final_text
                         if logic.note:
                             summary = f"{summary}\n\n{logic.note}".strip()
+                        if review is None and logic.review_context:
+                            # ADR 0052: say so when the review that replaces a set-aside test did not happen.
+                            summary = f"{summary}\nNot reviewed: {NOT_REVIEWED}".strip()
+                        elif review is not None and logic.review_context and self.review_note:
+                            summary = f"{summary}\n{self.review_note}".strip()
                         task = await self.set_task(
                             task,
                             status="passed",
@@ -567,6 +595,13 @@ class TaskRunner:
                 action.trigger,
                 plan_excerpt,
                 attempt_history=failures.lines(),
+                # ADR 0052: the logic check's feedback (its test, the checker's reason, how to object) goes to the
+                # next model too; the output excerpt alone does not show the test or say how to object.
+                feedback=(
+                    for_next_run(feedback)
+                    if failed_stage is not None and failed_stage.stage == "logic"
+                    else ""
+                ),
             )
             advice = ""
             if action.kind == "advise":
@@ -629,6 +664,7 @@ class TaskRunner:
         plan_excerpt: str,
         *,
         attempt_history: list[str] | None = None,
+        feedback: str = "",
     ) -> Handoff:
         try:
             diff = await self.ws.pending_diff(self.sandbox.container, self.turn.session_id)
@@ -653,6 +689,7 @@ class TaskRunner:
             trigger=trigger,
             from_model=state.model_key if state else "",
             attempt_history=attempt_history,
+            feedback=feedback,
         )
 
     # ------------------------------------------------------------------ failed checks (ADR 0012)
@@ -873,6 +910,17 @@ class TaskRunner:
             return []
         return parse_bullets(result.text)
 
+    async def task_baseline(self, runtime: Any) -> dict[str, tuple[str, str]] | None:
+        """The worktree when the task began (ADR 0051). None when it cannot be read: the done check then compares
+        with the last checkpoint."""
+        try:
+            return dict(await runtime.worktree_state())
+        except RunCancelled:
+            raise
+        except Exception as exc:
+            log.warning("task.baseline_failed", error_type=type(exc).__name__)
+            return None
+
     # ------------------------------------------------------------------ review (E8)
     async def logic_check(
         self,
@@ -881,13 +929,18 @@ class TaskRunner:
         report: VerificationReport,
         state: LogicState,
         review_required: bool,
+        *,
+        dispute: str = "",
     ) -> LogicResult:
-        """ADR 0016. Never fails a task by itself breaking: an error here is recorded and the task goes on."""
+        """ADR 0016. Never fails a task by itself breaking: an error here is recorded and the task goes on.
+        `dispute`: the executor's objection to the cases confirmed earlier (ADR 0052)."""
         try:
             diff = await self.ws.pending_diff(self.sandbox.container, self.turn.session_id)
         except Exception as exc:
             log.warning("logic.diff_failed", error_type=type(exc).__name__)
-            return LogicResult("skipped")
+            return mark_set_aside(
+                LogicResult("skipped"), state
+            )  # ADR 0052: a set-aside case still needs its review
         tests = report.tests or {}
         checks = report_summary(report)
         if tests:
@@ -913,6 +966,9 @@ class TaskRunner:
                 state=state,
                 deep=role == "checker_deep",
                 exclude=tuple(avoided_endpoints(self.deps.client, (model, *same))),
+                earlier=self.turn.earlier_requests,
+                dispute=dispute,
+                objector=model,
             )
         except RunCancelled:
             raise
@@ -925,11 +981,24 @@ class TaskRunner:
                     "logic", "skipped", excerpt=f"The logic check could not run ({type(exc).__name__})."
                 ),
             )
-            return LogicResult("skipped")
+            return mark_set_aside(LogicResult("skipped"), state)
 
     async def review(
-        self, task: Task, active: ActiveRun, required: bool, plan_excerpt: str, *, forced: str = ""
+        self,
+        task: Task,
+        active: ActiveRun,
+        required: bool,
+        plan_excerpt: str,
+        *,
+        forced: str = "",
+        context: str = "",
+        avoid: tuple[str, ...] = (),
     ) -> ReviewResult | None:
+        """`context`: what the logic check knows that the reviewer must weigh (ADR 0052: the tests it set aside
+        after the coding model's objection). Such a review replaces evidence, so it runs on the frontier reviewer,
+        and not on the model family of the run's model or of `avoid` (the models whose objection was upheld) when
+        the role has another family. If it has none, the review still runs and `review_note` says so."""
+        self.review_note = ""
         try:
             diff = await self.ws.pending_diff(self.sandbox.container, self.turn.session_id)
         except Exception as exc:
@@ -953,23 +1022,42 @@ class TaskRunner:
             why = forced  # ADR 0016: the logic check had nothing to go on
         await self.verifier.started(task.id, active.run_id, "review")
         task_text = f"{task.title}\n\n{task.description}\n\n## User request\n{self.turn.text}"
+        if self.turn.earlier_requests:
+            # ADR 0052: a follow-up relies on what the user asked earlier in the session.
+            task_text += "\n\n## Earlier requests in this session\n" + self.turn.earlier_requests
         if task.acceptance:
             task_text += "\n\nAcceptance criteria:\n" + "\n".join(
                 f"- {a.get('value') if isinstance(a, dict) else a}" for a in task.acceptance
             )
+        if context:
+            task_text += "\n\n## Logic check\n" + context
         from app.agent.prompts import system_prompt
 
         # ADR 0013 (F8): required and risky reviews stay on the frontier reviewer; sampled and large-diff reviews
         # (quality control) go to a strong open model.
         risky = bool(REVIEW_RISK_TAGS & set(task.risk_tags or []))
-        reviewer = "reviewer" if required or risky else "reviewer_lite"
+        reviewer = "reviewer" if required or risky or context else "reviewer_lite"
+        exclude: tuple[str, ...] = ()
+        families: set[str] = set()
+        if context:
+            model = active.state.model_key
+            reg = self.deps.client.registry
+            families = {family(m) for m in (model, *avoid) if m}
+            same = [m for m in reg.bindings(reviewer, self.turn.profile) if family(m) in families]
+            exclude = tuple(avoided_endpoints(self.deps.client, (model, *avoid, *same)))
         messages = [
             {"role": "system", "content": system_prompt(reviewer, extra=schema_block(ReviewResult))},
             {"role": "user", "content": review_message(task_text, plan_excerpt, diff)},
         ]
         try:
-            _, parsed = await self.turn.utility_call(
-                reviewer, "reviewer", messages, max_tokens=2000, schema=ReviewResult, task_id=task.id
+            res, parsed = await self.turn.utility_call(
+                reviewer,
+                "reviewer",
+                messages,
+                max_tokens=2000,
+                schema=ReviewResult,
+                task_id=task.id,
+                exclude=exclude,
             )
         except RunCancelled:
             raise
@@ -986,10 +1074,16 @@ class TaskRunner:
             return None
         assert isinstance(parsed, ReviewResult)
         status = "failed" if blocking(parsed) or parsed.verdict == "plan_conflict" else "passed"
+        command = f"review ({why})"
+        used = str(getattr(res, "model_key", "") or "")
+        if families and used and family(used) in families:
+            # The registry falls back to an avoided model when the role has no other: say so, do not hide it.
+            self.review_note = SAME_FAMILY_REVIEW.format(model=used)
+            command += " on the coding model's own model family"
         await self.verifier.record(
             task.id,
             active.run_id,
-            StageResult("review", status, command=f"review ({why})", excerpt=review_excerpt(parsed)),
+            StageResult("review", status, command=command, excerpt=review_excerpt(parsed)),
         )
         return parsed
 

@@ -1,0 +1,44 @@
+# ADR 0052: the checker assumes something the request never says (results are rounded), writes a test for it and
+# confirms it as a violation. The executor leaves the code as it is and objects in finish(dispute=...). The re-run case
+# still fails, so the checker looks at it again with the objection, sets it aside, and a review is asked for instead.
+name: m52_logic_dispute
+roles:
+  intake:
+    - json: { type: bugfix, needs_plan: false, risk_tags: [], est_files: 1, hard: false, summary: "Fix add() in calc.py" }
+  open_executor:
+    - tools: [ { name: read_file, args: { path: "calc.py" } } ]
+    - tools: [ { name: str_replace, args: { path: "calc.py", old_str: "return a - b", new_str: "return a + b" } } ]
+    - tools: [ { name: finish, args: { status: done, summary: "add() adds now." } } ]
+    # step 3 follows the logic check's failing case
+    - say: "The checker's test expects rounding, which the request never asks for. Leaving the code as it is."
+      tools:
+        - name: finish
+          args:
+            status: done
+            summary: "add() adds; the rounding test contradicts the request."
+            dispute: "The request only asks add() to add. Nothing says results are rounded, so add(0.5, 0.25) is 0.75."
+  checker@contract:
+    - json:
+        requirements: [ { id: R1, text: "add(a, b) returns a + b, rounded to a whole number" } ]
+        assumptions: [ "results are rounded to whole numbers" ]
+        testable: true
+  checker@hunt:
+    - json:
+        tests:
+          - requirement: R1
+            idea: "fractions are rounded"
+            path: "tests/test_add_rounding.py"
+            code: |
+              import unittest
+
+              from calc import add
+
+
+              class AddRounds(unittest.TestCase):
+                  def test_round(self):
+                      self.assertEqual(add(0.5, 0.25), 1)
+  checker@confirm:
+    - json: { judgements: [ { test: 1, verdict: violation, reason: "add(0.5, 0.25) returned 0.75, not 1." } ] }
+  # the second look, with the executor's objection
+  checker@objection:
+    - json: { judgements: [ { test: 1, verdict: test_wrong, reason: "The request never asks for rounding." } ] }

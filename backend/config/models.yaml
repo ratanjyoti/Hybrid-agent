@@ -535,7 +535,9 @@ role_bindings:
     # median 29 s against Kimi's 83-173 s (QA 2026-12-13). Kimi stays next, and checks when Ultra wrote the code.
     planner:           [claude-sonnet-5-5, gpt-5.5, claude-opus-5-5]
     planner_deep:      [claude-opus-5-5, gpt-5.5]
-    reviewer:          [claude-sonnet-5-5, claude-opus-5-5]
+    # ADR 0052: GPT-5.5 and Kimi come last, so a review that must leave the coding model's family (a logic-check test
+    # set aside after a Claude executor's objection) has one; other reviews still go to Sonnet first.
+    reviewer:          [claude-sonnet-5-5, claude-opus-5-5, gpt-5.5, kimi-k3.1-pro]
     reviewer_lite:     [gemini-3.5-flash-lite, nemotron-3-ultra, kimi-k3.1-pro, glm-5.3, nemotron-3.5-super-vl, claude-haiku-5-5]
     advisor:           [claude-opus-5-5, claude-sonnet-5-5, gpt-5.5]
     frontier_executor: [claude-sonnet-5-5, gpt-5.5]
@@ -558,6 +560,7 @@ role_bindings:
     intake_analyst:    [deepseek-v4.1-flash, glm-5.3, gemini-3.5-flash-lite, minimax-m3.1-flash, nemotron-3.5-super-vl, claude-haiku-5-5]
   frontier_only:
     open_executor:     [claude-sonnet-5-5, gpt-5.5]
+    reviewer:          [claude-sonnet-5-5, claude-opus-5-5, gpt-5.5]
     planner:           [claude-opus-5-5]
     reviewer_lite:     [claude-sonnet-5-5, claude-haiku-5-5]
     ask:               [claude-sonnet-5-5, claude-haiku-5-5]

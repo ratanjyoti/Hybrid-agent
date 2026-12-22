@@ -186,6 +186,8 @@ def render_handoff(h: Handoff) -> str:
             lines.append("Failing tests: " + ", ".join(lv.failing_tests))
         if lv.excerpt:
             lines.append("Output excerpt:\n" + lv.excerpt)
+        if lv.feedback:
+            lines.append("What the check said:\n" + lv.feedback)
     if h.attempt_history:
         lines.append("Earlier failed checks (oldest first):\n" + "\n".join(h.attempt_history))
     elif h.signatures_seen:

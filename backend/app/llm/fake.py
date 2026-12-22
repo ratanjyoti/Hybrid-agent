@@ -83,6 +83,9 @@ ADVICE_MARK = "## ADVICE from the advisor"  # context.task_message
 HANDOFF_MARK = "## HANDOFF from an earlier attempt"  # context.render_handoff
 # ADR 0016: the logic check's three calls (app.agent.logic_check); a script gives each its own steps, e.g. `checker@hunt`.
 LOGIC_MARKS = {"## LOGIC CONTRACT": "contract", "## LOGIC HUNT": "hunt", "## LOGIC CONFIRM": "confirm"}
+# ADR 0052: a confirm call that carries the executor's objection (app.agent.logic_check.OBJECTION_MARK) tries
+# `checker@objection` first: a single-turn call is always step 0, so the second look needs its own key.
+OBJECTION_MARK = "## THE DEVELOPER'S OBJECTION"
 
 
 def agree_with_first_look(message: str) -> dict[str, Any]:
@@ -133,6 +136,8 @@ def run_variants(role: str, messages: list[dict[str, Any]]) -> list[str]:
         out.append(f"{role}@handoff")
     for mark, kind in LOGIC_MARKS.items():
         if request.startswith(mark):
+            if kind == "confirm" and OBJECTION_MARK in request:
+                out += [f"{role}@objection", f"{ROLE_ALIASES.get(role, role)}@objection"]
             out += [f"{role}@{kind}", f"{ROLE_ALIASES.get(role, role)}@{kind}"]
     return out
 

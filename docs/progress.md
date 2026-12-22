@@ -1886,3 +1886,40 @@ The owner asked for a stronger check that generated code does what the request s
   - `next_after` steps minute by minute (about 3 s for `0 0 30 2 *`); correct but slow.
 - **Ideas:** run the checks so that a package the agent installed by hand cannot make them pass (or add the project
   root to the test path); stronger planner, checker and reviewer models; the agent's own tests were thin (8 tests).
+
+### 2026-12-22: Follow-ups that the app could not finish (owner request; ADR 0051, ADR 0052)
+- **Owner asks:** "send the app follow up so that it fully able to solve the user query correctly". The bug report
+  from the cron tester run (above) went to the same session as a follow-up message.
+- **Follow-up 1** (Gemini 3.5 Flash-Lite) was marked **passed** after 8 steps and changed no file. The model ran the
+  old tests, which passed, and then only read files while it planned. The done check (ADR 0031) took the passing
+  tests as "done". Fix: **ADR 0051**. A passing test run counts as done only when the worktree differs from where the
+  task began, not counting files a test run leaves behind (caches, coverage reports).
+- **Follow-up 2** (Gemini, then Claude Haiku 5.5, then Claude Sonnet 5.5) wrote correct code: all 676 independent
+  tests passed, and so did its own 16 tests in a clean copy. Yet the task **failed**. The logic checker saw only the
+  bug report, not the first spec. It assumed day of week is 1-7, wrote a test that expects `MON,*/2` to give
+  {1, 3, 5, 7} (the spec says 0 and 7 both mean Sunday), confirmed the test, and re-ran it on every attempt. Sonnet
+  said the test was wrong; nothing read that. Fix: **ADR 0052**:
+  - the checker (contract, hunt, confirm) and the review now get the user's earlier requests in the session;
+  - `finish(dispute=...)` lets the coding model object to a logic-check test. The checker looks again once per case
+    and run. It remembers why it kept a case, and then only `test_wrong` sets that case aside;
+  - a case set aside forces a review, for the rest of the task, from another model family when one is set up;
+  - an escalation handoff carries the checker's feedback, with the hint on how to object;
+  - a test that rests only on an assumption is `unclear`, not a violation.
+- **Reviewed** by two rounds of independent reviewers with adversarial verifiers (6 + 4 agents). Fixed from round 1:
+  - the done check took an earlier failed task's leftovers as this task's change (now a per-task baseline);
+  - the artifact filter missed `coverage.json`/lcov/tox and treated any `coverage/` source folder as an artifact;
+  - the forced review could run on the objector's own family (hybrid `reviewer` was Claude only; GPT-5.5 and Kimi
+    are now its last fallbacks, and a same-family review is named in the summary);
+  - a later "skipped" logic check lost the forced review;
+  - the handoff cut off the end of the feedback;
+  - hearing was per run, not per case;
+  - a rejected objection got a fresh look with no memory.
+  Fixed from round 2: the next run was told "already heard in this run", and a case the answer did not judge was
+  stored as kept. Rejected as by design: `unclear` does not set aside a case kept before.
+- **Tests:** new `tests/unit/test_logic_followups.py`, a new scripted scenario
+  `test_an_objection_to_a_wrong_test_is_heard` (`m52_logic_dispute.yaml`), and new done-check tests in
+  `test_executor_loop.py`. Unit suite 730 passed, 1 skipped. Integration: logic scenarios, session_flow, m7, agent,
+  intake and cost ladder, 44 passed. ruff, format and mypy clean.
+- **Note for the owner:** the saved Models-page routing lists open models first for `reviewer`, so the review after
+  a Claude objection goes to Gemini 3.5 Flash-Lite, a weak reviewer. A stronger open reviewer first in that list (or
+  Sonnet) would make this safeguard stronger.
