@@ -344,6 +344,32 @@ async def test_done_check_off(tmp_path: Path) -> None:
     assert state.steps >= 10 and not any("call finish now" in str(m["content"]) for m in state.messages)
 
 
+async def test_passing_tests_before_any_change_do_not_end_the_run(tmp_path: Path) -> None:
+    """Live 2026-12-22 (ADR 0051): on a follow-up bug report the executor ran the old tests first. They passed, as
+    they did not cover the bugs. It then read and planned, and six steps later the done check ended the run with no
+    file changed: the old tests passed again and the task passed with every bug still there. Now only passing tests
+    after a change count, and the note to start writing comes at step 8 as for any run that only reads."""
+    fake = write_script(tmp_path, "early", PASS + reads(10) + EDIT + PASS + reads(10, 10))
+    state, deps, *_ = make(fake, "early")
+    out = await executor_loop(state, deps)
+    assert out.kind == OutcomeKind.FINISHED and state.steps == 19 and state.green_step == 13
+    assert "the tests passed and no file changed since for 6 steps" in (out.reason or "")
+    assert write_notes(state) == [{"role": "user", "content": WRITE_NOTE.format(steps=8)}]
+    assert [m for m in state.messages if "call finish now" in str(m["content"])] == [
+        {"role": "user", "content": DONE_NOTE.format(step=13)}
+    ]
+
+    # The budget and the loop detector stop such a run as before (E5, E4): nothing was changed to check.
+    budget = Budget(max_steps=3, max_attempts=1, max_usd=Decimal("5"))
+    fake = write_script(tmp_path, "early_spent", PASS + reads(5))
+    state, deps, *_ = make(fake, "early_spent", budget=budget)
+    assert (await executor_loop(state, deps)).kind == OutcomeKind.BUDGET and state.green_marker is None
+    same = "    - tools: [{name: search, args: {pattern: same}}]\n" * 3
+    fake = write_script(tmp_path, "early_loop", PASS + same + reads(3))
+    state, deps, *_ = make(fake, "early_loop")
+    assert (await executor_loop(state, deps)).kind == OutcomeKind.LOOP
+
+
 # ---------------------------------------------------------------------- ADR 0034: the note to start writing
 FINISH = "    - tools: [{name: finish, args: {status: done, summary: Done.}}]\n"
 
