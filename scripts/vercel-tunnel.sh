@@ -44,12 +44,11 @@ cmd_refresh() {
   local old addr="" code="" url prod
   vercel whoami >/dev/null 2>&1 || die "the Vercel CLI is not signed in: run vercel login"
   old=$(tunnel_address)
-  if docker inspect "$TUNNEL" >/dev/null 2>&1; then
-    docker restart "$TUNNEL" >/dev/null
-  else
-    docker run -d --name "$TUNNEL" --network "$NETWORK" --restart unless-stopped \
-      cloudflare/cloudflared:latest tunnel --no-autoupdate --url http://api:8000 >/dev/null
-  fi
+  # A new container each time, so a changed command line applies. HTTP/2 over TCP: on this network the default QUIC
+  # (UDP) connection dropped every few minutes ("datagram manager error", 2026-12-22).
+  docker rm -f "$TUNNEL" >/dev/null 2>&1 || true
+  docker run -d --name "$TUNNEL" --network "$NETWORK" --restart unless-stopped \
+    cloudflare/cloudflared:latest tunnel --no-autoupdate --protocol http2 --url http://api:8000 >/dev/null
 
   echo "Waiting for a new tunnel address..."
   for _ in $(seq 60); do
