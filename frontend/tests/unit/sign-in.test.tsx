@@ -9,6 +9,7 @@ const { replace, login, signUp } = vi.hoisted(() => ({ replace: vi.fn(), login: 
 let next: string | null = null;
 let open: boolean | undefined = true;
 let freeGemini = false;
+let claude = false;
 let keptDays = 0;
 
 vi.mock("next/link", () => ({
@@ -32,7 +33,13 @@ vi.mock("@/lib/api/hooks", () => ({
     data:
       open === undefined
         ? undefined
-        : { signup_enabled: open, worker_online: true, gemini_free_tier: freeGemini, files_kept_days: keptDays },
+        : {
+            signup_enabled: open,
+            worker_online: true,
+            gemini_free_tier: freeGemini,
+            claude_models: claude,
+            files_kept_days: keptDays,
+          },
   }),
 }));
 
@@ -49,6 +56,7 @@ describe("Sign up (ADR 0047)", () => {
     next = null;
     open = true;
     freeGemini = false;
+    claude = false;
     keptDays = 0;
     for (const fn of [replace, login, signUp]) fn.mockReset();
   });
@@ -112,6 +120,15 @@ describe("Sign up (ADR 0047)", () => {
     cleanup();
     render(<SignIn />);
     expect(screen.queryByRole("checkbox")).toBeNull();
+  });
+
+  it("names Anthropic too when some steps go to Claude (ADR 0054)", () => {
+    freeGemini = true;
+    const { rerender } = render(<SignIn signUp />);
+    expect(screen.queryByText(/Anthropic/)).toBeNull();
+    claude = true;
+    rerender(<SignIn signUp />);
+    expect(screen.getByText(/Some steps, such as plans and reviews, go to Anthropic's Claude API/)).toBeInTheDocument();
   });
 
   it("says so when new accounts are not open", () => {

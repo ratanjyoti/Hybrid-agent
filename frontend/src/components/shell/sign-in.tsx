@@ -41,6 +41,7 @@ export function SignIn({ signUp = false }: { signUp?: boolean }) {
   const closed = signUp && status.isSuccess && !canSignUp;
   // Google's terms for its free Gemini service: people must know how it uses their data, and where it is not offered.
   const freeGemini = signUp && (status.data?.gemini_free_tier ?? false);
+  const claude = status.data?.claude_models ?? false; // some steps go to Anthropic (ADR 0054)
   const keptDays = status.data?.files_kept_days ?? 0;
 
   // Already signed in (another tab, or AUTH_MODE=none): go where the link pointed instead of asking again.
@@ -115,6 +116,7 @@ export function SignIn({ signUp = false }: { signUp?: boolean }) {
                 <p id="gemini-note">
                   The agent runs on Google&apos;s free Gemini service. Google may use your messages and code to improve
                   its products, and people may read them. Do not send anything private or confidential.
+                  {claude && " Some steps, such as plans and reviews, go to Anthropic's Claude API instead."}
                 </p>
                 <div className="flex items-start gap-2">
                   <Checkbox

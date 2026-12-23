@@ -2373,6 +2373,8 @@ export interface components {
             worker_online: boolean;
             /** Gemini Free Tier */
             gemini_free_tier: boolean;
+            /** Claude Models */
+            claude_models: boolean;
             /** Files Kept Days */
             files_kept_days: number;
         };
