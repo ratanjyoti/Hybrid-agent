@@ -1934,6 +1934,69 @@ The owner asked for a stronger check that generated code does what the request s
   a Claude objection goes to Gemini 3.5 Flash-Lite, a weak reviewer. A stronger open reviewer first in that list (or
   Sonnet) would make this safeguard stronger.
 
+### 2026-12-23: Vercel tunnel; Render site tested; Claude on the public site (owner request; ADR 0054)
+- **Vercel link down.** The local app answered 200. The Cloudflare quick tunnel dropped every few minutes over QUIC, so
+  `scripts/vercel-tunnel.sh refresh` now starts `cloudflared` with `--protocol http2` and recreates its container
+  (`cde339b`). The tunnel then stayed up, but Cloudflare's DNS answered NXDOMAIN for every new `trycloudflare.com`
+  name, so Vercel still got 502. That is on Cloudflare's side; a named tunnel (own domain) would avoid it.
+- **Render site tested** (https://hybrid-agent-th4f.onrender.com, commit `6b09848`): 37 s to wake; every page loads;
+  admin sign-in; a build request ("leap year") planned 2 tasks, both passed in 3 minutes, `leap.py` correct; files,
+  changes, terminal (`pytest` 3 passed, `pip install` works) and Ask mode work; USD 0.00 (20 Gemini calls). Test
+  project deleted. Findings: no Claude (by design, ADR 0048); 7 commits behind; Render's firewall answers 403 "Blocked"
+  to some terminal commands (`python -c "..."` with `2>&1`) before the app sees them.
+- **Pushed** `render-deploy` (owner approved): `c3e476f..cde339b`. The owner presses Manual Deploy on Render.
+- **Claude on the public site** (owner approved, with hard spending limits): **ADR 0054**.
+  - New endpoint client `anthropic` (`app/llm/claude.py`): the official `anthropic` SDK 2.25.0 (new dependency, with
+    `docstring-parser`), streamed, prompt caching kept. History converted from the OpenAI format and back; thinking
+    blocks round-trip; refusals, cut-off tool calls and server-side fallbacks handled; errors mapped to `DirectError`.
+    The SDK (about +70 MB) is loaded in a thread at worker start only when a Claude endpoint has its key.
+  - `models.free.yaml`: Sonnet 5.5 first for the frontier roles, Haiku 5.5 for the cheap executor, Gemini after them in
+    every list (so nothing changes without `ANTHROPIC_API_KEY`); "Open only" lists only free models.
+  - **Budgets, two layers:**
+    - `check_budgets` (before a run and between steps): a used-up budget no longer stops a call that is free. A
+      run's step is checked by its own model, anything else by the session's policy. The message tells the visitor
+      to choose "Open only".
+    - `DbSpendGuard` (`app/llm/budget.py`, set at worker start and in the evals CLI): the model client asks it before
+      every paid attempt, retries included. It refuses with `budget_reached` when the run's task, session, user or
+      month budget is used up. A paid Claude call that breaks off after billing started (Stop, timeout, lost
+      connection) is written to `llm_calls` with status `aborted`, priced at the model that answered. If the session
+      was deleted meanwhile, the row keeps the owner and project, without run and session links.
+  - **Also:** the order of interleaved thinking, text and tool blocks is kept for replay (`block_order`, stripped
+    before any other provider). A refused reply ends a streamed half answer with a short note. A `max_tokens` cut
+    breaks only the last block. A spend-limit 429 (`enforced_spend_limit_reached`) counts as quota, not rate limit.
+    `/api/v1/status` has `claude_models`; when it is true the sign-up notice names Anthropic too (screenshots
+    `docs/screenshots/sign-up-claude-{1440,390}-{light,dark}.png`).
+  - `render.yaml`: `ANTHROPIC_API_KEY` (set by hand), `USER_MONTHLY_BUDGET_USD=0.50`, `MONTHLY_BUDGET_USD=10`.
+    `docs/deploy.md` section 5. The two budget values are also at the end of the local `.env.render-site`
+    (gitignored), because the Render service was made by hand and does not read `render.yaml`.
+  - **Live check** (about USD 0.015, local key): Haiku and Sonnet made a tool call and answered after its result; the
+    second call read 3,323 cached tokens; Sonnet took its own signed thinking block back; effort and fallback settings
+    accepted.
+  - **Two adversarial reviews** (workflows of 8 and 4 agents):
+    - Round 1: 13 confirmed findings, all fixed. Among them: one-shot and compaction calls could pass a used-up
+      budget; broken-off spend was not recorded; fallback replies were priced at the wrong model; the spend limit
+      was read as a rate limit; block order was lost; a refused reply left a half answer; the SDK was imported on
+      the event loop; a stream without its end looked whole.
+    - Round 2 (on the fixes): 10 confirmed, 9 fixed. The payer was lost when a session was deleted; the guard was
+      asked once per model instead of per attempt; broken-off calls were priced at the requested model; a compaction
+      budget stop sent no error event; the evals CLI had no guard; the cut-off rule broke a whole call; a half answer
+      stayed on screen; docs said spend limits are per key (they are per Console workspace). Kept on purpose: after
+      a server-side fallback all attempts are priced at the answering model, which can only overstate the cost.
+  - **Tests:** new `tests/unit/test_claude_client.py`, plus registry, executor-loop and visitor-budget tests. Unit 769
+    passed, 1 skipped (with `/sandbox` and `/deploy` mounted). Integration (visitors, LLM layer, agent and M7
+    scenarios, app settings, spend outlives sessions): 54 passed. Two M7 scenarios failed once in the long combined
+    run and passed alone and in a full run of their file (timing). Frontend: vitest 150 passed, ESLint and tsc clean.
+    ruff, format, mypy (113 files) clean. Images rebuilt; local api and worker restarted; healthz 200.
+  - Pushed to `render-deploy` with this entry (owner approved).
+- **Still open:** an "Auto" session does not move to free models by itself when a paid budget is used up (needs the
+  orchestrator and session turn to choose with the budget in mind). The sandbox template on Vercel can be rebuilt for
+  ADR 0050's `has_py_tests` (optional; command in `docs/deploy.md`).
+- **Owner to do on Render:**
+  - In the Anthropic Console, make a workspace for the site alone, set its monthly spend limit, and create the key in
+    it. Spend limits are per workspace, not per key.
+  - On Render set `ANTHROPIC_API_KEY`, `USER_MONTHLY_BUDGET_USD=0.50` and `MONTHLY_BUDGET_USD=10`, then Manual
+    Deploy.
+
 ### 2026-12-23: The agent asks when a request is unclear (owner request; ADR 0053)
 - **Owner ask:** "enable human clarification" instead of guessing what a vague request ("make the app faster") means.
 - **Before:**
