@@ -50,10 +50,9 @@ class Reply:
 
 
 @lru_cache(maxsize=1)
-def _tls() -> ssl.SSLContext:
-    return (
-        httpx.create_ssl_context()
-    )  # reading the certificates takes a third of a second on the small server
+def tls_context() -> ssl.SSLContext:
+    """Read once: reading the certificates takes a third of a second on the small server."""
+    return httpx.create_ssl_context()
 
 
 def _number(value: Any) -> float | None:
@@ -99,7 +98,7 @@ def outgoing(messages: list[dict[str, Any]], google: bool) -> list[dict[str, Any
     """The history as the host takes it: no other provider's thinking, and for Google a signature on each reply."""
     out = []
     for m in messages:
-        msg = {k: v for k, v in m.items() if k not in {"thinking_blocks", "reasoning_content"}}
+        msg = {k: v for k, v in m.items() if k not in {"thinking_blocks", "reasoning_content", "block_order"}}
         calls = msg.get("tool_calls")
         if google and calls and not calls[0].get("extra_content"):
             msg["tool_calls"] = [{**calls[0], "extra_content": NO_SIGNATURE}, *calls[1:]]
@@ -159,7 +158,7 @@ async def chat(
     timeout = httpx.Timeout(CONNECT_TIMEOUT_S, read=idle_s)
     try:
         async with (
-            httpx.AsyncClient(verify=_tls(), timeout=timeout, transport=transport) as http,
+            httpx.AsyncClient(verify=tls_context(), timeout=timeout, transport=transport) as http,
             http.stream(
                 "POST",
                 f"{base.rstrip('/')}/chat/completions",

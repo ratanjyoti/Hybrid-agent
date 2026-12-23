@@ -23,6 +23,15 @@ services:
         sync: false
       - key: GEMINI_API_KEY
         sync: false
+      # Optional (ADR 0054): Claude takes plans, reviews and risky tasks while this is set, and every such call costs you
+      # money. Make it in a Console workspace of its own, with that workspace's spend limit. Empty: a free site.
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      # What Claude may cost: a visitor a month, and the whole site a month. "Open only" sessions stay free and go on.
+      - key: USER_MONTHLY_BUDGET_USD
+        value: "0.50"
+      - key: MONTHLY_BUDGET_USD
+        value: "10"
       - key: ADMIN_EMAIL
         sync: false
       - key: ADMIN_PASSWORD

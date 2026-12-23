@@ -18,8 +18,20 @@
 # - Terms (https://ai.google.dev/gemini-api/terms): Google may use free-tier input and output to improve its products,
 #   and people may read them; the free tier may not serve users in the EEA, Switzerland or the UK, or under 18.
 #   GEMINI_FREE_TIER=true makes the sign-up page say so and refuse those countries.
+#
+# Claude (ADR 0054, 2026-12-23): Sonnet 5.5 and Haiku 5.5 over Anthropic's own API (`client: anthropic`, the official
+# SDK, because LiteLLM does not fit and the OpenAI-compatible interface caches no prompts). They are used only while
+# ANTHROPIC_API_KEY is set; without it every role goes on to the Gemini models after them. Model IDs and prices from
+# Anthropic's model table (cached 2026-11-03) and models.yaml (2026-12-08). Every Claude call costs the owner money, and
+# the budgets hold it: USER_MONTHLY_BUDGET_USD a visitor, MONTHLY_BUDGET_USD the whole site. A session on "Open only"
+# reaches only the free models and goes on when a budget is used up.
+# - Sonnet: effort medium (Anthropic's advice for agentic coding; the default is high), and server-side fallback to
+#   Sonnet 5 for "cyber" and "frontier_llm" refusals (beta). Its effective context is kept to 120k, like Gemini's, so
+#   one step never resends more than about $0.25 of prompt.
+# - The hybrid profile gives Sonnet the frontier roles (plans, reviews, risky tasks, advice, rescue) and Haiku the
+#   cheap executor; the open roles stay on free Gemini. Frontier only adds Claude to those too; Open only is free.
 version: 1
-verified_at: "2026-12-21"
+verified_at: "2026-12-23"
 models:
   gemini-4-hydrogen:
     display_name: Gemini Hydrogen
@@ -153,6 +165,67 @@ models:
         data_training: true
         prompt_includes_cache: true
 
+  claude-sonnet-5-5:
+    display_name: Claude Sonnet 5.5
+    tier: frontier
+    context: 1000000
+    effective_context: 120000
+    max_output: 32000
+    supports: { tools: true, parallel_tools: true, vision: true, prompt_cache: explicit }
+    quirks: { no_sampling_params: true, no_forced_tool_choice: true, keep_thinking_blocks: true }
+    endpoints:
+      - id: anthropic-sonnet-5-5
+        litellm_model: anthropic/claude-sonnet-5-5
+        client: anthropic
+        key_env: ANTHROPIC_API_KEY
+        price: { input: 2.0, cache_read: 0.10, cache_write: 2.50, output: 10.0 }
+        rpm: 50
+        terms: commercial
+        data_training: false
+        params:
+          output_config: { effort: medium }
+          fallbacks: default
+          betas: [server-side-fallback-2026-07-01]
+
+  claude-haiku-5-5:
+    display_name: Claude Haiku 5.5
+    tier: small
+    context: 1000000
+    effective_context: 100000      # prices are five times higher above a 100k-token prompt
+    max_output: 16000
+    supports: { tools: true, parallel_tools: true, vision: true, prompt_cache: explicit }
+    quirks: { no_sampling_params: true, keep_thinking_blocks: true }
+    endpoints:
+      - id: anthropic-haiku-5-5
+        litellm_model: anthropic/claude-haiku-5-5
+        client: anthropic
+        key_env: ANTHROPIC_API_KEY
+        price: { input: 0.10, cache_read: 0.01, cache_write: 0.125, output: 0.50 }
+        long_context_price: { above_tokens: 100000, input: 0.50, cache_read: 0.05, cache_write: 0.625, output: 2.50 }
+        rpm: 50
+        terms: commercial
+        data_training: false
+
+  # In no role: the price of a call that Sonnet 5 answers after Sonnet 5.5's server-side fallback (Anthropic bills the
+  # model that answered; Sonnet 5 reads its cache at twice the price).
+  claude-sonnet-5:
+    display_name: Claude Sonnet 5 (fallback)
+    tier: frontier
+    context: 1000000
+    effective_context: 120000
+    max_output: 32000
+    supports: { tools: true, parallel_tools: true, vision: true, prompt_cache: explicit }
+    quirks: { no_sampling_params: true, keep_thinking_blocks: true }
+    endpoints:
+      - id: anthropic-sonnet-5
+        litellm_model: anthropic/claude-sonnet-5
+        client: anthropic
+        key_env: ANTHROPIC_API_KEY
+        price: { input: 2.0, cache_read: 0.20, cache_write: 2.50, output: 10.0 }
+        rpm: 50
+        terms: commercial
+        data_training: false
+
   # Demo mode and tests (LLM_MODE=fake): scripted, no network, nothing is paid. Plausible fake prices (copied from
   # Opus 5.5, DeepSeek V4.1 Flash on DeepInfra and GLM-5.3 Flash) so the cost and usage views have data (plan 14).
   fake-frontier:
@@ -212,28 +285,42 @@ role_limits:
   # ADR 0029: reads ~6k tokens of code and answers with a short JSON; a little reasoning helps it read the code.
   intake_analyst:    { max_output_tokens: 4000, reasoning_effort: low }
 
-# Every policy (Auto, open models only, frontier only) uses the same free models: the other profiles inherit hybrid.
+# Claude first where a role is bound to it, then the free models, which take the call while ANTHROPIC_API_KEY is not set.
+# Open only lists every role that hybrid gives to Claude, so it reaches the free models only (ADR 0054).
 role_bindings:
   hybrid:
     intake:            [gemini-3.1-flash-lite, gemini-3.5-flash-lite, gemini-3.6-flash]
-    planner:           [gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-4-hydrogen, gemini-helium, gemini-3.8-flash, gemini-3.6-flash]
-    planner_deep:      [gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-4-hydrogen, gemini-helium, gemini-3.8-flash, gemini-3.6-flash]
-    reviewer:          [gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-3.8-flash, gemini-3.6-flash, gemini-4-hydrogen]
+    planner:           [claude-sonnet-5-5, gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-4-hydrogen, gemini-helium, gemini-3.8-flash, gemini-3.6-flash]
+    planner_deep:      [claude-sonnet-5-5, gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-4-hydrogen, gemini-helium, gemini-3.8-flash, gemini-3.6-flash]
+    reviewer:          [claude-sonnet-5-5, gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-3.8-flash, gemini-3.6-flash, gemini-4-hydrogen]
     reviewer_lite:     [gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-3.8-flash, gemini-3.6-flash, gemini-4-hydrogen]
-    advisor:           [gemini-4-hydrogen, gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-helium, gemini-3.8-flash, gemini-3.6-flash]
-    frontier_executor: [gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-4-hydrogen, gemini-helium, gemini-3.8-flash, gemini-3.6-flash]
-    devops_executor:   [gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-4-hydrogen, gemini-helium, gemini-3.8-flash, gemini-3.6-flash]
+    advisor:           [claude-sonnet-5-5, gemini-4-hydrogen, gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-helium, gemini-3.8-flash, gemini-3.6-flash]
+    frontier_executor: [claude-sonnet-5-5, gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-4-hydrogen, gemini-helium, gemini-3.8-flash, gemini-3.6-flash]
+    devops_executor:   [claude-sonnet-5-5, gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-4-hydrogen, gemini-helium, gemini-3.8-flash, gemini-3.6-flash]
     open_executor:     [gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-4-hydrogen, gemini-helium, gemini-3.8-flash, gemini-3.6-flash]
     small:             [gemini-3.1-flash-lite, gemini-3.5-flash-lite, gemini-3.6-flash]
     ask:               [gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-4-hydrogen, gemini-helium, gemini-3.8-flash, gemini-3.6-flash]
-    rescue:            [gemini-4-hydrogen, gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-helium, gemini-3.8-flash, gemini-3.6-flash]
+    rescue:            [claude-sonnet-5-5, gemini-4-hydrogen, gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-helium, gemini-3.8-flash, gemini-3.6-flash]
     judge:             [gemini-3.1-flash-lite, gemini-3.5-flash-lite, gemini-3.6-flash]
     checker:           [gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-4-hydrogen, gemini-helium, gemini-3.8-flash, gemini-3.6-flash]
+    checker_deep:      [claude-sonnet-5-5, gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-3.8-flash, gemini-3.6-flash, gemini-4-hydrogen]
+    cheap_executor:    [claude-haiku-5-5, gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-4-hydrogen, gemini-helium, gemini-3.8-flash, gemini-3.6-flash]
+    intake_analyst:    [gemini-3.1-flash-lite, gemini-3.5-flash-lite, gemini-3.6-flash]
+  frontier_only:
+    open_executor:     [claude-sonnet-5-5, gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-4-hydrogen, gemini-helium, gemini-3.8-flash, gemini-3.6-flash]
+    reviewer_lite:     [claude-sonnet-5-5, claude-haiku-5-5, gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-3.8-flash, gemini-3.6-flash, gemini-4-hydrogen]
+    ask:               [claude-sonnet-5-5, claude-haiku-5-5, gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-4-hydrogen, gemini-helium, gemini-3.8-flash, gemini-3.6-flash]
+    checker:           [claude-sonnet-5-5, claude-haiku-5-5, gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-4-hydrogen, gemini-helium, gemini-3.8-flash, gemini-3.6-flash]
+  open_only:
+    planner:           [gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-4-hydrogen, gemini-helium, gemini-3.8-flash, gemini-3.6-flash]
+    planner_deep:      [gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-4-hydrogen, gemini-helium, gemini-3.8-flash, gemini-3.6-flash]
+    reviewer:          [gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-3.8-flash, gemini-3.6-flash, gemini-4-hydrogen]
+    advisor:           [gemini-4-hydrogen, gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-helium, gemini-3.8-flash, gemini-3.6-flash]
+    frontier_executor: [gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-4-hydrogen, gemini-helium, gemini-3.8-flash, gemini-3.6-flash]
+    devops_executor:   [gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-4-hydrogen, gemini-helium, gemini-3.8-flash, gemini-3.6-flash]
+    rescue:            [gemini-4-hydrogen, gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-helium, gemini-3.8-flash, gemini-3.6-flash]
     checker_deep:      [gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-3.8-flash, gemini-3.6-flash, gemini-4-hydrogen]
     cheap_executor:    [gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-4-hydrogen, gemini-helium, gemini-3.8-flash, gemini-3.6-flash]
-    intake_analyst:    [gemini-3.1-flash-lite, gemini-3.5-flash-lite, gemini-3.6-flash]
-  frontier_only: {}
-  open_only: {}
   # LLM_MODE=fake replaces every profile with this one.
   fake:
     intake:            [fake-small]

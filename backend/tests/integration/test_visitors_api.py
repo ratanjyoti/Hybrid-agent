@@ -11,7 +11,7 @@ from typing import Any
 
 import httpx
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import presence
@@ -20,7 +20,7 @@ from app.core.security import create_upload_token
 from app.core.settings import get_settings
 from app.db.models import Job, LlmCall, Project, Run, User
 from app.db.models import Session as SessionRow
-from app.llm.budget import BudgetReached, budget_statuses, check_budgets
+from app.llm.budget import BudgetReached, budget_statuses, check_budgets, user_month
 
 pytestmark = pytest.mark.integration
 
@@ -135,6 +135,7 @@ async def test_sign_up_is_off_by_default(client: httpx.AsyncClient) -> None:
         "signup_enabled": False,
         "worker_online": False,
         "gemini_free_tier": False,
+        "claude_models": False,
         "files_kept_days": 0,
     }
     assert (await client.get("/api/v1/status")).json() == status
@@ -367,6 +368,104 @@ async def test_a_visitors_monthly_limit_survives_deleting_the_project(
     assert "user" not in {b.name for b in await budget_statuses(db, session_id=admins)}
 
 
+async def test_open_only_goes_on_when_a_paid_limit_is_used_up(
+    ann: httpx.AsyncClient, db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ADR 0054: on the public site with Claude, "Open only" reaches the free models only, so a used-up limit does not
+    stop it, and the message for the other policies says so."""
+    free = Path(__file__).resolve().parents[2] / "config" / "models.free.yaml"
+    for k, v in {
+        "LLM_MODE": "live",
+        "MODELS_CONFIG": str(free),
+        "GEMINI_API_KEY": "g",
+        "ANTHROPIC_API_KEY": "a",
+    }.items():
+        monkeypatch.setenv(k, v)
+    get_settings.cache_clear()
+    pid = await _project(db, "ann@example.com")
+    sid = await _session(db, pid)
+    await _spend(db, "ann@example.com", pid, sid, "0.60")
+    with pytest.raises(
+        BudgetReached,
+        match=r"It starts again next month\. To go on with the free models now, choose Open only\.",
+    ):
+        await check_budgets(db, session_id=sid)
+    await db.execute(update(SessionRow).where(SessionRow.id == sid).values(policy="open_only"))
+    await db.commit()
+    await check_budgets(db, session_id=sid)  # only free models: nothing to stop
+    # A run's step is checked by its own model: a paid run started before the switch stays stopped, a free one goes on.
+    with pytest.raises(BudgetReached):
+        await check_budgets(db, session_id=sid, model_key="claude-sonnet-5-5")
+    await check_budgets(db, session_id=sid, model_key="gemini-3.5-flash-lite")
+    await db.execute(update(SessionRow).where(SessionRow.id == sid).values(policy="frontier_only"))
+    await db.commit()
+    with pytest.raises(BudgetReached):
+        await check_budgets(db, session_id=sid)
+
+
+async def test_the_spend_guard_refuses_paid_calls_and_charges_broken_ones(
+    ann: httpx.AsyncClient, db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ADR 0054: the model client's last check before a paid call reads the budgets of the call's run, whatever the
+    session's policy says, and a paid call that broke off counts against them."""
+    from app.llm.budget import DbSpendGuard
+    from app.llm.client import LlmError, LlmRequest
+    from app.llm.pricing import Costs
+    from app.llm.usage import TokenUsage
+    from app.registry.registry import Registry, Selection
+    from app.registry.schema import load_registry_file
+
+    free = load_registry_file(Path(__file__).resolve().parents[2] / "config" / "models.free.yaml")
+    registry = Registry(file=free, settings=get_settings(), env={"ANTHROPIC_API_KEY": "a"})
+    key, model, ep = registry.endpoint("anthropic-sonnet-5-5")
+    sonnet = Selection("frontier_executor", "hybrid", key, model, ep)
+    pid = await _project(db, "ann@example.com")
+    sid = await _session(db, pid)
+    run = Run(
+        session_id=sid,
+        role="frontier_executor",
+        tier="frontier",
+        model_id=key,
+        endpoint_id=ep.id,
+        kind="executor",
+    )
+    db.add(run)
+    await db.commit()
+    await db.execute(update(SessionRow).where(SessionRow.id == sid).values(policy="open_only"))
+    await db.commit()
+    guard = DbSpendGuard()
+    req = LlmRequest(role="frontier_executor", messages=[], run_key=f"{run.id}:compaction")
+    await guard.before_paid_call(req, sonnet)  # nothing spent yet
+
+    usage = TokenUsage(input_uncached=1000, cache_write=100000)
+    costs = Costs(Decimal("0.252"), Decimal("0.252"), Decimal("0.252"))
+    await guard.lost_spend(req, sonnet, usage, costs)
+    await guard.lost_spend(req, sonnet, usage, costs)  # $0.504: the visitor's $0.50 is used up
+    row = (await db.execute(select(LlmCall).where(LlmCall.run_id == run.id))).scalars().first()
+    assert row is not None and row.status == "aborted" and row.session_id == sid and row.user_id is not None
+    owner = row.user_id
+    user = next(s for s in await budget_statuses(db, session_id=sid) if s.name == "user")
+    assert user.reached and user.spent_usd == Decimal("0.504")
+
+    # The session's policy says "Open only", but this call goes to Sonnet: refused.
+    with pytest.raises(LlmError) as info:
+        await guard.before_paid_call(req, sonnet)
+    assert info.value.code == "budget_reached" and "monthly limit" in info.value.message
+
+    # A call that broke off because its session was being deleted: the run is gone, the owner still pays.
+    await db.execute(delete(SessionRow).where(SessionRow.id == sid))
+    await db.commit()
+    await guard.lost_spend(req, sonnet, usage, costs)
+    # populate_existing: the row read above is still in this session's map with its old links.
+    found = select(LlmCall).where(LlmCall.user_id == owner).execution_options(populate_existing=True)
+    rows = (await db.execute(found)).scalars().all()
+    assert len(rows) == 3 and {(r.status, r.run_id, r.session_id, r.project_id) for r in rows} == {
+        ("aborted", None, None, pid)
+    }
+    user = await user_month(db, owner, get_settings())
+    assert user.spent_usd == Decimal("0.756")
+
+
 async def test_a_call_is_charged_to_the_projects_owner(ann: httpx.AsyncClient, db: AsyncSession) -> None:
     from app.llm.client import LlmResult
     from app.llm.records import record_call
@@ -407,7 +506,13 @@ async def test_the_worker_fetches_uploads_with_its_token(ann: httpx.AsyncClient)
 
 async def test_status_shows_whether_the_worker_is_there(ann: httpx.AsyncClient) -> None:
     ann.cookies.clear()
-    status = {"signup_enabled": True, "worker_online": False, "gemini_free_tier": False, "files_kept_days": 0}
+    status = {
+        "signup_enabled": True,
+        "worker_online": False,
+        "gemini_free_tier": False,
+        "claude_models": False,
+        "files_kept_days": 0,
+    }
     assert (await ann.get("/api/v1/status")).json() == status
     await presence.beat(get_redis())
     assert (await ann.get("/api/v1/status")).json()["worker_online"] is True

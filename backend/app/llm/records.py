@@ -9,6 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import LlmCall, Project
 from app.llm.client import LlmResult
+from app.llm.pricing import Costs
+from app.llm.usage import TokenUsage
 
 
 async def record_call(
@@ -70,6 +72,48 @@ async def record_failure(
         cost_usd=Decimal(0),
         status="error",
         error_type=error_type[:64],
+    )
+    db.add(row)
+    if commit:
+        await db.commit()
+    return row
+
+
+async def record_aborted(
+    db: AsyncSession,
+    *,
+    run_id: str | None,
+    user_id: str | None,
+    role: str,
+    tier: str,
+    model_id: str,
+    endpoint_id: str,
+    usage: TokenUsage,
+    costs: Costs,
+    session_id: str | None = None,
+    project_id: str | None = None,
+    commit: bool = True,
+) -> LlmCall:
+    """A paid call that broke off after the host had started on it (stopped, timed out, cut): what it had counted so
+    far, so that the budgets see it (ADR 0054). `user_id` is given, not looked up: the session may be gone by now."""
+    row = LlmCall(
+        run_id=run_id,
+        session_id=session_id,
+        project_id=project_id,
+        user_id=user_id,
+        role=role,
+        tier=tier,
+        model_id=model_id,
+        endpoint_id=endpoint_id,
+        input_uncached=usage.input_uncached,
+        cache_read=usage.cache_read,
+        cache_write=usage.cache_write,
+        output_tokens=usage.output,
+        reasoning_tokens=usage.reasoning,
+        cost_usd=costs.cost_usd,
+        list_cost_usd=costs.list_cost_usd,
+        ref_cost_usd=costs.ref_cost_usd,
+        status="aborted",
     )
     db.add(row)
     if commit:

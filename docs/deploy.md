@@ -11,7 +11,8 @@ Four ways to put the app on the internet:
 visitors ──https──> Render: website, API, worker, Redis (one free web service)
                        ├──> Neon: the database
                        ├──> Vercel Sandbox: runs the agent's commands and keeps the projects' files
-                       └──> Google Gemini, free tier: the models
+                       ├──> Google Gemini, free tier: the models
+                       └──> Anthropic Claude (optional, paid): plans, reviews and risky tasks
 ```
 
 ## 1. Accounts and keys
@@ -25,6 +26,7 @@ All four have a free plan. Put the values in `.env.deploy` in the project folder
 | `VERCEL_PROJECT_ID` | a project of that team > Settings > General > Project ID. The sandboxes belong to it; its website is not touched |
 | `GEMINI_API_KEY` | https://aistudio.google.com/apikey, in a project without billing |
 | `SITE_ADMIN_EMAIL`, `SITE_ADMIN_PASSWORD` | your own account on the site. Use a new, strong password |
+| `ANTHROPIC_API_KEY` (optional, paid) | https://platform.claude.com: make a workspace for the site alone, set its monthly spend limit, and create the key in it |
 
 With the Neon CLI (`npm i -g neon`, `neon login`), an existing project is linked and its address saved without showing it:
 ```bash
@@ -64,7 +66,26 @@ send. The sign-up page says so. Keep `GEMINI_FREE_TIER=true` while the key has n
 
 Vercel's free plan is for personal, non-commercial use. A site that earns money needs its Pro plan.
 
-## 5. Look after it
+## 5. Claude on the site (optional, ADR 0054)
+With `ANTHROPIC_API_KEY` set on Render, Claude Sonnet 5.5 plans, reviews and does the risky tasks, and Claude Haiku 5.5
+the small ones the free models cannot do; the rest stays on free Gemini. Without the key, Gemini does everything.
+
+Every Claude call costs you money. To turn it on, set all three on Render's Environment page, then deploy:
+- `ANTHROPIC_API_KEY`: in the Anthropic Console, make a **workspace for this site alone**, set the workspace's
+  **monthly spend limit** (spend limits are per workspace, not per key), and create the key in that workspace. That
+  limit is the last guard, outside the site.
+- `USER_MONTHLY_BUDGET_USD=0.50`: what one visitor's sessions may cost a month. Yours have no such limit.
+- `MONTHLY_BUDGET_USD=10`: the whole site, you included.
+
+A service made by hand (section 3) does not read render.yaml: without the last two the limits are the app's defaults,
+$1.00 a visitor and $100 for the site. They are also at the end of `.env.render-site`.
+
+When a budget is used up, Auto and Frontier only sessions stop and say so; "Open only" reaches the free models only, so it
+goes on. The model client checks the budgets again right before every paid call and refuses it once one is used up,
+and a Claude call that breaks off (Stop, a timeout) is still counted. The sign-up page tells visitors that some steps go
+to Anthropic. The SDK takes about 70 MB of the 512 MB; it is loaded in the background at start.
+
+## 6. Look after it
 - **Close sign-up:** set `SIGNUP_ENABLED=false` on Render. People who have an account keep it.
 - **Stop the agent:** delete the token at Vercel, or suspend the service on Render.
 - **Fewer or more messages per visitor:** `USER_MAX_TURNS_PER_DAY`. **Computing time:** `USER_DAY_CPU_MINUTES`.

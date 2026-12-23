@@ -31,7 +31,8 @@
           "default": "litellm",
           "enum": [
             "litellm",
-            "direct"
+            "direct",
+            "anthropic"
           ],
           "title": "Client",
           "type": "string"

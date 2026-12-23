@@ -136,7 +136,9 @@ class DbRunStore:
     async def check_budgets(self, state: RunState) -> BudgetReached | None:
         async with self.sessionmaker() as db:
             try:
-                await check_budgets(db, task_id=state.task_id, session_id=state.session_id)
+                await check_budgets(
+                    db, task_id=state.task_id, session_id=state.session_id, model_key=state.model_key
+                )
             except BudgetReached as exc:
                 return exc
         return None

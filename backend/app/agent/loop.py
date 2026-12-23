@@ -39,6 +39,8 @@ NUDGE = "Continue with tools, or call finish()."
 # with `empty_answer`, and its caller tries the next model.
 EMPTY_RETRY_MAX_TOKENS = 32_000
 EMPTY_TURN = "(no reply)"
+# On screen in place of an answer that the model declined in the middle (a Claude refusal, ADR 0054).
+DECLINED = "(The model declined to answer this. The agent tries again or moves on.)"
 EMPTY_NOTE = (
     "Your last reply was empty: no answer and no tool call. Reply now. Keep your hidden reasoning short; "
     "only the written answer reaches the user."
@@ -351,6 +353,9 @@ async def executor_loop(state: RunState, deps: LoopDeps) -> Outcome:
             except RunCancelled:
                 return Outcome(OutcomeKind.CANCELLED, reason="stopped by the user")
             except LlmError as exc:
+                if exc.code == "budget_reached":  # the compaction model is a paid one (ADR 0054)
+                    await _emit_error(deps.events, exc.code, exc.message, False, run_id=state.run_id)
+                    return Outcome(OutcomeKind.BUDGET_STOP, reason=exc.message, error_code=exc.code)
                 return Outcome(OutcomeKind.CONTEXT, reason=f"compaction failed: {exc.message}")
             detector.forget_all()  # earlier outputs are now a summary: reading again is not a repeat
             if state.context_tokens > state.effective_window * defaults.escalate_context_at:
@@ -371,7 +376,10 @@ async def executor_loop(state: RunState, deps: LoopDeps) -> Outcome:
 
         message_id = new_id()
 
-        async def _delta(text: str, _mid: str = message_id) -> None:
+        streamed: list[bool] = []
+
+        async def _delta(text: str, _mid: str = message_id, _seen: list[bool] = streamed) -> None:
+            _seen.append(True)
             await deps.events.emit(
                 "message.delta", {"message_id": _mid, "run_id": state.run_id, "text": text}
             )
@@ -400,13 +408,20 @@ async def executor_loop(state: RunState, deps: LoopDeps) -> Outcome:
                     await cancellable(_compact(state, deps), deps.cancel)
                 except RunCancelled:  # a Stop during this compaction is a Stop, not a context problem (E6)
                     return Outcome(OutcomeKind.CANCELLED, reason="stopped by the user")
-                except LlmError:
+                except LlmError as again:
+                    if again.code == "budget_reached":
+                        await _emit_error(deps.events, again.code, again.message, False, run_id=state.run_id)
+                        return Outcome(OutcomeKind.BUDGET_STOP, reason=again.message, error_code=again.code)
                     return Outcome(OutcomeKind.CONTEXT, reason=exc.message)
                 detector.forget_all()  # as after the planned compaction above
                 continue
             if exc.code == "context_too_long":
                 return Outcome(OutcomeKind.CONTEXT, reason=exc.message)
             await _emit_error(deps.events, exc.code, exc.message, exc.retryable, run_id=state.run_id)
+            if (
+                exc.code == "budget_reached"
+            ):  # the model client refused a paid call (ADR 0054): stop, as above
+                return Outcome(OutcomeKind.BUDGET_STOP, reason=exc.message, error_code=exc.code)
             return Outcome(OutcomeKind.ERROR, reason=exc.message, error_code=exc.code)
         await deltas.flush()
 
@@ -417,6 +432,17 @@ async def executor_loop(state: RunState, deps: LoopDeps) -> Outcome:
         state.context_tokens = result.usage.prompt_total + result.usage.output_total
         state.messages.append(result.assistant_message)
         text = result.text.strip()
+        if not text and streamed and result.finish_reason == "content_filter":
+            # Declined in the middle: the part already on screen is not an answer (ADR 0054).
+            await deps.events.emit(
+                "message.completed",
+                {
+                    "message_id": message_id,
+                    "run_id": state.run_id,
+                    "text": DECLINED,
+                    "model_id": result.model_key,
+                },
+            )
         if text:
             state.final_text = text
         if text and state.stream_text:

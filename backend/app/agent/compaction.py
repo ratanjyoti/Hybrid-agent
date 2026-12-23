@@ -62,7 +62,7 @@ def split_for_compaction(messages: list[dict[str, Any]]) -> tuple[int, int] | No
 
 def _strip_reasoning(m: dict[str, Any]) -> dict[str, Any]:
     # Thinking blocks are only valid in the conversation that produced them; after compaction the history differs.
-    return {k: v for k, v in m.items() if k not in {"thinking_blocks", "reasoning_content"}}
+    return {k: v for k, v in m.items() if k not in {"thinking_blocks", "reasoning_content", "block_order"}}
 
 
 async def compact(

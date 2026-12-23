@@ -282,6 +282,17 @@ class Registry:
                 skipped.append((ep.id, reason))
         return None
 
+    def profile_is_free(self, profile: str | None = None) -> bool:
+        """No endpoint that this profile can use costs money, so its calls cannot use up a budget (ADR 0054). An
+        endpoint counts while its key is set, even when it is resting."""
+        roles = self.file.role_bindings.get("hybrid") or {}
+        return not any(
+            self.skip_reason(ep) is None and not ep.is_free
+            for role in roles
+            for key in self.bindings(role, profile)
+            for ep in self.model(key).endpoints
+        )
+
     def none_left(self, role: str, profile: str | None = None) -> tuple[str, str]:
         """The error code and message when select() found nothing: every model is resting (busy, or over its limit), or
         none is set up."""

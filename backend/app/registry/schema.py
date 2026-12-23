@@ -70,8 +70,9 @@ class Endpoint(_Strict):
     id: str = Field(pattern=r"^[a-z0-9][a-z0-9.\-]*$")
     litellm_model: str = Field(min_length=3)
     # direct: our own small client for hosts with an OpenAI-style API (app/llm/direct.py, ADR 0048). It needs api_base,
-    # and the model's name is what follows the "/" in litellm_model.
-    client: Literal["litellm", "direct"] = "litellm"
+    # and the model's name is what follows the "/" in litellm_model. anthropic: Claude over Anthropic's own Messages API
+    # with the official SDK (app/llm/claude.py, ADR 0054); api_base is optional there.
+    client: Literal["litellm", "direct", "anthropic"] = "litellm"
     key_env: str = ""  # empty = no key needed (fake)
     # More keys for the same host (ADR 0017), such as a second free NVIDIA account. The client uses key_env first and
     # moves to a spare key when the current one is out of its rpm budget or is refused (429, 401/403, no credits).
@@ -105,6 +106,8 @@ class Endpoint(_Strict):
     def _direct_base(self) -> Endpoint:
         if self.client == "direct" and not self.api_base:
             raise ValueError(f"{self.id}: client: direct needs api_base")
+        if self.client == "anthropic" and self.provider != "anthropic":
+            raise ValueError(f"{self.id}: client: anthropic needs an anthropic/ model")
         return self
 
     @model_validator(mode="after")
@@ -130,6 +133,12 @@ class Endpoint(_Strict):
     @property
     def is_fake(self) -> bool:
         return self.provider == "fake"
+
+    @property
+    def is_free(self) -> bool:
+        """A call costs nothing, at any prompt length."""
+        prices = [self.price, *([self.long_context_price] if self.long_context_price else [])]
+        return all(not (p.input or p.cache_read or p.cache_write or p.output) for p in prices)
 
     @property
     def list_price(self) -> Price:

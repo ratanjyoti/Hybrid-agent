@@ -16,6 +16,7 @@ from app.core.presence import worker_online
 from app.core.redis import get_redis
 from app.core.settings import get_settings
 from app.db.session import get_engine
+from app.registry.registry import get_registry
 
 router = APIRouter(tags=["health"])
 
@@ -31,6 +32,8 @@ class StatusOut(BaseModel):
     worker_online: bool
     # Messages go to Google's free Gemini service: the sign-up page explains what that means (ADR 0048).
     gemini_free_tier: bool
+    # Some steps go to Anthropic's Claude API (a Claude endpoint has its key): the sign-up page says so (ADR 0054).
+    claude_models: bool
     # Projects that nobody uses for this many days can lose their files (ADR 0049). 0: files are kept.
     files_kept_days: int
 
@@ -43,10 +46,15 @@ async def status() -> StatusOut:
     except Exception:
         online = False
     settings = get_settings()
+    registry = get_registry()
+    claude_models = settings.LLM_MODE != "fake" and any(
+        ep.provider == "anthropic" and registry.has_key(ep) for _, _, ep in registry.all_endpoints()
+    )
     return StatusOut(
         signup_enabled=settings.SIGNUP_ENABLED,
         worker_online=online,
         gemini_free_tier=settings.GEMINI_FREE_TIER,
+        claude_models=claude_models,
         files_kept_days=settings.SANDBOX_KEEP_DAYS if settings.SANDBOX_BACKEND == "vercel" else 0,
     )
 

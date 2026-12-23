@@ -64,9 +64,12 @@ async def main(argv: list[str] | None = None) -> int:
     from app.db.session import get_sessionmaker
     from app.evals.report import render
     from app.evals.runner import EvalRunner
+    from app.llm.budget import DbSpendGuard
+    from app.llm.client import set_spend_guard
     from app.registry.registry import get_registry
 
     args = parse(argv)
+    set_spend_guard(DbSpendGuard())  # no paid call once a budget is used up, as in the worker (ADR 0054)
     settings = get_settings()
     tasks = load_tasks(args.dataset, args.limit)
     estimate = run_estimate(get_registry(), tasks, args.profile_list, args.repeats)

@@ -11,6 +11,7 @@ import pytest
 
 from app.agent.context import build_messages, render_project_context, slim_project_context
 from app.agent.loop import (
+    DECLINED,
     DONE_NOTE,
     EMPTY_NOTE,
     EMPTY_RETRY_MAX_TOKENS,
@@ -532,6 +533,37 @@ async def test_an_answer_lost_to_reasoning_ends_the_run_for_the_next_model(tmp_p
     assert state.steps == 1 and state.max_tokens == 1000
     assert store.calls[0].text == "" and store.calls[0].usage.reasoning == 1000
     assert store.messages == [] and "error" not in sink.types()
+
+
+async def test_an_answer_declined_in_the_middle_is_replaced_on_screen(tmp_path: Path) -> None:
+    """ADR 0054: a Claude refusal empties the reply, but its first part was already streamed to the browser."""
+    from dataclasses import replace
+
+    fake = write_script(
+        tmp_path,
+        "declined",
+        "    - say: Hidden.\n    - tools: [{name: finish, args: {status: done, summary: Done.}}]\n",
+    )
+    state, deps, sink, *_ = make(fake, "declined")
+    real = deps.client.complete
+    calls: list[int] = []
+
+    async def declining(req: Any, *, on_delta: Any = None, on_retry: Any = None) -> LlmResult:
+        result = await real(req)
+        calls.append(1)
+        if len(calls) > 1:
+            return result
+        await on_delta("Here is how to")
+        empty = {"role": "assistant", "content": None}
+        return replace(
+            result, text="", tool_calls=[], finish_reason="content_filter", assistant_message=empty
+        )
+
+    deps.client.complete = declining  # type: ignore[method-assign]
+    out = await executor_loop(state, deps)
+    assert out.kind == OutcomeKind.FINISHED and out.summary == "Done."
+    completed = [e.payload for e in sink.events if e.type == "message.completed"]
+    assert [c["text"] for c in completed] == [DECLINED]
 
 
 async def test_an_answer_empty_twice_ends_as_empty_answer(tmp_path: Path) -> None:

@@ -63,7 +63,8 @@ def test_config_files_are_valid() -> None:
 
 
 def test_the_free_sites_models_cost_nothing_and_fill_every_role() -> None:
-    """models.free.yaml (ADR 0048): one Gemini key without billing must be enough for every role and every policy."""
+    """models.free.yaml (ADR 0048): one Gemini key without billing must be enough for every role and every policy.
+    Claude (ADR 0054) is used only while its own key is set."""
     free = load_registry_file(CONFIG / "models.free.yaml")
     for profile in ("hybrid", "frontier_only", "open_only"):
         settings = Settings(LLM_MODE="live", DEFAULT_PROFILE=profile, CONFIDENTIAL_MODE=False)
@@ -72,7 +73,7 @@ def test_the_free_sites_models_cost_nothing_and_fill_every_role() -> None:
             assert reg.select(role).endpoint.key_env == "GEMINI_API_KEY", (profile, role)
     for key, model in free.models.items():
         for e in model.endpoints:
-            if not model.fake:
+            if not model.fake and e.key_env == "GEMINI_API_KEY":
                 assert (e.price.input, e.price.output, e.price.cache_read, e.price.cache_write) == (
                     0,
                     0,
@@ -84,9 +85,37 @@ def test_the_free_sites_models_cost_nothing_and_fill_every_role() -> None:
 
 def test_the_free_site_waits_for_one_busy_model_at_most() -> None:
     """The bigger free models are often silent for a minute (ADR 0048). Flash-Lite, which answers, comes first or
-    second."""
+    second among the free models (Claude, before them in some roles, answers when its key is set)."""
     for role, models in load_registry_file(CONFIG / "models.free.yaml").role_bindings["hybrid"].items():
-        assert any("flash-lite" in m for m in models[:2]), role
+        free = [m for m in models if not m.startswith("claude-")]
+        assert any("flash-lite" in m for m in free[:2]), role
+
+
+def test_claude_on_the_free_site_takes_the_frontier_roles_and_open_only_stays_free() -> None:
+    """ADR 0054: with ANTHROPIC_API_KEY set, Sonnet plans, reviews and runs risky tasks, Haiku the cheap executor, and
+    "Open only" reaches no paid model, so a used-up budget does not stop it."""
+    free = load_registry_file(CONFIG / "models.free.yaml")
+    keys = {"GEMINI_API_KEY": "g", "ANTHROPIC_API_KEY": "a"}
+    reg = Registry(file=free, settings=Settings(LLM_MODE="live", CONFIDENTIAL_MODE=False), env=keys)
+    for role in (
+        "planner",
+        "planner_deep",
+        "reviewer",
+        "advisor",
+        "frontier_executor",
+        "rescue",
+        "checker_deep",
+    ):
+        assert reg.select(role).model_key == "claude-sonnet-5-5", role
+    assert reg.select("cheap_executor").model_key == "claude-haiku-5-5"
+    for role in ("intake", "open_executor", "ask", "checker", "judge"):
+        assert reg.select(role).model_key.startswith("gemini-"), role
+    assert reg.select("open_executor", "frontier_only").model_key == "claude-sonnet-5-5"
+    for role in ROLES:
+        assert reg.select(role, "open_only").model_key.startswith("gemini-"), role
+    assert [reg.profile_is_free(p) for p in (None, "frontier_only", "open_only")] == [False, False, True]
+    gemini_only = Registry(file=free, settings=Settings(LLM_MODE="live"), env={"GEMINI_API_KEY": "g"})
+    assert all(gemini_only.profile_is_free(p) for p in (None, "frontier_only", "open_only"))
 
 
 def test_json_schema_files_are_current() -> None:

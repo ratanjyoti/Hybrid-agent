@@ -30,7 +30,7 @@ from typing import Any, Protocol
 
 from app.core.logging import get_logger, redact_text
 from app.core.settings import get_settings
-from app.llm import direct
+from app.llm import claude, direct
 from app.llm.direct import DirectError
 from app.llm.fake import FakeModel
 from app.llm.pricing import Costs, costs_for
@@ -125,6 +125,24 @@ class LlmError(Exception):
         self.details = details or {}
 
 
+class SpendGuard(Protocol):
+    """The budgets' hold on paid calls (ADR 0054). `before_paid_call` raises LlmError("budget_reached") when a budget of
+    the call's run is used up; `lost_spend` charges a paid call that broke off after the host had started on it."""
+
+    async def before_paid_call(self, req: LlmRequest, sel: Selection) -> None: ...
+    async def lost_spend(self, req: LlmRequest, sel: Selection, usage: TokenUsage, costs: Costs) -> None: ...
+
+
+# Set when a worker starts (app/workers/startup.py). A module setting, not only a ModelClient argument: each session
+# turn builds its own client.
+_spend_guard: SpendGuard | None = None
+
+
+def set_spend_guard(guard: SpendGuard | None) -> None:
+    global _spend_guard
+    _spend_guard = guard
+
+
 class HealthStore(Protocol):
     async def load(self) -> dict[str, HealthState]: ...
     async def unhealthy(self, endpoint_id: str, error: str, minutes: int = 5) -> None: ...
@@ -199,6 +217,7 @@ class _Fatal(Exception):
 # not "slow down"; and the 402 of OpenRouter ("requires more credits, or fewer max_tokens") and DeepInfra
 # ("Insufficient credits").
 QUOTA_MARKERS = (
+    "spend_limit_reached",  # Anthropic's error_code for a spend limit (enforced_..., contract_..., linked_organization_...)
     "insufficient_quota",
     "credit_balance",
     "credit balance is too low",
@@ -299,7 +318,7 @@ def root_error(exc: BaseException) -> BaseException:
 # answers 400 "... greater than the context length (n_keep: 39600>= n_ctx: 8192) ..." (ADR 0022).
 CONTEXT_OVERFLOW = re.compile(
     r"maximum context length|greater than the context length|exceeds? (?:the )?(?:available )?context"
-    r"|context (?:size|window) (?:has been )?exceeded|n_ctx",
+    r"|context (?:size|window) (?:has been )?exceeded|n_ctx|prompt is too long",
     re.I,
 )
 # A host outage sent as 400 (VERIFY 2026-12-13, live): NVIDIA NIM answers every request to a model it has taken down
@@ -507,8 +526,10 @@ class ModelClient:
         rng: random.Random | None = None,
         response_cache: ResponseCache | None = None,
         response_cache_ttl_s: int | None = None,
+        spend_guard: SpendGuard | None = None,
     ) -> None:
         self.registry = registry or get_registry()
+        self.spend_guard = spend_guard
         self.response_cache = response_cache
         self.response_cache_ttl_s = (
             get_settings().RESPONSE_CACHE_TTL_S if response_cache_ttl_s is None else response_cache_ttl_s
@@ -521,6 +542,10 @@ class ModelClient:
         self.rng = rng
         # (endpoint id, key env) -> monotonic time until which a refused key is left out (ADR 0017)
         self._key_rest: dict[tuple[str, str], float] = {}
+
+    @property
+    def guard(self) -> SpendGuard | None:
+        return self.spend_guard or _spend_guard
 
     @property
     def fake(self) -> FakeModel:
@@ -592,6 +617,12 @@ class ModelClient:
             while True:
                 attempts_total += 1
                 key_env: str | None = None
+                if not ep.is_free and self.guard is not None:
+                    # The hard limit, before every paid attempt (retries too: a broken-off attempt may have just used
+                    # the budget up): whatever route led here, a policy changed in the middle of a turn or a free
+                    # role whose list goes on to a paid model, no paid call once a budget of this run is used up
+                    # (ADR 0054).
+                    await self.guard.before_paid_call(req, sel)
                 try:
                     if not ep.is_fake:
                         key_env = await self._take_key(ep)
@@ -802,6 +833,8 @@ class ModelClient:
             return await self._call_fake(sel, req, on_delta)
         if sel.endpoint.client == "direct":
             return await self._call_direct(sel, req, on_delta, key_env)
+        if sel.endpoint.client == "anthropic":
+            return await self._call_anthropic(sel, req, on_delta, key_env)
         return await self._call_live(sel, req, on_delta, key_env)
 
     def _result(
@@ -816,8 +849,10 @@ class ModelClient:
         usage: TokenUsage,
         started: float,
         ttft: float | None,
+        priced: Endpoint | None = None,
     ) -> LlmResult:
-        costs = costs_for(usage, sel.endpoint, self.registry.reference_price())
+        """`priced`: the endpoint whose price the call costs, when another model answered it (a server-side fallback)."""
+        costs = costs_for(usage, priced or sel.endpoint, self.registry.reference_price())
         return LlmResult(
             role=req.role,
             model_key=sel.model_key,
@@ -890,7 +925,10 @@ class ModelClient:
         which of the endpoint's keys to send (default: its first key that is set)."""
         model, ep = sel.model, sel.endpoint
         limit = self.registry.role_limit(req.role)
-        messages = prepare_messages(req.messages, explicit_cache=cache_mode(model, ep) == "explicit")
+        messages = [
+            {k: v for k, v in m.items() if k != claude.ORDER_KEY}  # only the Claude client reads it
+            for m in prepare_messages(req.messages, explicit_cache=cache_mode(model, ep) == "explicit")
+        ]
         kwargs: dict[str, Any] = {
             "model": ep.litellm_model,
             "messages": messages,
@@ -970,6 +1008,104 @@ class ModelClient:
             started=started,
             ttft=ttft,
         )
+
+    async def _call_anthropic(
+        self, sel: Selection, req: LlmRequest, on_delta: OnDelta | None, key_env: str | None = None
+    ) -> LlmResult:
+        """Claude over Anthropic's own API, without LiteLLM (ADR 0054). Thinking and effort are the model's defaults, as
+        on the LiteLLM path; an endpoint sets others in `params`."""
+        model, ep = sel.model, sel.endpoint
+        messages = prepare_messages(req.messages, explicit_cache=cache_mode(model, ep) == "explicit")
+        system, history = claude.to_messages(messages)
+        params = {**(ep.extra_body or {}), **(ep.params or {})}
+        limit = self.registry.role_limit(req.role)
+        if limit and not limit.thinking and ep.no_thinking_params:
+            params.update(ep.no_thinking_params)  # ADR 0013
+        started = time.monotonic()
+        ttft: float | None = None
+
+        async def on_text(piece: str) -> None:
+            nonlocal ttft
+            ttft = ttft or time.monotonic()
+            if on_delta is not None:
+                await on_delta(piece)
+
+        requested = ep.litellm_model.split("/", 1)[1]
+        seen: dict[str, int] = {}  # tokens the stream has counted so far
+        answering = [requested]  # the model that answers: another one after a server-side fallback
+
+        def on_usage(usage: dict[str, int], served: str) -> None:
+            seen.update(usage)
+            answering[0] = served or requested
+
+        try:
+            reply = await claude.chat(
+                key=self.registry.key_for(ep, key_env) or self.registry.key_for(ep) or "",
+                model=requested,
+                max_tokens=self.max_tokens(sel, req),
+                system=system,
+                messages=history,
+                tools=claude.to_tools(sort_tools(req.tools)),
+                params=params,
+                base_url=self.registry.api_base_for(ep),
+                idle_s=STREAM_IDLE_TIMEOUT_S,
+                on_text=on_text,
+                on_usage=on_usage,
+            )
+        except BaseException as exc:
+            # Stopped by the user, too slow, or cut off after the reply had begun: Anthropic bills what it had read
+            # and written, so the budgets must count it too (ADR 0054). An error the API answered with is not billed.
+            if seen and claude.billed(exc):
+                await self._lost_spend(sel, req, seen, self._served(ep, requested, answering[0]))
+            raise
+        assistant: dict[str, Any] = {"role": "assistant", "content": reply.text or None}
+        if reply.tool_calls:
+            assistant["tool_calls"] = reply.tool_calls
+        if reply.thinking_blocks and model.quirks.keep_thinking_blocks:
+            assistant["thinking_blocks"] = reply.thinking_blocks
+            if reply.order:
+                assistant[claude.ORDER_KEY] = reply.order
+        priced = self._served(ep, requested, reply.model)
+        return self._result(
+            sel,
+            req,
+            text=reply.text,
+            calls=parse_tool_calls(reply.tool_calls),
+            assistant=assistant,
+            finish=reply.finish,
+            usage=normalize_usage(reply.usage, prompt_includes_cache=False),
+            started=started,
+            ttft=ttft,
+            priced=priced,
+        )
+
+    def _served(self, ep: Endpoint, requested: str, served: str) -> Endpoint | None:
+        """The endpoint whose price a Claude call costs when another model answered it: after a server-side fallback
+        Anthropic bills the fallback model's rates (Sonnet 5 reads its cache at twice Sonnet 5.5's price). None: the
+        requested one."""
+        if not served or served == requested:
+            return None
+        for _, _, other in self.registry.all_endpoints():
+            if other.client == "anthropic" and other.litellm_model == f"anthropic/{served}":
+                return other
+        log.warning("llm.served_model_unpriced", endpoint=ep.id, served=served)
+        return None
+
+    async def _lost_spend(
+        self, sel: Selection, req: LlmRequest, seen: dict[str, int], priced: Endpoint | None
+    ) -> None:
+        guard = self.guard
+        if guard is None:
+            return
+        usage = normalize_usage(seen, prompt_includes_cache=False)
+        costs = costs_for(usage, priced or sel.endpoint, self.registry.reference_price())
+        try:
+            # Shielded: the row is written even when the call was stopped because its task was cancelled.
+            await asyncio.shield(guard.lost_spend(req, sel, usage, costs))
+        except Exception as exc:  # never in place of the call's own error
+            log.warning(
+                "llm.lost_spend_not_recorded", endpoint=sel.endpoint.id, error_type=type(exc).__name__
+            )
 
     async def _call_live(
         self, sel: Selection, req: LlmRequest, on_delta: OnDelta | None, key_env: str | None = None
