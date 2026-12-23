@@ -75,7 +75,7 @@ CUT_LINE_ERROR = (
 )
 
 ApprovalHook = Callable[[str, dict[str, Any]], Awaitable[bool]]
-AskUserHook = Callable[[str], Awaitable[str]]
+AskUserHook = Callable[[str], Awaitable[str]]  # question -> the tool result text (ADR 0053)
 
 
 # ADR 0051: what a test run leaves in the worktree (caches, coverage data, reports) is not a change to the project.
@@ -944,10 +944,9 @@ class ToolRuntime:
             raise ToolError(
                 "unavailable", "ask_user is not available in this run; decide yourself or finish blocked"
             )
-        answer = await self.ctx.ask_user(a.question)
-        return ToolResult(
-            call.id, call.name, call.args, "ok", f"The user answered: {answer}", summary="answered"
-        )
+        # ADR 0053: the hook waits for the user and returns the tool result: the answer, or "decide yourself".
+        text = await self.ctx.ask_user(a.question.strip())
+        return ToolResult(call.id, call.name, call.args, "ok", text, summary=text[:200])
 
     async def _t_finish(self, call: ToolCall, a: FinishToolArgs) -> ToolResult:
         finish = FinishArgs(status=a.status, summary=a.summary, reason=a.reason, dispute=a.dispute)

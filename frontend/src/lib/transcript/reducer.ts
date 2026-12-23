@@ -489,7 +489,8 @@ export function toDisplay(items: Item[]): DisplayItem[] {
   };
   for (const item of items) {
     if (item.kind === "tool") {
-      if (item.source === "user" || item.tool === "finish") continue;
+      // ask_user: the question card shows the question and the answer (ADR 0053).
+      if (item.source === "user" || item.tool === "finish" || item.tool === "ask_user") continue;
       if (READ_TOOLS.has(item.tool) || item.tool === "todo_write") {
         group.push(item);
         continue;

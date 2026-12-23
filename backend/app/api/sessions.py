@@ -16,7 +16,8 @@ from sqlalchemy import and_, delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent import slash
-from app.agent.control import clear_stop, request_stop
+from app.agent.clarify import ANSWER_CHARS, CLARIFY_KIND, QUESTION_KIND
+from app.agent.control import clear_stop, expire_clarify, request_stop
 from app.api.app_settings import load_session_defaults
 from app.api.deps import DB, CurrentUser
 from app.api.pagination import PageParams, decode_cursor, encode_cursor, parse_dt, parse_id
@@ -143,6 +144,8 @@ class ApprovalDecision(BaseModel):
     # allow / deny for commands; retry / skip / stop after a failed task (kind task_failed)
     decision: Literal["allow", "deny", "retry", "skip", "stop"]
     scope: Literal["once", "session"] = "once"
+    # ADR 0053: the answer to the agent's question (kind question); deny means "decide yourself"
+    answer: str | None = Field(default=None, max_length=ANSWER_CHARS)
 
 
 class TaskOut(BaseModel):
@@ -569,6 +572,15 @@ async def stop_session(session_id: str, db: DB, user: CurrentUser) -> StopOut:
     """Stop the running turn (the worker reacts within 2 s) and cancel queued ones."""
     session = await get_owned_session(db, user.id, session_id)
     await request_stop(get_redis(), session.id)
+    # ADR 0053: a question asked before the work waits with no job; Stop withdraws it.
+    expired = await expire_clarify(db, session.id)
+    if expired:
+        await db.commit()
+        for row in expired:
+            await EventWriter(session.id).emit(
+                "approval.decided",
+                {"approval_id": row.id, "kind": row.kind, "payload": row.payload, "status": "expired"},
+            )
     running = (
         await db.execute(
             select(Job.id).where(
@@ -635,6 +647,11 @@ async def decide_approval(approval_id: str, body: ApprovalDecision, db: DB, user
     session = await get_owned_session(db, user.id, approval.session_id)
     if approval.status != "pending":
         raise conflict("approval_decided", f"This request was already {approval.status}")
+    if approval.kind == CLARIFY_KIND:  # ADR 0053: the next message is the answer; it starts the work
+        raise conflict("answer_with_message", "Answer the agent's question with a message")
+    answer = (body.answer or "").strip()
+    if approval.kind == QUESTION_KIND and body.decision == "allow" and not answer:
+        raise bad_request("empty_answer", "Write an answer, or let the agent decide")
     # Claim it first: two clicks on Retry (or Retry and Skip) both saw "pending" and each started a turn.
     if not await claim_status(db, Approval, approval.id, "pending", {"decided_at": datetime.now(UTC)}):
         await db.rollback()
@@ -646,6 +663,8 @@ async def decide_approval(approval_id: str, body: ApprovalDecision, db: DB, user
         approval.status, job_id = await decide_task_failure(db, session, approval, body.decision)
     elif body.decision in {"allow", "deny"}:
         approval.status = "allowed" if body.decision == "allow" else "denied"
+        if approval.kind == QUESTION_KIND and approval.status == "allowed":
+            approval.payload = {**(approval.payload or {}), "answer": answer}
     else:
         raise bad_request("invalid_decision", "Choose allow or deny")
     approval.scope = body.scope

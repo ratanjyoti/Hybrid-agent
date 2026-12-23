@@ -24,6 +24,20 @@ from pydantic import BaseModel, ValidationError
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.agent.clarify import (
+    ANSWER_CHARS,
+    ANSWERED,
+    ASKED_ALREADY,
+    CLARIFY_KIND,
+    CLARIFY_REASON,
+    LEFT_TO_YOU,
+    NOT_ANSWERED,
+    QUESTION_CHARS,
+    QUESTIONS_PER_TASK,
+    answered_request,
+    questions_to_ask,
+    with_answer,
+)
 from app.agent.context import ProjectContextCache, TaskBrief
 from app.agent.control import ApprovalGate, CancelWatcher, set_session_status
 from app.agent.intake import NEW_PROJECT_FILES, finalize, repository_intake, scan_repo
@@ -52,6 +66,7 @@ from app.agent.runner import (
 )
 from app.agent.schemas import IntakeResult, IntakeTriage, PlanResult, ReviewResult, schema_block
 from app.agent.store import DbRunStore
+from app.agent.tools.runtime import AskUserHook
 from app.agent.verifier import NO_CHECKS, StageResult, Verifier
 from app.core import keystore
 from app.core.errors import AppError
@@ -297,6 +312,11 @@ class SessionTurn:
         self.allow_secrets = False
         self.auto_approve = False
         self.sandbox: SandboxHandle | None = None
+        # ADR 0053: the request already holds the user's answers to the agent's questions (ask once per request);
+        # questions the executor asked, per task; seconds spent waiting for the user (left out of the task time limit).
+        self.clarified = False
+        self.asked: dict[str, int] = {}
+        self.waited_s = 0.0
 
     @property
     def profile(self) -> str | None:
@@ -401,7 +421,9 @@ class SessionTurn:
             content = message.content or {}
             self.project_id = project.id
             self.owner_id = project.owner_id
-            self.text = str(content.get("text") or "")
+            # ADR 0053: a message that answered the agent's questions carries the request the work runs on.
+            self.text = str(content.get("request") or content.get("text") or "")
+            self.clarified = bool(content.get("clarifies"))
             self.command = str(content.get("command") or "")
             self.mentions = [str(m) for m in content.get("mentions") or []]
             self.mode = str(self.payload.get("mode") or content.get("mode") or session.mode)
@@ -414,7 +436,110 @@ class SessionTurn:
             self.network = self.settings.get("network")
             self.allow_secrets = session.allow_secret_files
             self.auto_approve = bool(session.auto_approve_plans)
+            if not self.clarified and self._answers_questions():
+                await self._take_answer(db, message)
             return True
+
+    # ------------------------------------------------------------------ questions before the work (ADR 0053)
+    def _answers_questions(self) -> bool:
+        """A build or plan request answers the agent's open question, if there is one. A slash command, an ask-mode
+        message, a Retry, a plan's tasks or a Resume leave it open."""
+        special = (
+            self.command or self.payload.get("plan_id") or self.payload.get("retry_task_id") or self.resume
+        )
+        return not special and self.mode in {"build", "plan"}
+
+    async def _take_answer(self, db: AsyncSession, message: Message) -> None:
+        """This message answers the agent's open question. The request becomes the original request with the
+        questions and this answer. It is saved on the message, so a Resume runs the same request."""
+        row = (
+            await db.execute(
+                select(Approval)
+                .where(
+                    Approval.session_id == self.session_id,
+                    Approval.kind == CLARIFY_KIND,
+                    Approval.status == "pending",
+                    Approval.created_at <= message.created_at,
+                )
+                .order_by(Approval.created_at.desc(), Approval.id.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            return
+        payload = dict(row.payload or {})
+        original_id = str(payload.get("message_id") or "")
+        original = await db.get(Message, original_id) if original_id else None
+        first = (original.content or {}) if original is not None else {}
+        request = str(first.get("request") or first.get("text") or "")
+        answer = self.text.strip()
+        questions = [str(q) for q in payload.get("questions") or []]
+        combined = answered_request(request, questions, answer) if request.strip() else self.text
+        row.status, row.decided_at = "allowed", datetime.now(UTC)
+        row.payload = {**payload, "answer": answer[:ANSWER_CHARS], "answer_message_id": message.id}
+        message.content = {**(message.content or {}), "request": combined, "clarifies": row.id}
+        decided = {"approval_id": row.id, "kind": CLARIFY_KIND, "payload": row.payload, "status": "allowed"}
+        await db.commit()
+        self.mentions = list(dict.fromkeys([*(str(m) for m in first.get("mentions") or []), *self.mentions]))
+        self.text, self.clarified = combined, True
+        await self.events.emit("approval.decided", decided)
+        log.info("turn.clarify_answered", session_id=self.session_id, approval_id=decided["approval_id"])
+
+    async def _ask_first(self, intake: IntakeResult, questions: list[str]) -> TurnResult:
+        """Stop before any work and ask: the user's next build or plan message is the answer (`_take_answer`)."""
+        payload = {
+            "questions": questions,
+            "message_id": self.message_id,
+            "summary": intake.summary[:500],
+            "reason": CLARIFY_REASON,
+        }
+        async with self.deps.sessionmaker() as db:
+            row = Approval(session_id=self.session_id, kind=CLARIFY_KIND, payload=payload, status="pending")
+            db.add(row)
+            await db.commit()
+            approval_id = row.id
+        await self.events.emit(
+            "approval.requested",
+            {"approval_id": approval_id, "kind": CLARIFY_KIND, "payload": payload, "status": "pending"},
+        )
+        log.info("turn.clarify", session_id=self.session_id, type=intake.type, questions=len(questions))
+        return TurnResult(
+            "waiting_approval",
+            Outcome(OutcomeKind.FINISHED, summary="questions asked", reason=CLARIFY_REASON),
+        )
+
+    # ------------------------------------------------------------------ questions during the work (ADR 0053)
+    def _waited(self, seconds: float) -> None:
+        self.waited_s += seconds
+
+    def _gate(self) -> ApprovalGate:
+        return ApprovalGate(
+            self.deps.sessionmaker,
+            self.events,
+            self.session_id,
+            self.cancel,
+            poll_s=self.deps.approval_poll_s,
+            on_wait=self._waited,
+        )
+
+    def _question_hook(self, task_id: str | None) -> AskUserHook:
+        """The executor's ask_user: one question per task, then "decide yourself". An answer joins the turn's request,
+        so the logic check and the review take it as the user's own words."""
+
+        async def ask(question: str) -> str:
+            key = task_id or ""
+            if self.asked.get(key, 0) >= QUESTIONS_PER_TASK:
+                return ASKED_ALREADY
+            self.asked[key] = self.asked.get(key, 0) + 1
+            question = question[:QUESTION_CHARS]
+            status, answer = await self._gate().ask(question, task_id)
+            log.info("turn.question", session_id=self.session_id, task_id=task_id, status=status)
+            if status == "allowed" and answer:
+                self.text = with_answer(self.text, question, answer)
+                return ANSWERED.format(answer=answer)
+            return LEFT_TO_YOU if status == "denied" else NOT_ANSWERED
+
+        return ask
 
     # ------------------------------------------------------------------ sandbox
     async def _earlier_requests(self, db: AsyncSession, before: datetime) -> str:
@@ -527,6 +652,15 @@ class SessionTurn:
             self._title_task = asyncio.create_task(self._save_title(intake.summary or self.text))
         if intake.type == "question":
             return await self._ask(sandbox)
+        questions = questions_to_ask(
+            intake,
+            self.deps.router.defaults,
+            hands_off=self.auto_approve,
+            clarified=self.clarified,
+            mode=self.mode,
+        )
+        if questions:  # ADR 0053: ask before any work, instead of guessing what a vague request means
+            return await self._ask_first(intake, questions)
         if self.mode != "plan" and intake.needs_plan:
             note = plan_skip_note(intake, self.deps.router.defaults)
             if note:
@@ -930,13 +1064,9 @@ class SessionTurn:
     async def start(
         self, job: ExecutorJob, sandbox: SandboxHandle, *, system_extra: str = ""
     ) -> ActiveRun | RunReport:
-        gate = ApprovalGate(
-            self.deps.sessionmaker,
-            self.events,
-            self.session_id,
-            self.cancel,
-            poll_s=self.deps.approval_poll_s,
-        )
+        gate = self._gate()
+        # ADR 0053: the coding model may ask the user one question per task, unless the session runs hands-off.
+        ask = self._question_hook(job.task_id) if job.kind == "executor" and not self.auto_approve else None
         active = await start_run(
             job,
             sandbox,
@@ -948,6 +1078,7 @@ class SessionTurn:
             approve=gate,
             context_cache=self.deps.context_cache,
             system_extra=system_extra,
+            ask_user=ask,
         )
         run_id = active.run_id
         if run_id:
@@ -955,13 +1086,7 @@ class SessionTurn:
         return active
 
     async def _run(self, job: ExecutorJob, sandbox: SandboxHandle) -> RunReport:
-        gate = ApprovalGate(
-            self.deps.sessionmaker,
-            self.events,
-            self.session_id,
-            self.cancel,
-            poll_s=self.deps.approval_poll_s,
-        )
+        gate = self._gate()
         report = await run_executor(
             job,
             sandbox,

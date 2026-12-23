@@ -1057,6 +1057,8 @@ export interface components {
              * @enum {string}
              */
             scope: "once" | "session";
+            /** Answer */
+            answer?: string | null;
         };
         /** ApprovalOut */
         ApprovalOut: {

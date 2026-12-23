@@ -1933,3 +1933,52 @@ The owner asked for a stronger check that generated code does what the request s
 - **Note for the owner:** the saved Models-page routing lists open models first for `reviewer`, so the review after
   a Claude objection goes to Gemini 3.5 Flash-Lite, a weak reviewer. A stronger open reviewer first in that list (or
   Sonnet) would make this safeguard stronger.
+
+### 2026-12-23: The agent asks when a request is unclear (owner request; ADR 0053)
+- **Owner ask:** "enable human clarification" instead of guessing what a vague request ("make the app faster") means.
+- **Before:**
+  - nobody asked: the coding model decided alone, and the logic checker's assumptions showed only after the work
+    was paid for;
+  - the `ask_user` tool (plan 5.6) was built but never offered to a run;
+  - the UI held every message back while the session was `waiting_approval`.
+- **Built (ADR 0053):**
+  - **Intake:** new fields `clarity` (clear / assumed / unclear) and `questions` (at most 3) in `IntakeTriage`,
+    `IntakeAnalysis` and `IntakeResult`. The analysis, which read the code, wins. Prompts `intake.md` and
+    `intake_analyst.md` say when a request is unclear.
+  - **Rules in code** (`agent/clarify.py`, `questions_to_ask`). The agent asks before any work only when all hold:
+    the session is not hands-off (auto-approve plans off), the request is not already an answer, the mode is build
+    or plan, the intake says unclear and asks something, and the task is not small (ADR 0028). Otherwise it goes
+    ahead as before.
+  - **Before the work:** the turn stores an approval of kind `clarify` and ends `waiting_approval` ("The agent has a
+    question about your request"). No planner or executor runs. The next build or plan message is the answer: the
+    turn joins request, questions and answer into one request, saves it on the message (`content.request`, so
+    Resume runs the same) and never asks twice. Stop withdraws the question. `POST /approvals/{id}` refuses a
+    `clarify` (409 `answer_with_message`).
+  - **During the work:** executor runs get `ask_user` when someone can answer; one question per task (the second
+    gets "decide yourself"). It waits for an approval of kind `question`; `POST /approvals/{id}` takes `answer`
+    (allow needs one, 400 `empty_answer`; deny = "let the agent decide"). The answer joins the turn's request, so
+    the logic check and the review see it.
+  - **Task time limit:** the 30 minutes (ADR 0012) leave out time spent waiting for the user, for command approvals
+    too (`ApprovalGate(on_wait=...)`, `TaskRunner.waited_from`).
+  - **UI:** `QuestionCard` (`question-card.tsx`): the questions, an answer box (focused), "Send answer", "Let the
+    agent decide", then the outcome. While a `clarify` waits the message box is free (`lib/transcript/busy.ts`).
+    The `ask_user` tool call is no longer shown as a command card.
+- **Tests:**
+  - unit `tests/unit/test_clarify.py` (13): the rules, the joined request, the lenient fields, `finalize`, the demo
+    analyst, `ask_user` in the tool list, one question per task, the transcript. Unit suite 737 passed, 22 skipped.
+  - integration `tests/integration/test_clarify_scenarios.py` (5, scripts `clarify_first.yaml`, `ask_during.yaml`):
+    ask then answer then pass; Stop withdraws; hands-off never asks; ask_user once with the answer; no ask_user
+    hands-off. Integration suite without `test_sandbox.py`: **150 passed** (12.5 min). `test_sandbox.py` was not run
+    (its janitor test removes import containers on the shared Docker host).
+  - frontend: `question-card.test.tsx` (6) and a reducer case; vitest 149 passed, ESLint clean, `tsc` only the two
+    known `LayoutProps` errors.
+  - ruff, format and mypy clean.
+- **Screenshots** `docs/screenshots/question-{before,during}-{1440,390}-{light,dark}.png` and
+  `answered-1440-light.png`, checked. Made on a separate demo stack (its own database, Redis DB 13, sandbox prefix
+  `cs`, a test web image and proxy on 127.0.0.1:3411), removed afterwards; the live stack was not touched. The card's
+  answer was also sent from the browser there: the turn ran on the joined request and the task passed.
+- **Open:**
+  - the live app gets this after the `api`, `worker` and `web` services are rebuilt;
+  - not tried with real models: whether the intake models mark vague requests `unclear` well enough (watch
+    `intake.result clarity=` in the worker log);
+  - an answer to a mid-run question lives in the approval and the transcript, not in the message history.

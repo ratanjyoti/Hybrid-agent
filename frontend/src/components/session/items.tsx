@@ -32,6 +32,7 @@ import { groupLabel, type MessageItem, type NoteItem, type Payload, type RunItem
 import { cn } from "@/lib/utils";
 
 import { CopyButton, Markdown } from "./markdown";
+import { QuestionCard } from "./question-card";
 
 const TIER_DOT: Record<string, string> = {
   frontier: "bg-tier-frontier",
@@ -615,9 +616,11 @@ export function SummaryCard({
   );
 }
 
-/** Approval card (plan 7.5): Allow once / Allow for this session / Deny; keys a / s / d when focused. */
-export function ApprovalCard({ note }: { note: NoteItem }) {
+/** Approval card (plan 7.5): Allow once / Allow for this session / Deny; keys a / s / d when focused. The agent's
+ * questions (ADR 0053) get an answer box instead; `onAnswer` sends the answer to a question asked before the work. */
+export function ApprovalCard({ note, onAnswer }: { note: NoteItem; onAnswer?: (text: string) => Promise<void> }) {
   if (note.data.kind === "task_failed") return <TaskFailedCard note={note} />;
+  if (note.data.kind === "clarify" || note.data.kind === "question") return <QuestionCard note={note} onAnswer={onAnswer} />;
   return <CommandApproval note={note} />;
 }
 

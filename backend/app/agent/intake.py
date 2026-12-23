@@ -617,6 +617,8 @@ def finalize(
             depth="scan" if scan is not None else "message",
             evidence=evidence,
             skipped=skipped,
+            clarity=triage.clarity,
+            questions=triage.questions if triage.clarity == "unclear" else [],
         )
         kind, plan = _type_and_plan_rules(result, files_known=False, notes=notes)
         return result.model_copy(update={"type": kind, "needs_plan": plan, "adjustments": notes})
@@ -687,6 +689,9 @@ def finalize(
         depth="code",
         confidence=analysis.confidence,
         evidence=evidence,
+        # ADR 0053: the model that read the code decides; its questions can name what it found.
+        clarity=analysis.clarity,
+        questions=(analysis.questions or triage.questions) if analysis.clarity == "unclear" else [],
     )
     kind, plan = _type_and_plan_rules(result, files_known=True, notes=notes)
     return result.model_copy(update={"type": kind, "needs_plan": plan, "adjustments": notes})
@@ -735,5 +740,7 @@ async def repository_intake(
         candidates=len(scan.candidates) if scan else None,
         adjustments=result.adjustments,
         skipped=result.skipped,
+        clarity=result.clarity,
+        questions=len(result.questions),
     )
     return result

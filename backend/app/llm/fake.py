@@ -105,6 +105,9 @@ def agree_with_first_look(message: str) -> dict[str, Any]:
         "risks": [{"tag": t, "evidence": "from the first look"} for t in look.get("risk_tags") or []],
         "needs_plan": bool(look.get("needs_plan")),
         "confidence": 0.5,
+        # ADR 0053: a scripted first look decides whether the agent asks the user.
+        "clarity": look.get("clarity") or "clear",
+        "questions": look.get("questions") or [],
     }
 
 

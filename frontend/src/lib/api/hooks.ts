@@ -400,11 +400,12 @@ export type ApprovalChoice = "allow" | "deny" | "retry" | "skip" | "stop";
 
 export function useDecideApproval() {
   return useMutation({
-    mutationFn: (v: { id: string; decision: ApprovalChoice; scope: "once" | "session" }) =>
+    // `answer`: the user's answer to the agent's question (kind question, ADR 0053).
+    mutationFn: (v: { id: string; decision: ApprovalChoice; scope: "once" | "session"; answer?: string }) =>
       unwrap(
         api.POST("/api/v1/approvals/{approval_id}", {
           params: { path: { approval_id: v.id } },
-          body: { decision: v.decision, scope: v.scope },
+          body: { decision: v.decision, scope: v.scope, ...(v.answer !== undefined ? { answer: v.answer } : {}) },
         }),
       ),
   });

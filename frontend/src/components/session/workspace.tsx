@@ -24,6 +24,7 @@ import {
 } from "@/lib/api/hooks";
 import { useSessionEvents } from "@/lib/sse/use-session-events";
 import { PANEL_TABS, useUi } from "@/lib/store/ui";
+import { isBusy } from "@/lib/transcript/busy";
 import { useMedia } from "@/lib/use-dark";
 
 import { isTyping } from "../shell/app-shell";
@@ -37,7 +38,6 @@ import { ProgressStrip } from "./progress-strip";
 import { RightPanel } from "./right-panel";
 import { Transcript } from "./transcript";
 
-const BUSY = new Set(["running", "waiting_approval"]);
 /** After a 409 session_busy, wait this long before the queued message is tried again (no tight POST loop). */
 const BUSY_RETRY_MS = 2000;
 
@@ -63,7 +63,8 @@ function Conversation({ sessionId, live }: { sessionId: string; live: Live }) {
   const project = useProject(s?.project_id ?? "");
   const isChat = project.data?.kind === "chat"; // no project yet (ADR 0038)
   const status = live.state.status ?? s?.status ?? "idle";
-  const running = BUSY.has(status);
+  // A question asked before the work (ADR 0053) waits for your next message: the composer stays free.
+  const running = isBusy(status, live.state.items);
   const hasRun = live.state.items.length > 0 || (s?.last_seq ?? 0) > 0;
 
   const post = useCallback(
@@ -219,6 +220,16 @@ function Conversation({ sessionId, live }: { sessionId: string; live: Live }) {
                   : undefined,
               onMerge: actions.merge,
               onUndo: actions.undo,
+              onAnswer: async (text) => {
+                // Only a build or plan message answers the question (ADR 0053): ask mode would leave it open.
+                const current = (mode ?? s?.mode ?? "build") as Mode;
+                await post({
+                  text,
+                  mode: current === "ask" ? "build" : current,
+                  policy: (policy ?? s?.policy ?? "auto") as Policy,
+                  mentions: [],
+                });
+              },
               sessionId,
             }}
             footer={
@@ -304,7 +315,7 @@ export function SessionWorkspace({ sessionId }: { sessionId: string }) {
   const fill = wide ? "h-full" : "h-full !touch-auto";
 
   return (
-    <WorkspaceActionsProvider sessionId={sessionId} running={BUSY.has(status)} branch={session.data?.branch ?? "the session branch"}>
+    <WorkspaceActionsProvider sessionId={sessionId} running={isBusy(status, live.state.items)} branch={session.data?.branch ?? "the session branch"}>
       <div className="flex h-full min-h-0" style={readingWidth}>
         {/* One tree at every width: crossing 1280px must not remount the conversation (queued follow-up, draft). */}
         <Group

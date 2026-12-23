@@ -15,7 +15,7 @@ from app.agent.loop import LoopDeps, Outcome, OutcomeKind, RunState, executor_lo
 from app.agent.schemas import Handoff
 from app.agent.store import DbRunStore
 from app.agent.taskpack import build_task_pack, focus_files
-from app.agent.tools.runtime import ApprovalHook, ToolContext, ToolResult, ToolRuntime
+from app.agent.tools.runtime import ApprovalHook, AskUserHook, ToolContext, ToolResult, ToolRuntime
 from app.agent.tools.specs import EXECUTOR_ROLES, tool_names, tools_for
 from app.core.logging import get_logger
 from app.events.writer import EventSink
@@ -220,8 +220,11 @@ async def start_run(
     approve: ApprovalHook | None = None,
     context_cache: ProjectContextCache | None = None,
     system_extra: str = "",
+    ask_user: AskUserHook | None = None,
 ) -> ActiveRun | RunReport:
-    """Pick the model, create the run, build the message layout. A RunReport means no model was available."""
+    """Pick the model, create the run, build the message layout. A RunReport means no model was available.
+
+    `ask_user`: the hook for the executor's question to the user (ADR 0053); given, the executor roles get the tool."""
     try:
         selection = client.registry.select(
             job.role,
@@ -265,6 +268,7 @@ async def start_run(
     # The role picks the model. A task executed by another role (R3 sends docs tasks to `small`) still gets the
     # executor's prompt and tools (ADR 0007).
     work_role = job.role if job.kind != "executor" or job.role in EXECUTOR_ROLES else "open_executor"
+    ask = ask_user if job.kind == "executor" and work_role in EXECUTOR_ROLES else None
     state = RunState(
         run_id=run.id,
         session_id=job.session_id,
@@ -276,7 +280,7 @@ async def start_run(
         effective_window=selection.model.effective_window,
         budget=run_budget(job.budget, job.kind, selection.model.tier, defaults),
         messages=[],
-        tools=tools_for(work_role, todo=job.task.todo),
+        tools=tools_for(work_role, ask_user=ask is not None, todo=job.task.todo),
         profile=job.profile,
         stream_text=job.kind != "planner",
         caches=cache_mode(selection.model, selection.endpoint) != "none",
@@ -303,11 +307,12 @@ async def start_run(
                 cancel=cancel,
                 allow_secrets=sandbox.allow_secrets,
                 approve=approve,
+                ask_user=ask,
                 priority_files=list(job.task.files_hint),
                 on_result=on_result,
                 refresh_verify=sandbox.refresh_verify,
             ),
-            allowed=tool_names(work_role, todo=job.task.todo),
+            allowed=tool_names(work_role, ask_user=ask is not None, todo=job.task.todo),
         )
         focus: list[str] = []
         if job.kind == "planner":

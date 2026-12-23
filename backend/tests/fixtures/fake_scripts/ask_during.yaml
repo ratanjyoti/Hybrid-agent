@@ -1,0 +1,16 @@
+# ADR 0053: the coding model asks the user during the work. One question per task: the second call gets "decide
+# yourself" without a new approval. In a hands-off session the tool is not offered.
+name: ask_during
+roles:
+  intake:
+    - json: { type: bugfix, needs_plan: false, risk_tags: [], est_files: 1, hard: false, summary: "Fix add() in calc.py" }
+  open_executor: &ask
+    - tools: [ { name: ask_user, args: { question: "Should add() also accept strings?" } } ]
+    - tools: [ { name: ask_user, args: { question: "And floats?" } } ]
+    - tools: [ { name: read_file, args: { path: "calc.py" } } ]
+    - tools:
+        - { name: str_replace, args: { path: "calc.py", old_str: "return a - b", new_str: "return a + b" } }
+    - tools:
+        - { name: finish, args: { status: done, summary: "Fixed add(); numbers only." } }
+  cheap_executor: *ask
+  frontier_executor: *ask

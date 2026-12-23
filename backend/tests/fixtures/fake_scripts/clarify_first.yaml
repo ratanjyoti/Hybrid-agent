@@ -1,0 +1,26 @@
+# ADR 0053: a vague request that is not small. The agent asks before any work; the user's next message is the answer,
+# and the work runs on the request with the answer (the intake does not ask a second time).
+name: clarify_first
+roles:
+  small:
+    - say: "Improve the calculator"
+  intake:
+    - json:
+        type: feature
+        needs_plan: false
+        risk_tags: []
+        est_files: 4
+        hard: false
+        summary: "Improve the calculator"
+        search_terms: [calc, add]
+        clarity: unclear
+        questions: ["Which part of the calculator: add() or mul()?", "What should it do that it does not do now?"]
+  open_executor: &fix
+    - tools:
+        - { name: read_file, args: { path: "calc.py" } }
+    - tools:
+        - { name: str_replace, args: { path: "calc.py", old_str: "return a - b", new_str: "return a + b" } }
+    - tools:
+        - { name: finish, args: { status: done, summary: "Fixed add()." } }
+  cheap_executor: *fix
+  frontier_executor: *fix

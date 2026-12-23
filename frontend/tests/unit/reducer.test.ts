@@ -259,6 +259,20 @@ describe("toDisplay", () => {
     expect(toDisplay(s.items)).toHaveLength(1);
     expect(terminalCommands(s.items).map((t) => t.source)).toEqual(["user", "agent"]);
   });
+
+  it("shows the agent's question as its card only, with the answer once decided (ADR 0053)", () => {
+    seq = 0;
+    const s = applyEvents(emptyTranscript(), [
+      ev("tool.started", { call_id: "q", run_id: "r", tool: "ask_user", args_summary: "Names only?" }),
+      ev("approval.requested", { approval_id: "a1", kind: "question", status: "pending", payload: { question: "Names only?" } }),
+      ev("approval.decided", { approval_id: "a1", kind: "question", status: "allowed", payload: { question: "Names only?", answer: "Yes" } }),
+    ]);
+    const shown = toDisplay(s.items);
+    expect(shown.map((d) => (d.kind === "item" ? d.item.kind : d.kind))).toEqual(["approval"]);
+    const card = shown[0].kind === "item" ? (shown[0].item as NoteItem) : null;
+    expect(card?.data.status).toBe("allowed");
+    expect((card?.data.payload as { answer: string }).answer).toBe("Yes");
+  });
 });
 
 describe("groupLabel", () => {

@@ -28,3 +28,10 @@ Return JSON matching the IntakeAnalysis schema:
   of more than about 5 files. A change to one function or one area, with its tests and docs, needs no plan.
 - confidence: from 0 to 1, how sure you are of affected_files.
 - summary: one sentence that says what changes.
+- clarity: clear when the request and the code together say what to change and what done looks like. assumed when
+  details are left open that the code and the project's conventions settle. unclear only when, even with the code,
+  the request does not say what to change or what success means, and two reasonable readings lead to different code
+  (for example "make the app faster" when the code has several slow paths). The first look's clarity is a guess from
+  the message alone.
+- questions: only when unclear, 1 to 3 short questions the user can answer in a line. Name the choices you found in
+  the code (files, endpoints, screens). Otherwise an empty list.

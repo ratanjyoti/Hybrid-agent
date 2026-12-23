@@ -15,6 +15,11 @@ RiskTag = Literal[
 RISK_TAGS: frozenset[str] = frozenset(RiskTag.__args__)  # type: ignore[attr-defined]
 Scope = Literal["one_file", "few_files", "one_module", "cross_module", "project_wide"]
 SCOPES: frozenset[str] = frozenset(Scope.__args__)  # type: ignore[attr-defined]
+# ADR 0053: how clear the request is, and what to ask the user when it is not.
+Clarity = Literal["clear", "assumed", "unclear"]
+CLARITIES: frozenset[str] = frozenset(Clarity.__args__)  # type: ignore[attr-defined]
+MAX_QUESTIONS = 3
+QUESTION_CHARS = 300
 CHANGE_WORDS = {
     "modify": "modify", "edit": "modify", "update": "modify", "change": "modify", "fix": "modify",
     "add": "add", "create": "add", "new": "add",
@@ -33,7 +38,40 @@ def _known_tags(value: Any) -> Any:
     return value
 
 
-class _IntakeFields(_Model):
+def _clarity(value: Any) -> str:
+    """An unknown or missing clarity counts as clear: a model's odd answer must never stop the work to ask."""
+    v = str(value or "").strip().lower()
+    return v if v in CLARITIES else "clear"
+
+
+def _questions(value: Any) -> list[str]:
+    """At most MAX_QUESTIONS non-empty questions, each cut to QUESTION_CHARS. A single string is one question."""
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list):
+        return []
+    out = [str(q).strip()[:QUESTION_CHARS] for q in value if isinstance(q, str | int) and str(q).strip()]
+    return out[:MAX_QUESTIONS]
+
+
+class _Clarity(_Model):
+    """ADR 0053. `questions` only when `clarity` is unclear."""
+
+    clarity: Clarity = "clear"
+    questions: list[str] = Field(default_factory=list)
+
+    @field_validator("clarity", mode="before")
+    @classmethod
+    def _clear(cls, v: Any) -> Any:
+        return _clarity(v)
+
+    @field_validator("questions", mode="before")
+    @classmethod
+    def _asked(cls, v: Any) -> Any:
+        return _questions(v)
+
+
+class _IntakeFields(_Clarity):
     type: TaskType
     needs_plan: bool = False
     risk_tags: list[RiskTag] = Field(default_factory=list)
@@ -89,7 +127,7 @@ class RiskFinding(_Model):
         return str(v or "")[:300]
 
 
-class IntakeAnalysis(_Model):
+class IntakeAnalysis(_Clarity):
     """Stage 3 of the intake (ADR 0029): a model that read the relevant code predicts the change."""
 
     type: TaskType

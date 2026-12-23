@@ -104,7 +104,12 @@ ARGS: dict[str, type[_Args]] = {
 }
 
 DESCRIPTIONS = {
-    "ask_user": "Ask the user a question and wait for the answer. Use only when you cannot continue without it.",
+    "ask_user": (
+        "Ask the user one question and wait for the answer. Use it only when the work depends on a choice that only "
+        "the user can make and a wrong guess would waste the work (which of two behaviours they want, a target "
+        "number). Not for what the request, the code or the tests already say. One question per task: put every "
+        "choice you need into it."
+    ),
     "bash": (
         "Run a shell command (bash -lc) in the project sandbox. Returns the exit code and the output (long output is "
         "shortened in the middle). Some commands need the user's approval or are blocked."

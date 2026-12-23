@@ -136,6 +136,8 @@ class Transcript:
     def _on_approval_decided(self, seq: int, p: dict[str, Any]) -> None:
         item = self._item(f"approval:{p['approval_id']}", "approval", seq, id=p["approval_id"])
         item["status"] = p.get("status")
+        if p.get("payload"):  # ADR 0053: the user's answer to the agent's question
+            item["payload"] = {**(item.get("payload") or {}), **p["payload"]}
 
     def _on_task_status(self, seq: int, p: dict[str, Any]) -> None:
         item = self._item(f"task:{p['task_id']}", "task", seq, id=p["task_id"])

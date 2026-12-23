@@ -29,6 +29,8 @@ export interface TranscriptActions {
   onRetry?: () => void;
   onMerge?: () => void;
   onUndo?: () => void;
+  /** Answer the agent's question asked before the work: sent as your next message (ADR 0053). */
+  onAnswer?: (text: string) => Promise<void>;
 }
 
 const VIRTUALISE_AFTER = 200;
@@ -59,7 +61,7 @@ function Row({ d, state, actions }: { d: DisplayItem; state: TranscriptState; ac
     case "summary":
       return <SummaryCard note={item} onMerge={actions.onMerge} onUndo={actions.onUndo} names={modelNames(state)} />;
     case "approval":
-      return <ApprovalCard note={item} />;
+      return <ApprovalCard note={item} onAnswer={actions.onAnswer} />;
     case "todo":
       return <TodoList note={item} />;
     case "file":

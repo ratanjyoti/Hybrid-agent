@@ -18,4 +18,11 @@ for a change, the code is searched with your search_terms and your guess is chec
   parseDuration, settings page). Use the user's words and the likely spelling in code. No generic words such as add,
   fix, change, code, file, function, test or bug. An empty list for a question.
 - summary: one sentence.
+- clarity: clear when the request says what to change and what done looks like. assumed when it leaves details open
+  that a sensible developer settles from the code and the project's conventions (names, where a file goes, the wording
+  of a message). unclear only when it does not say what to change or what success means, and two reasonable readings
+  would lead to different code: "make the app faster" (which part, and how fast?), "clean up the code", "improve the
+  UI". A question is always clear.
+- questions: only when unclear, 1 to 3 short questions the user can answer in a line, with concrete choices where you
+  can. Otherwise an empty list.
 The user message holds the project summary and the request.

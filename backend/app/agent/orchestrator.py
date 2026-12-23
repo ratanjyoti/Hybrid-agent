@@ -164,6 +164,7 @@ class TaskRunner:
         )
         self.open_run: ActiveRun | None = None  # the task's run that is not closed yet (run_task)
         self.task_clock = time.monotonic()  # when run_task started the task in this turn
+        self.waited_from = turn.waited_s  # ADR 0053: time waiting for the user is not the task's own time
         self.review_note = ""  # ADR 0052: set by review() when it had to run on the coding model's own family
 
     # ------------------------------------------------------------------ routing
@@ -295,6 +296,7 @@ class TaskRunner:
         self.task_clock = (
             time.monotonic()
         )  # the time limit counts this turn's work, not a Retry's earlier one
+        self.waited_from = self.turn.waited_s
         try:
             return await self._run_task(
                 task, decision, plan_excerpt=plan_excerpt, handoff=handoff, trigger=trigger
@@ -713,7 +715,8 @@ class TaskRunner:
         delta = compare(failures.attempts, attempt)
         # From this turn's start of the task: task.started_at is the first attempt's, so after a Retry or Resume (an
         # hour later, say) the 30-minute limit fired at the first failed check.
-        elapsed = time.monotonic() - self.task_clock
+        # ADR 0053: minus the time spent waiting for the user's answer or approval.
+        elapsed = time.monotonic() - self.task_clock - (self.turn.waited_s - self.waited_from)
         facts = FailureFacts(
             attempt=attempt,
             delta=delta,
